@@ -1,0 +1,1368 @@
+/* Finance OS — Cobalt Studio Production Client (Rust API v0.2) */
+
+const state = {
+  page: "dashboard",
+  month: new Date().toISOString().slice(0, 7),
+  account: "all",
+  includeTripInRuler: false,
+  txSearch: "",
+  txFilter: "all",
+  holdFilter: "all",
+  holdSearch: "",
+  holdSort: "value",
+  wealthChartMode: "value",
+  wealthLayers: { cash: true, etf: true, stock: true, crypto: true, liability: true },
+  wealthHoverIdx: -1,
+  taxYear: Number(new Date().toISOString().slice(0, 4)),
+  selectedEventId: null,
+  activeTxId: null,
+  splitMode: false,
+  splitDraft: [],
+  // Live API payloads
+  health: null,
+  security: null,
+  dashboard: null,
+  txData: { transactions: [], total: 0 },
+  categories: [],
+  rules: { merchant_rules: [], pattern_rules: [] },
+  transfers: [],
+  refunds: [],
+  events: [],
+  eventDetail: null,
+  wealth: null,
+  tax: null,
+  aiStatus: { providers: [] },
+  settings: { base_currency: "EUR", month_start_day: 1, recurring_tolerance_pct: 10 },
+  credentials: [],
+  backupStatus: null,
+  accessLog: [],
+  csvPreview: null,
+  csvContent: "",
+  csvFilename: "",
+  lastBackupEnvelope: null,
+  patternPreviewCount: null,
+};
+
+const WORKSPACE_TABS = {
+  activity: [["transactions", "Transactions"], ["review", "Needs review"]],
+  plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"]],
+  wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["taxStatements", "Tax & Statements"]],
+  settings: [["accounts", "Imports"], ["categorySettings", "Categories & rules"], ["aiSettings", "AI models"], ["settings", "Security & workspace"]],
+};
+
+const PAGE_META = {
+  dashboard: ["Overview", "Monthly cashflow, budget ruler, and portfolio status"],
+  transactions: ["Activity", "Search, filter, split, and organize booked transactions"],
+  review: ["Activity", "Resolve uncategorized rows, refunds, and internal transfers"],
+  budget: ["Plan", "Category limits and fixed recurring floor"],
+  subscriptions: ["Plan", "Recurring items detected statistically by percentage tolerance"],
+  travel: ["Plan", "Isolate trip spending (pre-trip bookings supported)"],
+  wealth: ["Wealth", "Multi-asset stacked trend with liabilities below €0"],
+  holdings: ["Wealth", "ETF, stock, and crypto positions with live FX P&L"],
+  wealthAccounts: ["Wealth", "Cash snapshots, liabilities/debt, and ECB FX rates"],
+  taxStatements: ["Wealth", "FIFO realized gains, dividends, withholding tax & year-end snapshot"],
+  accounts: ["Settings", "Idempotent CSV preview and import"],
+  categorySettings: ["Settings", "Create/edit categories and user-defined classification rules"],
+  aiSettings: ["Settings", "Encrypted provider keys and aggregated-only context"],
+  settings: ["Settings", "AES-256-GCM status, encrypted backups (.fosbak), and audit log"],
+};
+
+const CAPABILITIES = [
+  ["Rust + Axum backend (high concurrency)", "settings"],
+  ["AES-256-GCM + AAD credential encryption", "settings"],
+  ["Argon2id encrypted .fosbak backup & restore", "settings"],
+  ["Zero hardcoded personal/regional rules", "categorySettings"],
+  ["Category CRUD & live budget sync", "categorySettings"],
+  ["Merchant & regex rules with hit preview", "categorySettings"],
+  ["Split transactions (atomic sum check)", "transactions"],
+  ["Generic transfer & refund matching", "review"],
+  ["Trips & events (allows pre-trip bookings)", "travel"],
+  ["Percentage-tolerance recurring floor", "subscriptions"],
+  ["Holdings CRUD (ETF / Stock / Crypto)", "holdings"],
+  ["Liabilities & debt below €0 axis", "wealthAccounts"],
+  ["Target allocation & rebalancing drift", "wealth"],
+  ["Multi-asset stacked wealth chart", "wealth"],
+  ["ECB daily FX sync & manual overrides", "wealthAccounts"],
+  ["FIFO yearly tax summary foundation", "taxStatements"],
+  ["CSV preview & SHA-256 deduplicated import", "accounts"],
+];
+
+function workspaceOf(p) {
+  if (["transactions", "review"].includes(p)) return "activity";
+  if (["budget", "subscriptions", "travel"].includes(p)) return "plan";
+  if (["wealth", "holdings", "wealthAccounts", "taxStatements"].includes(p)) return "wealth";
+  if (["accounts", "categorySettings", "aiSettings", "settings"].includes(p)) return "settings";
+  return null;
+}
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmt = (n, sign = false, cur = "EUR") => {
+  const sym = { EUR: "€", USD: "$", GBP: "£", CHF: "CHF " }[cur] || `${cur} `;
+  const v = Number(n || 0);
+  const abs = Math.abs(v).toLocaleString("en-IE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (v < 0) return `−${sym}${abs}`;
+  return sign && v > 0 ? `+${sym}${abs}` : `${sym}${abs}`;
+};
+const catById = id => state.categories.find(c => c.id === id) || { id, name: id, color: "#64748b", monthly_budget: 0, is_system: false };
+
+let toastTimer;
+function toast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  return data;
+}
+
+async function loadAll() {
+  try {
+    const q = new URLSearchParams({ month: state.month });
+    if (state.account !== "all") q.set("account_id", state.account);
+    const txq = new URLSearchParams({ month: state.month });
+    if (state.account !== "all") txq.set("account_id", state.account);
+    if (state.txSearch.trim()) txq.set("search", state.txSearch.trim());
+
+    const [
+      health, security, dashboard, txData, categories, rules,
+      transfers, refunds, events, wealth, tax, aiStatus, settings,
+      credentials, backupStatus, accessLog,
+    ] = await Promise.all([
+      api("/api/health"),
+      api("/api/security/status"),
+      api(`/api/dashboard?${q}`),
+      api(`/api/transactions?${txq}`),
+      api("/api/categories"),
+      api("/api/rules"),
+      api("/api/transfers/candidates"),
+      api("/api/refunds/candidates"),
+      api("/api/events"),
+      api("/api/wealth"),
+      api(`/api/wealth/tax-summary?year=${state.taxYear}`),
+      api("/api/ai/status"),
+      api("/api/settings"),
+      api("/api/credentials"),
+      api("/api/backups/status"),
+      api("/api/access-log"),
+    ]);
+
+    Object.assign(state, {
+      health, security, dashboard, txData, categories, rules,
+      transfers, refunds, events, wealth, tax, aiStatus, settings,
+      credentials, backupStatus, accessLog,
+    });
+
+    if (state.events.length && !state.events.some(e => e.id === state.selectedEventId)) {
+      state.selectedEventId = state.events[0].id;
+    }
+    if (state.selectedEventId) {
+      state.eventDetail = await api(`/api/events/${state.selectedEventId}`).catch(() => null);
+    } else {
+      state.eventDetail = null;
+    }
+    if (state.wealth?.history?.length && (state.wealthHoverIdx < 0 || state.wealthHoverIdx >= state.wealth.history.length)) {
+      state.wealthHoverIdx = state.wealth.history.length - 1;
+    }
+    render();
+  } catch (err) {
+    toast(err.message);
+    document.getElementById("view").innerHTML = `<div class="card"><h2>Backend unavailable</h2><p class="tx-sub">${esc(err.message)}</p></div>`;
+  }
+}
+
+/* ================= Modal & Drawer Helpers ================= */
+function openActionDialog(title, sub, html, onMount) {
+  document.getElementById("ad-title").textContent = title;
+  document.getElementById("ad-sub").textContent = sub;
+  document.getElementById("ad-body").innerHTML = html;
+  const dlg = document.getElementById("action-dialog");
+  dlg.showModal();
+  if (onMount) onMount(dlg);
+}
+const closeActionDialog = () => document.getElementById("action-dialog").close();
+
+function closeDrawers() {
+  document.getElementById("scrim").classList.remove("open");
+  document.getElementById("tx-drawer").classList.remove("open");
+  document.getElementById("ai-drawer").classList.remove("open");
+}
+
+function openFeatures() {
+  const avail = CAPABILITIES.map(([name, target]) => `<li><span>${esc(name)}</span><button class="text-link" data-cap-jump="${target}" type="button">Open →</button></li>`).join("");
+  document.getElementById("cap-content").innerHTML = `
+    <div><strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Implemented (${CAPABILITIES.length})</strong><ul class="cap-list">${avail}</ul></div>
+    <div>
+      <strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Security guarantees</strong>
+      <div class="banner" style="margin-top:8px">
+        <div><strong>Cipher:</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
+        <div><strong>Key FP:</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
+        <div><strong>Special rules:</strong> Disabled (100% user-defined)</div>
+        <div><strong>AI boundary:</strong> Aggregated summaries only</div>
+      </div>
+      <div class="banner warn">Planned: Automated broker PDF/Flex importers (IBKR, DEGIRO, Trade Republic) &amp; multi-user auth.</div>
+    </div>`;
+  document.querySelectorAll("[data-cap-jump]").forEach(b => {
+    b.onclick = () => {
+      document.getElementById("features-dialog").close();
+      state.page = b.dataset.capJump;
+      render();
+    };
+  });
+  document.getElementById("features-dialog").showModal();
+}
+
+/* ================= Chrome ================= */
+function renderChrome() {
+  const s = state.dashboard?.summary || {};
+  const cap = Number(s.monthly_budget_cap || 0);
+  const spend = Number(s.regular_spend || 0);
+  const pct = cap > 0 ? Math.min(100, (spend / cap) * 100) : 0;
+  const uncat = Number(s.uncategorized_count || 0) + state.refunds.length + state.transfers.length;
+  const ws = workspaceOf(state.page);
+
+  const navItems = [
+    { id: "dashboard", match: ["dashboard"], label: "Overview" },
+    { id: "transactions", match: ["transactions", "review"], label: "Activity", badge: uncat || "" },
+    { id: "budget", match: ["budget", "subscriptions", "travel"], label: "Plan" },
+    { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: "Wealth" },
+    { id: "settings", match: ["accounts", "categorySettings", "aiSettings", "settings"], label: "Settings" },
+  ];
+
+  document.getElementById("sidebar").innerHTML = `
+    <div class="brand"><span class="brand-mark">€</span><span>Finance OS</span></div>
+    <div class="anchor-hero">
+      <div>
+        <div class="anchor-lbl">${esc(state.month)} net cashflow</div>
+        <div class="anchor-val num">${fmt(s.net_cash_flow || 0, true)}</div>
+      </div>
+      <div>
+        <div class="anchor-lbl" style="display:flex;justify-content:space-between;margin-bottom:5px">
+          <span>Budget used</span><strong class="num" style="color:#fff">${pct.toFixed(1)}%</strong>
+        </div>
+        <div class="anchor-track"><i style="width:${pct}%"></i></div>
+      </div>
+    </div>
+    <nav class="nav" aria-label="Primary workspaces">
+      ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}"><span>${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
+    </nav>
+    <div class="anchor-foot">
+      <div class="anchor-lbl">Net worth (Assets − Debt)</div>
+      <strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong>
+      <div class="anchor-foot-links">
+        <button class="sidebar-link" id="open-features" type="button">What’s included</button>
+        <span class="enc-pill">AES-256-GCM</span>
+      </div>
+    </div>
+  `;
+
+  const [h1, sub] = PAGE_META[state.page];
+  const showFilters = ["dashboard", "transactions", "review"].includes(state.page);
+  const accounts = state.dashboard?.accounts || [];
+  document.getElementById("topbar").innerHTML = `
+    <div><h1>${h1}</h1><p>${sub}</p></div>
+    <div class="controls">
+      ${showFilters ? `
+        <select class="select" id="acct-filter" aria-label="Account filter">
+          <option value="all" ${state.account === "all" ? "selected" : ""}>All accounts</option>
+          ${accounts.map(a => `<option value="${esc(a.id)}" ${state.account === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
+        </select>
+        <input class="month-input" id="month-filter" type="month" value="${esc(state.month)}" aria-label="Month">
+      ` : ""}
+      <button class="ctl" id="btn-ai" type="button">AI summary</button>
+      <button class="ctl primary" id="btn-quick-add" type="button">+ Add transaction</button>
+    </div>
+  `;
+
+  const tabsEl = document.getElementById("ws-tabs");
+  if (ws) {
+    tabsEl.innerHTML = `<nav class="ws-tabs">${WORKSPACE_TABS[ws].map(([id, lbl]) => `
+      <button type="button" class="ws-tab ${state.page === id ? "active" : ""}" data-nav="${id}">
+        ${lbl}
+        ${id === "review" && uncat ? `<span class="ws-count">${uncat}</span>` : ""}
+        ${id === "holdings" && state.wealth ? `<span class="ws-count blue">${state.wealth.positions.length}</span>` : ""}
+      </button>`).join("")}</nav>`;
+  } else {
+    tabsEl.innerHTML = "";
+  }
+}
+
+/* ================= Views ================= */
+function renderDashboard() {
+  const d = state.dashboard;
+  const s = d.summary;
+  const cats = d.categories.filter(c => !c.is_system);
+  const rulerSpend = state.includeTripInRuler ? s.regular_spend + s.trip_spend : s.regular_spend;
+  const scale = Math.max(s.monthly_budget_cap * 1.15, s.regular_spend + s.trip_spend, 100);
+  const wFixed = (s.fixed_floor / scale) * 100;
+  const wFlex = (s.flexible_spend / scale) * 100;
+  const free = Math.max(0, s.monthly_budget_cap - s.regular_spend);
+  const wFree = state.includeTripInRuler ? 0 : (free / scale) * 100;
+  const wTrip = (s.trip_spend / scale) * 100;
+  const capLeft = (s.monthly_budget_cap / scale) * 100;
+
+  if (s.transaction_count === 0 && !state.wealth?.positions?.length && !state.wealth?.cash_accounts?.length) {
+    return `
+      <div class="card onboarding">
+        <h2>Welcome to Finance OS (Rust · Encrypted)</h2>
+        <p>Your local SQLite ledger is initialized with AES-256-GCM encryption and zero hardcoded rules. Start by importing a CSV bank export, recording a transaction, or adding your cash/investment positions.</p>
+        <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+          <button class="ctl primary" id="onb-add-tx" type="button">+ Add transaction</button>
+          <button class="ctl" data-nav="accounts" type="button">Import CSV</button>
+          <button class="ctl" data-nav="wealthAccounts" type="button">Add cash / debt</button>
+          <button class="ctl" data-nav="holdings" type="button">Add holding</button>
+        </div>
+      </div>`;
+  }
+
+  const daily = d.daily_cashflow || [];
+  let chartSvg = `<p class="tx-sub">No activity recorded in ${esc(state.month)} yet.</p>`;
+  if (daily.length) {
+    const vals = daily.map(p => p.cumulative);
+    const min = Math.min(0, ...vals), max = Math.max(100, ...vals), span = max - min || 1;
+    const pts = daily.map((p, i) => ({
+      x: 24 + (daily.length === 1 ? 300 : (i / (daily.length - 1)) * 612),
+      y: 126 - ((p.cumulative - min) / span) * 104,
+      p,
+    }));
+    const poly = pts.map(pt => `${pt.x.toFixed(1)},${pt.y.toFixed(1)}`).join(" ");
+    const zeroY = 126 - ((0 - min) / span) * 104;
+    chartSvg = `<svg class="chart-svg" viewBox="0 0 660 154">
+      <line x1="24" y1="${zeroY.toFixed(1)}" x2="636" y2="${zeroY.toFixed(1)}" stroke="var(--line)" stroke-dasharray="3 3"/>
+      <polygon points="24,${zeroY.toFixed(1)} ${poly} ${pts[pts.length - 1].x.toFixed(1)},${zeroY.toFixed(1)}" fill="var(--accent)" fill-opacity="0.10"/>
+      <polyline points="${poly}" fill="none" stroke="var(--accent)" stroke-width="2.2"/>
+      ${pts.map(pt => `<circle cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="3.8" fill="var(--card)" stroke="var(--accent)" stroke-width="2"/>`).join("")}
+      <text x="24" y="146" font-size="11" fill="var(--ink-3)">${esc(daily[0].date.slice(5))}</text>
+      <text x="636" y="146" text-anchor="end" font-size="11" fill="var(--ink-3)">${esc(daily[daily.length - 1].date.slice(5))}</text>
+    </svg>`;
+  }
+
+  const recent = (state.txData.transactions || []).slice(0, 6);
+  const tripCard = s.trip_count > 0
+    ? `<div class="card" style="background:var(--trip-soft);border-color:#cfe0f5">
+        <div class="kpi-label" style="color:var(--trip)">Trips &amp; events · excluded</div>
+        <div class="kpi-val disp-num">${fmt(s.trip_spend)}</div>
+        <p class="tx-sub">${s.trip_count} charge(s) kept outside monthly caps.</p>
+        <button class="text-link" data-nav="travel" type="button">Manage trips →</button>
+      </div>`
+    : `<div class="card">
+        <h3>Trips &amp; events <span class="sub">None in ${esc(state.month)}</span></h3>
+        <p class="tx-sub" style="margin:0 0 8px">${state.events.length} total event(s). Pre-trip flight/hotel bookings can be tagged any time.</p>
+        <button class="text-link" data-nav="travel" type="button">Open Trips &amp; events →</button>
+      </div>`;
+
+  return `
+    <div class="grid-3" style="margin-bottom:18px">
+      <div class="card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows in ${esc(state.month)}</div></div>
+      <div class="card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
+      <div class="card"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor)}</div><div class="kpi-sub">${s.monthly_budget_cap > 0 ? `${Math.round((s.fixed_floor / s.monthly_budget_cap) * 100)}% of budget cap` : "Set category caps in Plan"}</div></div>
+    </div>
+
+    <div class="overview-grid">
+      <div class="stack">
+        <div class="card">
+          <h3><span>Monthly budget ruler <span class="num sub">${fmt(rulerSpend)} / ${fmt(s.monthly_budget_cap)}</span></span>
+            ${s.trip_spend > 0 ? `<label class="switch"><input type="checkbox" id="toggle-trip-ruler" ${state.includeTripInRuler ? "checked" : ""}> Simulate incl. trip</label>` : ""}
+          </h3>
+          <div class="ruler-track">
+            <div class="r-seg fixed" style="width:${wFixed}%"></div>
+            <div class="r-seg flex" style="width:${wFlex}%"></div>
+            <div class="r-seg free" style="width:${wFree}%"></div>
+            ${s.trip_spend > 0 ? `<div class="r-seg ${state.includeTripInRuler ? "trip-over" : "trip"}" style="width:${wTrip}%"></div>` : ""}
+            <div class="ruler-cap" style="left:${Math.min(99.5, capLeft)}%"></div>
+          </div>
+          <div class="ruler-legend">
+            <span><i class="sw" style="background:var(--fixed)"></i>Fixed ${fmt(s.fixed_floor)}</span>
+            <span><i class="sw" style="background:var(--accent)"></i>Flexible ${fmt(s.flexible_spend)}</span>
+            <span><i class="sw" style="background:var(--surface-2);border:1px solid var(--line)"></i>Left ${fmt(free)}</span>
+            <span><i class="sw" style="background:var(--ink)"></i>Cap ${fmt(s.monthly_budget_cap)}</span>
+            ${s.trip_spend > 0 ? `<span><i class="sw" style="background:${state.includeTripInRuler ? "var(--danger)" : "var(--trip)"}"></i>Trip ${fmt(s.trip_spend)}</span>` : ""}
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Cumulative cashflow <button class="text-link" data-nav="budget" type="button">Edit caps →</button></h3>
+          ${chartSvg}
+        </div>
+
+        <div class="card">
+          <h3>Recent activity <button class="text-link" data-nav="transactions" type="button">View all →</button></h3>
+          ${recent.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="r">Amount</th></tr></thead><tbody>
+            ${recent.map(tx => {
+              const cat = catById(tx.category_id);
+              const splitTag = tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : "";
+              return `<tr class="clickable" data-open-tx="${tx.id}">
+                <td class="num tx-sub">${esc(tx.booked_at)}</td>
+                <td><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}${tx.is_recurring ? " · floor" : ""}</div></td>
+                <td>${splitTag || (tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : `<span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span>`)}</td>
+                <td class="r num ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
+              </tr>`;
+            }).join("")}
+          </tbody></table></div>` : `<p class="tx-sub">No transactions in ${esc(state.month)}.</p>`}
+        </div>
+      </div>
+
+      <aside class="stack">
+        <div class="card">
+          <h3>Categories <button class="text-link" data-nav="categorySettings" type="button">Manage →</button></h3>
+          ${cats.slice(0, 6).map(c => {
+            const over = c.monthly_budget > 0 && c.spent > c.monthly_budget;
+            const w = c.monthly_budget > 0 ? Math.min(100, (c.spent / c.monthly_budget) * 100) : 0;
+            return `<div style="margin-bottom:10px">
+              <div style="display:flex;justify-content:space-between;font-size:12.5px">
+                <span><i class="cat-dot" style="background:${esc(c.color)};margin-right:6px"></i>${esc(c.name)}</span>
+                <strong class="num" style="color:${over ? "var(--danger)" : "inherit"}">${fmt(c.spent)} / ${fmt(c.monthly_budget)}</strong>
+              </div>
+              <div class="cat-bar"><i class="${over ? "over" : ""}" style="width:${w}%;background:${esc(c.color)}"></i></div>
+            </div>`;
+          }).join("")}
+        </div>
+        ${tripCard}
+        <div class="card">
+          <h3>Portfolio <button class="text-link" data-nav="holdings" type="button">Holdings →</button></h3>
+          <div style="display:flex;justify-content:space-between;align-items:baseline">
+            <div><div class="tx-sub">Gross assets</div><strong class="num" style="font-size:19px">${fmt(state.wealth?.gross_assets || 0)}</strong></div>
+            <div style="text-align:right"><div class="tx-sub">Liabilities</div><strong class="num" style="font-size:17px;color:var(--danger)">−${fmt(state.wealth?.liability_total || 0)}</strong></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  `;
+}
+
+function renderTransactions() {
+  const rows = (state.txData.transactions || []).filter(t => {
+    if (state.txFilter === "uncat") return t.category_id === "other";
+    if (state.txFilter === "rec") return t.is_recurring;
+    if (state.txFilter === "trip") return !!t.event_id;
+    if (state.txFilter === "split") return t.splits?.length > 0;
+    return true;
+  });
+
+  return `
+    <div class="search-row">
+      <div class="tabs" style="margin:0">
+        ${[["all", `All (${state.txData.transactions.length})`], ["uncat", "Uncategorized"], ["rec", "Recurring"], ["trip", "Trips"], ["split", "Splits"]].map(([id, lbl]) => `<button type="button" class="tab ${state.txFilter === id ? "active" : ""}" data-txf="${id}">${lbl}</button>`).join("")}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="input" id="tx-search" placeholder="Search merchant or note..." value="${esc(state.txSearch)}">
+        <button class="ctl primary" id="tx-add-inline" type="button">+ Add transaction</button>
+      </div>
+    </div>
+    <div class="card" style="padding:8px 20px">
+      ${rows.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th>Flags</th><th class="r">Amount</th></tr></thead>
+        <tbody>${rows.map(tx => {
+          const cat = catById(tx.category_id);
+          return `<tr class="clickable" data-open-tx="${tx.id}">
+            <td class="num tx-sub">${esc(tx.booked_at)}</td>
+            <td><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}</div></td>
+            <td><span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span></td>
+            <td>${tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : tx.is_recurring ? `<span class="tag ok">Floor</span>` : tx.is_transfer ? `<span class="tag">Transfer</span>` : `<span class="tx-sub">—</span>`}</td>
+            <td class="r num ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
+          </tr>`;
+        }).join("")}</tbody>
+      </table></div>` : `<p class="tx-sub" style="padding:20px 0">No transactions found.</p>`}
+    </div>
+  `;
+}
+
+function renderReview() {
+  const uncat = (state.txData.transactions || []).filter(t => t.category_id === "other");
+  return `
+    ${state.refunds.map(r => `<div class="banner warn" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div><strong>Possible refund:</strong> ${esc(r.merchant)} · Purchase ${r.purchase_date} (${fmt(r.purchase_amount)}) ↔ Credit ${r.refund_date} (${fmt(r.refund_amount, true)})</div>
+      <div style="display:flex;gap:8px"><button class="ctl sm ghost" data-rj-rf="${r.refund_id}:${r.purchase_id}" type="button">Reject</button><button class="ctl sm primary" data-ok-rf="${r.refund_id}:${r.purchase_id}" type="button">Link refund</button></div>
+    </div>`).join("")}
+    ${state.transfers.map(tr => `<div class="banner trip" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+      <div><strong>Possible internal transfer:</strong> ${tr.debit_date} ${fmt(tr.amount)} ↔ ${tr.credit_date} ${fmt(-tr.amount, true)}</div>
+      <button class="ctl sm primary" data-ok-tr="${tr.debit_id}:${tr.credit_id}" type="button">Confirm transfer</button>
+    </div>`).join("")}
+    <div class="card">
+      <h3>Uncategorized transactions (${uncat.length}) <button class="ctl sm" data-nav="categorySettings" type="button">Edit rules</button></h3>
+      ${uncat.length ? uncat.map(tx => `<div class="list-row">
+        <div><strong>${esc(tx.merchant_name)}</strong><div class="tx-sub">${esc(tx.booked_at)} · ${esc(tx.account_name)} · ${fmt(tx.amount, true, tx.currency)}</div></div>
+        <div style="display:flex;gap:8px">
+          <select class="mini-select" data-quick-cat="${tx.id}">
+            ${state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+          </select>
+          <button class="ctl sm" data-open-tx="${tx.id}" type="button">Organize</button>
+        </div>
+      </div>`).join("") : `<p class="tx-sub" style="margin:0">Everything in ${esc(state.month)} is categorized.</p>`}
+    </div>
+  `;
+}
+
+function renderBudget() {
+  const s = state.dashboard?.summary || {};
+  const cats = (state.dashboard?.categories || []).filter(c => !c.is_system);
+  return `
+    <div class="grid-3" style="margin-bottom:18px">
+      <div class="card"><div class="kpi-label">Total monthly cap</div><div class="kpi-val disp-num">${fmt(s.monthly_budget_cap || 0)}</div></div>
+      <div class="card"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor || 0)}</div></div>
+      <div class="card"><div class="kpi-label">Flexible headroom</div><div class="kpi-val disp-num">${fmt(Math.max(0, (s.monthly_budget_cap || 0) - (s.fixed_floor || 0)))}</div></div>
+    </div>
+    <div class="card">
+      <h3>Category limits <button class="ctl sm" data-nav="categorySettings" type="button">+ Add category</button></h3>
+      ${cats.map(c => `<div class="budget-row">
+        <div><strong><i class="cat-dot" style="background:${esc(c.color)};margin-right:6px"></i>${esc(c.name)}</strong><div class="tx-sub num">${fmt(c.spent)} spent</div></div>
+        <input type="range" min="0" max="3000" step="10" value="${c.monthly_budget}" data-budget-id="${esc(c.id)}" data-budget-name="${esc(c.name)}" data-budget-color="${esc(c.color)}">
+        <div class="num" style="text-align:right;font-weight:600" id="blbl-${esc(c.id)}">${fmt(c.monthly_budget)}</div>
+      </div>`).join("")}
+    </div>
+  `;
+}
+
+function renderSubscriptions() {
+  const recs = (state.txData.transactions || []).filter(t => t.is_recurring);
+  const floor = recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
+  return `
+    <div class="card">
+      <h3>Recurring floor (${fmt(floor)}) <span class="sub">Tolerance: ±${state.settings.recurring_tolerance_pct}% (no hardcoded merchant keywords)</span></h3>
+      ${recs.length ? recs.map(r => `<div class="list-row">
+        <div><strong>${esc(r.note || r.merchant_name)}</strong><div class="tx-sub">${esc(r.booked_at)} · ${esc(r.account_name)}</div></div>
+        <div style="display:flex;gap:12px;align-items:center"><strong class="num">${fmt(r.amount, true, r.currency)}</strong><button class="ctl sm ghost" data-unrec="${r.id}" type="button">Remove</button></div>
+      </div>`).join("") : `<p class="tx-sub">No recurring payments tagged yet. Click any transaction and toggle "Track in monthly recurring floor", or record 2+ monthly entries within ±${state.settings.recurring_tolerance_pct}%.</p>`}
+    </div>
+  `;
+}
+
+function renderTravel() {
+  const ev = state.eventDetail?.event;
+  const txs = state.eventDetail?.transactions || [];
+  return `
+    <div class="events-layout">
+      <div class="card">
+        <h3>Trips &amp; events <button class="ctl sm primary" id="new-ev-btn" type="button">+ New</button></h3>
+        <div class="stack" style="gap:8px">
+          ${state.events.map(item => `<button type="button" class="event-card ${item.id === state.selectedEventId ? "active" : ""}" data-ev-pick="${item.id}">
+            <div style="display:flex;justify-content:space-between;align-items:center"><strong><i class="cat-dot" style="background:${esc(item.color)};margin-right:6px"></i>${esc(item.name)}</strong><span class="tag">${item.is_completed ? "done" : "active"}</span></div>
+            <div class="tx-sub">${esc(item.date_from)} → ${esc(item.date_to)}</div>
+            <div class="num" style="font-weight:600">${item.transaction_count} rows · ${fmt(item.total_spend)}</div>
+          </button>`).join("") || `<p class="tx-sub">No events yet.</p>`}
+        </div>
+      </div>
+      <div class="card">
+        ${ev ? `
+          <h3><span>${esc(ev.name)} <span class="sub">${esc(ev.date_from)} → ${esc(ev.date_to)}</span></span>
+            <span style="display:flex;gap:8px">
+              <button class="ctl sm" id="ev-complete" type="button">${ev.is_completed ? "Completed ✓" : "Mark complete"}</button>
+              <button class="ctl sm danger" id="ev-delete" type="button">Delete</button>
+            </span>
+          </h3>
+          <p class="tx-sub" style="margin:0 0 10px">Pre-trip bookings outside date window are fully allowed — marked as <code>outside dates</code> for clarity.</p>
+          ${txs.length ? txs.map(t => `<div class="list-row">
+            <label class="switch" style="color:var(--ink)"><input type="checkbox" data-ev-cb="${t.id}" ${t.selected ? "checked" : ""}><span><strong>${esc(t.merchant_name)}</strong> <span class="tx-sub">· ${esc(t.booked_at)}${t.in_trip_dates ? "" : " · outside dates"}</span></span></label>
+            <strong class="num">${fmt(t.amount, true, t.currency)}</strong>
+          </div>`).join("") : `<p class="tx-sub">No expenses available to assign.</p>`}
+        ` : `<p class="tx-sub">Create a trip on the left to isolate travel spending.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+/* ================= WEALTH (P0: Stacked + Debt below 0 + Rebalancing + Tax) ================= */
+function renderStackedSvg(history) {
+  if (!history.length) return `<p class="tx-sub">Add cash, holdings, or liabilities to render your stacked wealth trend.</p>`;
+  const mode = state.wealthChartMode;
+  const assetLayers = [
+    { key: "cash_total", label: "Cash", color: "var(--fixed)" },
+    { key: "etf_total", label: "ETFs", color: "var(--accent)" },
+    { key: "stock_total", label: "Stocks", color: "#3b82f6" },
+    { key: "crypto_total", label: "Crypto", color: "var(--crypto)" },
+  ].filter(l => state.wealthLayers[l.key.replace("_total", "")]);
+  const showDebt = mode === "value" && state.wealthLayers.liability;
+
+  const series = history.length === 1 ? [history[0], history[0]] : history;
+  const n = series.length;
+  const W = 720, H = 244, padL = 56, padR = 20, padT = 16, padB = 28;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const assetTotals = series.map(h => assetLayers.reduce((s, l) => s + Number(h[l.key] || 0), 0));
+  const debtTotals = series.map(h => showDebt ? Number(h.liability_total || 0) : 0);
+  const netTotals = series.map((_, i) => assetTotals[i] - debtTotals[i]);
+  const rawMax = mode === "pct" ? 100 : Math.max(1000, ...assetTotals) * 1.08;
+  const rawMin = mode === "pct" ? 0 : (showDebt ? -Math.max(0, ...debtTotals) * 1.15 : 0);
+  const step = mode === "pct" ? 25 : (rawMax > 100000 ? 25000 : rawMax > 40000 ? 15000 : 10000);
+  const maxY = mode === "pct" ? 100 : Math.ceil(rawMax / step) * step;
+  const minY = mode === "pct" ? 0 : (showDebt && rawMin < 0 ? -Math.ceil(Math.abs(rawMin) / step) * step : 0);
+  const spanY = maxY - minY || 1;
+  const xAt = i => padL + (i / (n - 1)) * plotW;
+  const yAt = v => padT + ((maxY - v) / spanY) * plotH;
+
+  const prev = new Array(n).fill(0);
+  const paths = assetLayers.map(layer => {
+    const next = series.map((h, i) => prev[i] + (mode === "pct" ? (assetTotals[i] ? (h[layer.key] / assetTotals[i]) * 100 : 0) : h[layer.key]));
+    const poly = `${next.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ")} ${prev.slice().reverse().map((v, ri) => `${xAt(n - 1 - ri).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ")}`;
+    for (let i = 0; i < n; i++) prev[i] = next[i];
+    return { layer, poly };
+  });
+  const debtPoly = showDebt ? `${series.map((_, i) => `${xAt(i).toFixed(1)},${yAt(0).toFixed(1)}`).join(" ")} ${series.slice().reverse().map((h, ri) => `${xAt(n - 1 - ri).toFixed(1)},${yAt(-h.liability_total).toFixed(1)}`).join(" ")}` : "";
+  const netLine = showDebt ? netTotals.map((v, i) => `${xAt(i).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ") : "";
+  const ticks = [];
+  for (let t = minY; t <= maxY + 0.01; t += step) ticks.push(t);
+  const hi = Math.max(0, Math.min(history.length - 1, state.wealthHoverIdx));
+  const curRow = history[hi];
+
+  return `
+    <div class="stack-readout">
+      <span><strong>${esc(curRow.snapshot_date)}</strong> · Net worth <strong class="num">${fmt(curRow.net_worth)}</strong></span>
+      <span class="num">Cash ${fmt(curRow.cash_total)} · ETF ${fmt(curRow.etf_total)} · Stock ${fmt(curRow.stock_total)} · Crypto ${fmt(curRow.crypto_total)} · Debt −${fmt(curRow.liability_total)}</span>
+    </div>
+    <svg class="stacked-svg" viewBox="0 0 ${W} ${H}">
+      ${ticks.map(t => `<line x1="${padL}" y1="${yAt(t).toFixed(1)}" x2="${W - padR}" y2="${yAt(t).toFixed(1)}" stroke="${t === 0 ? "var(--ink-3)" : "var(--line-soft)"}" stroke-width="${t === 0 ? 1.2 : 1}"/><text x="${padL - 8}" y="${(yAt(t) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--ink-3)">${mode === "pct" ? `${t}%` : `${t < 0 ? "−" : ""}€${Math.abs(Math.round(t / 1000))}k`}</text>`).join("")}
+      ${paths.map(p => `<polygon points="${p.poly}" fill="${p.layer.color}" fill-opacity="0.82"/>`).join("")}
+      ${showDebt ? `<polygon points="${debtPoly}" fill="var(--danger)" fill-opacity="0.45"/><polyline points="${netLine}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="5 3"/>` : ""}
+      ${series.map((h, i) => `<text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--ink-3)">${esc(h.snapshot_date.slice(5))}</text>`).join("")}
+    </svg>
+    <div class="stack-legend">
+      ${[["cash", "Cash", "var(--fixed)"], ["etf", "ETFs", "var(--accent)"], ["stock", "Stocks", "#3b82f6"], ["crypto", "Crypto", "var(--crypto)"], ["liability", "Liabilities (−)", "var(--danger)"]].map(([k, lbl, col]) => `
+        <button type="button" class="stack-pill ${state.wealthLayers[k] ? "" : "off"}" data-wlayer="${k}"><i class="sw" style="background:${col}"></i>${lbl}</button>`).join("")}
+    </div>`;
+}
+
+function renderWealth() {
+  const w = state.wealth;
+  const g = w.gross_assets || 1;
+  const colors = { Cash: "var(--fixed)", ETF: "var(--accent)", Stock: "#3b82f6", Crypto: "var(--crypto)" };
+  return `
+    <div class="grid-4" style="margin-bottom:18px">
+      <div class="card"><div class="kpi-label">Net worth (Assets − Debt)</div><div class="kpi-val disp-num">${fmt(w.net_worth)}</div><div class="kpi-sub">Base: ${esc(w.base_currency)}</div></div>
+      <div class="card"><div class="kpi-label">Gross assets</div><div class="kpi-val disp-num">${fmt(w.gross_assets)}</div><div class="kpi-sub">${w.cash_accounts.length} cash · ${w.positions.length} holdings</div></div>
+      <div class="card"><div class="kpi-label">Liabilities</div><div class="kpi-val disp-num neg">−${fmt(w.liability_total)}</div><div class="kpi-sub">${w.liabilities.length} tracked item(s)</div></div>
+      <div class="card"><div class="kpi-label">Unrealized P&amp;L</div><div class="kpi-val disp-num ${w.unrealized_pnl >= 0 ? "pos" : "neg"}">${fmt(w.unrealized_pnl, true)}</div><div class="kpi-sub">${w.unrealized_pnl_pct >= 0 ? "+" : ""}${w.unrealized_pnl_pct.toFixed(1)}% vs cost</div></div>
+    </div>
+    <div class="card" style="margin-bottom:18px">
+      <h3><span>Net worth by asset class &amp; liabilities</span>
+        <span style="display:flex;gap:8px;flex-wrap:wrap">
+          <span class="seg-toggle">
+            <button type="button" data-wmode="value" class="${state.wealthChartMode === "value" ? "active" : ""}">€ Stacked</button>
+            <button type="button" data-wmode="pct" class="${state.wealthChartMode === "pct" ? "active" : ""}">% Share</button>
+          </span>
+          <button class="ctl sm" id="take-snap-btn" type="button">Record snapshot</button>
+        </span>
+      </h3>
+      ${renderStackedSvg(w.history)}
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Target allocation &amp; rebalancing <span class="sub">Sum: ${w.target_sum.toFixed(0)}%</span></h3>
+        <div class="alloc-bar">${w.allocation_drift.map(a => `<i style="width:${(a.actual_value / g) * 100}%;background:${colors[a.asset_class]}"></i>`).join("")}</div>
+        ${w.allocation_drift.map(a => {
+          const over = a.drift_pct > 3, under = a.drift_pct < -3;
+          return `<div class="list-row">
+            <div><strong><i class="sw" style="background:${colors[a.asset_class]};margin-right:6px"></i>${a.asset_class}</strong><div class="tx-sub num">${a.actual_pct.toFixed(1)}% · ${fmt(a.actual_value)}</div></div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <label class="tx-sub">Target <input class="input num" style="width:58px;min-width:0;height:28px;padding:0 6px" type="number" min="0" max="100" value="${a.target_pct}" data-tgt="${a.asset_class}">%</label>
+              <span class="tag ${over ? "bad" : under ? "warn" : "ok"}" style="min-width:110px;justify-content:center">${Math.abs(a.drift_pct) < 1 ? "On target" : `${a.rebalance_amount > 0 ? "Buy " : "Trim "}${fmt(Math.abs(a.rebalance_amount))}`}</span>
+            </div>
+          </div>`;
+        }).join("")}
+      </div>
+      <div class="card">
+        <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
+        ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
+          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span><div class="tx-sub">${p.quantity} sh · ${esc(p.account_name)}</div></div>
+          <div style="text-align:right"><strong class="num">${fmt(p.value_base)}</strong><div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
+        </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderHoldings() {
+  const q = state.holdSearch.trim().toLowerCase();
+  const list = state.wealth.positions.filter(p => {
+    if (state.holdFilter !== "all" && p.asset_class !== state.holdFilter) return false;
+    if (q && !(p.symbol + " " + p.name + " " + p.account_name).toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (state.holdSort === "value") list.sort((a, b) => b.value_base - a.value_base);
+  else if (state.holdSort === "pnl") list.sort((a, b) => b.unrealized_pnl_base - a.unrealized_pnl_base);
+  else list.sort((a, b) => b.unrealized_pnl_pct - a.unrealized_pnl_pct);
+
+  return `
+    <div class="search-row">
+      <div class="tabs" style="margin:0">
+        ${[["all", "All"], ["ETF", "ETFs"], ["Stock", "Stocks"], ["Crypto", "Crypto"]].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${id}">${lbl}</button>`).join("")}
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <input class="input" id="hold-search" placeholder="Search symbol or name..." value="${esc(state.holdSearch)}">
+        <select class="select" id="hold-sort">
+          <option value="value" ${state.holdSort === "value" ? "selected" : ""}>Sort: Value</option>
+          <option value="pnl" ${state.holdSort === "pnl" ? "selected" : ""}>Sort: P&amp;L (€)</option>
+          <option value="pct" ${state.holdSort === "pct" ? "selected" : ""}>Sort: Return (%)</option>
+        </select>
+        <button class="ctl primary" id="add-pos-btn" type="button">+ Add position</button>
+      </div>
+    </div>
+    <div class="card" style="padding:8px 20px">
+      ${list.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (EUR)</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
+        <tbody>${list.map(p => `<tr>
+          <td><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
+          <td><span class="tag">${esc(p.asset_class)}</span><div class="tx-sub">${esc(p.account_name)}</div></td>
+          <td class="r num">${p.quantity}</td>
+          <td class="r num"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
+          <td class="r num"><strong>${fmt(p.value_base)}</strong></td>
+          <td class="r num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
+          <td class="r num" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
+          <td class="r"><button class="icon-btn" data-del-pos="${p.id}" type="button" style="font-size:16px">×</button></td>
+        </tr>`).join("")}</tbody>
+      </table></div>` : `<p class="tx-sub" style="padding:20px 0">No holdings yet. Click "+ Add position" to track ETFs, stocks, or crypto.</p>`}
+    </div>
+  `;
+}
+
+function renderWealthAccounts() {
+  const w = state.wealth;
+  return `
+    <div class="grid-2" style="margin-bottom:18px">
+      <div class="card">
+        <h3>Cash accounts <button class="ctl sm primary" id="add-cash-btn" type="button">+ Add cash snapshot</button></h3>
+        ${w.cash_accounts.map(c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong><div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`).join("") || `<p class="tx-sub">No cash snapshots yet.</p>`}
+      </div>
+      <div class="card">
+        <h3>Liabilities &amp; debt <button class="ctl sm danger" id="add-debt-btn" type="button">+ Add liability</button></h3>
+        ${w.liabilities.map(l => `<div class="list-row">
+          <div><strong>${esc(l.name)}</strong><div class="tx-sub">${esc(l.liability_type)} · ${l.apr}% APR · ${fmt(l.monthly_payment)}/mo</div></div>
+          <div style="display:flex;align-items:center;gap:8px"><strong class="num" style="color:var(--danger)">−${fmt(l.balance_base)}</strong><button class="icon-btn" data-del-debt="${l.id}" type="button" style="font-size:16px">×</button></div>
+        </div>`).join("") || `<p class="tx-sub">No liabilities tracked.</p>`}
+      </div>
+    </div>
+    <div class="card">
+      <h3>FX rates <button class="ctl sm" id="sync-ecb-btn" type="button">Sync ECB daily rates</button></h3>
+      <form class="inline-form" id="fx-form">
+        <input name="from" placeholder="Currency (e.g. USD)" maxlength="3" required style="width:150px">
+        <input name="rate" type="number" step="0.0001" placeholder="Rate to EUR" required style="width:140px">
+        <button class="ctl sm primary" type="submit">Save rate</button>
+      </form>
+      <div class="grid-3">
+        ${w.fx_rates.map(r => `<div class="list-row" style="border-bottom:0"><strong>${esc(r.from_currency)} / ${esc(r.to_currency)}</strong><span class="num">${r.rate.toFixed(4)} <span class="tx-sub">${esc(r.source)}</span></span></div>`).join("") || `<p class="tx-sub">No FX rates stored yet. Click "Sync ECB daily rates" or add manually.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderTaxStatements() {
+  const t = state.tax;
+  return `
+    <div class="banner">${esc(t.disclaimer)}</div>
+    <div class="grid-4" style="margin-bottom:18px">
+      <div class="card"><div class="kpi-label">${t.year} Realized Gains</div><div class="kpi-val disp-num ${t.realized_gain_loss >= 0 ? "pos" : "neg"}">${fmt(t.realized_gain_loss, true)}</div><div class="kpi-sub">${esc(t.method)}</div></div>
+      <div class="card"><div class="kpi-label">Gross Dividends</div><div class="kpi-val disp-num">${fmt(t.gross_dividends)}</div></div>
+      <div class="card"><div class="kpi-label">Withholding Tax</div><div class="kpi-val disp-num">${fmt(t.withholding_tax)}</div></div>
+      <div class="card"><div class="kpi-label">Year-End Net Worth</div><div class="kpi-val disp-num">${fmt(t.year_end_net_worth)}</div><div class="kpi-sub">Gross ${fmt(t.year_end_gross_assets)} − Debt ${fmt(t.year_end_liabilities)}</div></div>
+    </div>
+    <div class="card">
+      <h3>Investment Events &amp; Realized Sales <span style="display:flex;gap:8px"><input id="tax-year-input" class="input num" type="number" value="${t.year}" style="width:92px;min-width:0;height:30px"><button class="ctl sm primary" id="add-inv-ev-btn" type="button">+ Log trade / dividend</button></span></h3>
+      ${t.realized_sales.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Broker</th><th>Symbol</th><th class="r">Qty</th><th class="r">Proceeds</th><th class="r">Gain / Loss</th></tr></thead><tbody>
+        ${t.realized_sales.map(s => `<tr><td class="num tx-sub">${esc(s.sale_date)}</td><td>${esc(s.broker)}</td><td><strong>${esc(s.symbol)}</strong></td><td class="r num">${s.quantity}</td><td class="r num">${fmt(s.proceeds_base)}</td><td class="r num" style="color:${s.gain_loss_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(s.gain_loss_base, true)}</td></tr>`).join("")}
+      </tbody></table></div>` : `<p class="tx-sub">No realized sales logged for ${t.year}. Log buy/sell/dividend events to compute FIFO gains on trade-date FX.</p>`}
+    </div>
+  `;
+}
+
+/* ================= Settings ================= */
+function renderAccounts() {
+  return `
+    <div class="card">
+      <h3>Idempotent CSV import <span class="sub">SHA-256 deduplicated · 10 MB max</span></h3>
+      <form id="csv-form" class="stack" style="gap:10px">
+        <div class="grid-2">
+          <label class="field">Account name<input id="csv-acct" value="Main Checking" required></label>
+          <label class="field">CSV file<input id="csv-file" type="file" accept=".csv,text/csv"></label>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button class="ctl" id="csv-prev-btn" type="button">Preview CSV</button>
+          <button class="ctl primary" id="csv-commit-btn" type="button" ${state.csvPreview ? "" : "disabled"}>Commit import</button>
+        </div>
+      </form>
+      ${state.csvPreview ? `<div class="banner" style="margin-top:14px"><strong>${state.csvPreview.transaction_count} rows</strong> (${esc(state.csvPreview.date_from)} → ${esc(state.csvPreview.date_to)}) · In ${fmt(state.csvPreview.total_inflow)} / Out ${fmt(state.csvPreview.total_outflow)}</div>` : ""}
+    </div>
+  `;
+}
+
+function renderCategorySettings() {
+  return `
+    <div class="card" style="margin-bottom:18px">
+      <h3>Categories (${state.categories.length}) <span class="sub">Zero hardcoded personal categories</span></h3>
+      <form class="inline-form" id="cat-create-form">
+        <input id="cc-name" placeholder="New category name" required style="flex:1;min-width:180px">
+        <input id="cc-budget" type="number" min="0" step="10" placeholder="Monthly cap (€)" style="width:140px">
+        <input id="cc-color" type="color" value="#1d4ed8">
+        <button class="ctl sm primary" type="submit">+ Add category</button>
+      </form>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Category</th><th class="r">Monthly budget</th><th class="r">Actions</th></tr></thead>
+        <tbody>${state.categories.map(c => `<tr>
+          <td><i class="cat-dot" style="background:${esc(c.color)};margin-right:8px"></i><strong>${esc(c.name)}</strong> ${c.is_system ? `<span class="tag">System</span>` : ""}</td>
+          <td class="r num">${c.is_system ? "—" : fmt(c.monthly_budget)}</td>
+          <td class="r">${c.is_system ? `<span class="tx-sub">Locked</span>` : `<button class="ctl sm danger" data-del-cat="${esc(c.id)}" type="button">Delete</button>`}</td>
+        </tr>`).join("")}</tbody>
+      </table></div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Merchant rules (exact)</h3>
+        <form class="inline-form" id="mrule-form">
+          <input id="mr-name" placeholder="Exact merchant name" required style="flex:1;min-width:130px">
+          <select id="mr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+          <button class="ctl sm primary" type="submit">+ Add</button>
+        </form>
+        ${state.rules.merchant_rules.map(r => `<div class="list-row"><div><strong>${esc(r.merchant_name)}</strong> → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-mrule="${encodeURIComponent(r.merchant_key)}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub">No exact merchant rules yet.</p>`}
+      </div>
+      <div class="card">
+        <h3>Pattern rules (substring / regex)</h3>
+        <form class="inline-form" id="prule-form">
+          <input id="pr-pat" placeholder="Pattern (e.g. uber|bolt)" required style="flex:1;min-width:120px">
+          <label class="switch"><input id="pr-re" type="checkbox"> Regex</label>
+          <select id="pr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+          <button class="ctl sm" id="pr-preview-btn" type="button">Preview</button>
+          <button class="ctl sm primary" type="submit">+ Add</button>
+        </form>
+        ${state.patternPreviewCount !== null ? `<div class="tx-sub" style="margin-bottom:8px">Preview hit count: <strong>${state.patternPreviewCount}</strong> existing transaction(s)</div>` : ""}
+        ${state.rules.pattern_rules.map(r => `<div class="list-row"><div><code>${esc(r.pattern)}</code> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-prule="${r.id}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub">No pattern rules yet.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+function renderAiSettings() {
+  return `
+    <div class="banner">All AI API keys are encrypted at rest with <strong>AES-256-GCM (AAD-bound)</strong>. Prompts strictly receive aggregated financial summaries only.</div>
+    <div class="grid-2">
+      ${state.aiStatus.providers.map(p => `<form class="card ai-prov-form" data-prov="${esc(p.id)}">
+        <h3>${esc(p.id.toUpperCase())} <label class="switch"><input name="enabled" type="checkbox" ${p.is_enabled ? "checked" : ""}> Enabled</label></h3>
+        <div class="stack" style="gap:10px">
+          <label class="field">Model<input name="model" value="${esc(p.model)}" required></label>
+          <label class="field">Endpoint<input name="endpoint" value="${esc(p.endpoint)}" required></label>
+          ${p.requires_api_key ? `<label class="field">API Key (${p.has_saved_key ? `Saved: ${esc(p.masked_key)}` : "Not set"})<input name="api_key" type="password" placeholder="Leave blank to keep saved key"></label>` : ""}
+          <button class="ctl sm primary" type="submit">Save encrypted</button>
+        </div>
+      </form>`).join("")}
+    </div>
+  `;
+}
+
+function renderWorkspaceSettings() {
+  const sec = state.security || {};
+  return `
+    <div class="grid-2" style="margin-bottom:18px">
+      <div class="card">
+        <h3>Security &amp; encryption status</h3>
+        <div class="list-row"><span>Cipher</span><strong class="num">${esc(sec.cipher)}</strong></div>
+        <div class="list-row"><span>Backup KDF</span><strong class="num">${esc(sec.backup_kdf)}</strong></div>
+        <div class="list-row"><span>Key source / fingerprint</span><strong class="num">${esc(sec.key_source)} · <code>${esc(sec.key_fingerprint)}</code></strong></div>
+        <div class="list-row"><span>Encrypted rows (creds / AI)</span><strong class="num">${sec.encrypted_credential_rows || 0} / ${sec.encrypted_ai_key_rows || 0}</strong></div>
+        <div class="list-row"><span>Hardcoded special rules</span><span class="tag ok">Disabled</span></div>
+      </div>
+      <div class="card">
+        <h3>Workspace preferences</h3>
+        <form id="ws-settings-form" class="stack" style="gap:10px">
+          <label class="field">Base currency<input name="base" maxlength="3" value="${esc(state.settings.base_currency)}"></label>
+          <label class="field">Month start day<input name="start" type="number" min="1" max="28" value="${state.settings.month_start_day}"></label>
+          <label class="field">Recurring tolerance (%)<input name="tol" type="number" min="1" max="50" step="0.5" value="${state.settings.recurring_tolerance_pct}"></label>
+          <button class="ctl sm primary" type="submit">Save preferences</button>
+        </form>
+      </div>
+    </div>
+    <div class="grid-2">
+      <div class="card">
+        <h3>Encrypted backup (.fosbak)</h3>
+        <p class="tx-sub" style="margin:0 0 10px">Exports an atomic SQLite snapshot encrypted with Argon2id + AES-256-GCM.</p>
+        <div class="stack" style="gap:8px">
+          <input class="input" id="bak-pass" type="password" placeholder="Backup passphrase (min 8 chars)">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ctl sm primary" id="bak-export-btn" type="button">Export encrypted .fosbak</button>
+            <input type="file" id="bak-file" accept=".fosbak,.json" style="font-size:12px">
+          </div>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Recent access log</h3>
+        ${state.accessLog.slice(0, 6).map(a => `<div class="list-row"><span class="tx-sub">${esc(a.visited_at.slice(0, 19).replace("T", " "))}</span><span class="tx-sub">${esc(a.path)}</span></div>`).join("") || `<p class="tx-sub">No entries yet.</p>`}
+      </div>
+    </div>
+  `;
+}
+
+/* ================= Render & Events ================= */
+function render() {
+  if (!state.dashboard || !state.wealth) return;
+  renderChrome();
+  const map = {
+    dashboard: renderDashboard,
+    transactions: renderTransactions,
+    review: renderReview,
+    budget: renderBudget,
+    subscriptions: renderSubscriptions,
+    travel: renderTravel,
+    wealth: renderWealth,
+    holdings: renderHoldings,
+    wealthAccounts: renderWealthAccounts,
+    taxStatements: renderTaxStatements,
+    accounts: renderAccounts,
+    categorySettings: renderCategorySettings,
+    aiSettings: renderAiSettings,
+    settings: renderWorkspaceSettings,
+  };
+  document.getElementById("view").innerHTML = map[state.page]();
+  bindEvents();
+}
+
+function openAddTxModal() {
+  openActionDialog("Add transaction", "Saved directly to SQLite (matches your user-defined rules)", `
+    <form id="f-add-tx" class="stack" style="gap:10px">
+      <label class="field">Merchant<input name="merchant" required placeholder="e.g. Local Market"></label>
+      <div class="grid-2">
+        <label class="field">Amount (negative = spend)<input name="amount" type="number" step="0.01" required value="-25.00"></label>
+        <label class="field">Date<input name="date" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
+      </div>
+      <div class="grid-2">
+        <label class="field">Account<input name="acct" value="Main Checking" required></label>
+        <label class="field">Category (blank = auto-rule)<select name="cat"><option value="">Auto-match rules</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-add-tx").onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api("/api/transactions", {
+          method: "POST",
+          body: JSON.stringify({
+            account_name: f.acct.value, booked_at: f.date.value,
+            merchant_name: f.merchant.value, amount: Number(f.amount.value),
+            category_id: f.cat.value || null,
+          }),
+        });
+        closeActionDialog();
+        state.month = f.date.value.slice(0, 7);
+        toast("Transaction saved");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function openTxDrawer(id) {
+  const tx = state.txData.transactions.find(t => t.id === id);
+  if (!tx) return;
+  state.activeTxId = id;
+  document.getElementById("tx-drawer-title").textContent = tx.merchant_name;
+  document.getElementById("tx-drawer-sub").textContent = `${tx.booked_at} · ${tx.account_name} · ${fmt(tx.amount, true, tx.currency)}`;
+  document.getElementById("tx-note").value = tx.note || "";
+  document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  document.getElementById("tx-trip").innerHTML = `<option value="">No trip</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
+  document.getElementById("tx-rec").checked = !!tx.is_recurring;
+
+  state.splitMode = !!(tx.splits && tx.splits.length);
+  state.splitDraft = state.splitMode
+    ? tx.splits.map(s => ({ category_id: s.category_id, amount: s.amount }))
+    : [{ category_id: tx.category_id, amount: Number((tx.amount * 0.6).toFixed(2)) }, { category_id: "household", amount: Number((tx.amount - Number((tx.amount * 0.6).toFixed(2))).toFixed(2)) }];
+
+  const renderSplits = () => {
+    const sum = state.splitDraft.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const rem = tx.amount - sum;
+    const ok = Math.abs(rem) < 0.01;
+    document.getElementById("tx-split-container").innerHTML = `
+      <label class="switch" style="color:var(--ink)"><input type="checkbox" id="sp-toggle" ${state.splitMode ? "checked" : ""}> <strong>Split across categories</strong></label>
+      ${state.splitMode ? `
+        <div style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmt(rem, true)} ${ok ? "✓" : ""}</div>
+        <div style="margin-top:6px;display:grid;gap:6px">
+          ${state.splitDraft.map((r, i) => `<div style="display:grid;grid-template-columns:1fr 94px 26px;gap:6px">
+            <select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+            <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
+            <button type="button" class="icon-btn" data-sp-del="${i}" style="font-size:16px">×</button>
+          </div>`).join("")}
+        </div>
+        <button class="ctl sm" type="button" id="sp-add" style="margin-top:8px">+ Add line</button>
+      ` : ""}`;
+    document.getElementById("sp-toggle").onchange = e => { state.splitMode = e.target.checked; renderSplits(); };
+    if (state.splitMode) {
+      document.querySelectorAll("[data-sp-cat]").forEach(s => { s.onchange = () => { state.splitDraft[Number(s.dataset.spCat)].category_id = s.value; }; });
+      document.querySelectorAll("[data-sp-amt]").forEach(inp => { inp.onchange = () => { state.splitDraft[Number(inp.dataset.spAmt)].amount = Number(inp.value); renderSplits(); }; });
+      document.querySelectorAll("[data-sp-del]").forEach(b => { b.onclick = () => { if (state.splitDraft.length > 2) { state.splitDraft.splice(Number(b.dataset.spDel), 1); renderSplits(); } }; });
+      const add = document.getElementById("sp-add");
+      if (add) add.onclick = () => { state.splitDraft.push({ category_id: "other", amount: 0 }); renderSplits(); };
+    }
+  };
+  renderSplits();
+  document.getElementById("scrim").classList.add("open");
+  document.getElementById("tx-drawer").classList.add("open");
+}
+
+function bindEvents() {
+  document.querySelectorAll("[data-nav]").forEach(b => { b.onclick = () => { state.page = b.dataset.nav; render(); }; });
+  const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
+  const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
+  const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; loadAll(); };
+  const qa = document.getElementById("btn-quick-add"); if (qa) qa.onclick = openAddTxModal;
+  const ob = document.getElementById("onb-add-tx"); if (ob) ob.onclick = openAddTxModal;
+  const ti = document.getElementById("tx-add-inline"); if (ti) ti.onclick = openAddTxModal;
+  const aiBtn = document.getElementById("btn-ai");
+  if (aiBtn) aiBtn.onclick = async () => {
+    try {
+      const summary = await api("/api/ai/summary");
+      document.getElementById("ai-summary-body").innerHTML = `
+        <div class="banner">This exact aggregated payload is all Finance OS ever sends to an AI provider (zero raw rows, names, or account IDs).</div>
+        <pre class="json-box">${esc(JSON.stringify(summary, null, 2))}</pre>`;
+      document.getElementById("scrim").classList.add("open");
+      document.getElementById("ai-drawer").classList.add("open");
+    } catch (err) { toast(err.message); }
+  };
+
+  const ttr = document.getElementById("toggle-trip-ruler"); if (ttr) ttr.onchange = () => { state.includeTripInRuler = ttr.checked; render(); };
+  document.querySelectorAll("[data-open-tx]").forEach(el => { el.onclick = () => openTxDrawer(Number(el.dataset.openTx)); });
+  document.querySelectorAll("[data-txf]").forEach(b => { b.onclick = () => { state.txFilter = b.dataset.txf; render(); }; });
+  const txs = document.getElementById("tx-search");
+  if (txs) txs.onkeydown = e => { if (e.key === "Enter") { state.txSearch = txs.value; loadAll(); } };
+
+  document.querySelectorAll("[data-quick-cat]").forEach(sel => {
+    sel.onchange = async () => {
+      await api(`/api/transactions/${sel.dataset.quickCat}`, { method: "PUT", body: JSON.stringify({ category_id: sel.value }) });
+      toast("Category updated"); await loadAll();
+    };
+  });
+  document.querySelectorAll("[data-ok-rf]").forEach(b => {
+    b.onclick = async () => {
+      const [refund_id, purchase_id] = b.dataset.okRf.split(":").map(Number);
+      await api("/api/refunds/confirm", { method: "POST", body: JSON.stringify({ refund_id, purchase_id }) });
+      toast("Refund linked"); await loadAll();
+    };
+  });
+  document.querySelectorAll("[data-rj-rf]").forEach(b => {
+    b.onclick = async () => {
+      const [refund_id, purchase_id] = b.dataset.rjRf.split(":").map(Number);
+      await api("/api/refunds/reject", { method: "POST", body: JSON.stringify({ refund_id, purchase_id }) });
+      toast("Refund rejected"); await loadAll();
+    };
+  });
+  document.querySelectorAll("[data-ok-tr]").forEach(b => {
+    b.onclick = async () => {
+      const [debit_id, credit_id] = b.dataset.okTr.split(":").map(Number);
+      await api("/api/transfers/confirm", { method: "POST", body: JSON.stringify({ debit_id, credit_id }) });
+      toast("Transfer confirmed"); await loadAll();
+    };
+  });
+
+  document.querySelectorAll("[data-budget-id]").forEach(rng => {
+    rng.oninput = () => { document.getElementById(`blbl-${rng.dataset.budgetId}`).textContent = fmt(Number(rng.value)); };
+    rng.onchange = async () => {
+      await api(`/api/categories/${rng.dataset.budgetId}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: rng.dataset.budgetName, color: rng.dataset.budgetColor, monthly_budget: Number(rng.value) }),
+      });
+      toast("Budget saved"); await loadAll();
+    };
+  });
+  document.querySelectorAll("[data-unrec]").forEach(b => {
+    b.onclick = async () => {
+      await api(`/api/transactions/${b.dataset.unrec}`, { method: "PUT", body: JSON.stringify({ is_recurring: false }) });
+      toast("Removed from recurring floor"); await loadAll();
+    };
+  });
+
+  /* Trips */
+  document.querySelectorAll("[data-ev-pick]").forEach(b => {
+    b.onclick = async () => {
+      state.selectedEventId = Number(b.dataset.evPick);
+      state.eventDetail = await api(`/api/events/${state.selectedEventId}`);
+      render();
+    };
+  });
+  const ne = document.getElementById("new-ev-btn");
+  if (ne) ne.onclick = () => openActionDialog("Create trip / event", "Pre-trip bookings outside date window are supported", `
+    <form id="f-ev" class="stack" style="gap:10px">
+      <label class="field">Name<input name="name" required placeholder="e.g. Lisbon 2027"></label>
+      <div class="grid-2"><label class="field">From<input name="from" type="date" required value="${state.month}-10"></label><label class="field">To<input name="to" type="date" required value="${state.month}-17"></label></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Create</button></div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-ev").onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      const res = await api("/api/events", { method: "POST", body: JSON.stringify({ name: f.name.value, date_from: f.from.value, date_to: f.to.value }) });
+      state.selectedEventId = res.id; closeActionDialog(); toast("Event created"); await loadAll();
+    };
+  });
+  const ec = document.getElementById("ev-complete"); if (ec) ec.onclick = async () => { await api(`/api/events/${state.selectedEventId}/complete`, { method: "POST" }); toast("Marked completed"); await loadAll(); };
+  const ed = document.getElementById("ev-delete"); if (ed) ed.onclick = async () => { await api(`/api/events/${state.selectedEventId}`, { method: "DELETE" }); state.selectedEventId = null; toast("Event deleted"); await loadAll(); };
+  document.querySelectorAll("[data-ev-cb]").forEach(cb => {
+    cb.onchange = async () => {
+      const checked = Array.from(document.querySelectorAll("[data-ev-cb]:checked")).map(el => Number(el.dataset.evCb));
+      await api(`/api/events/${state.selectedEventId}/transactions`, { method: "PUT", body: JSON.stringify({ transaction_ids: checked }) });
+      toast("Trip assignments saved"); await loadAll();
+    };
+  });
+
+  /* Wealth */
+  document.querySelectorAll("[data-wmode]").forEach(b => { b.onclick = () => { state.wealthChartMode = b.dataset.wmode; render(); }; });
+  document.querySelectorAll("[data-wlayer]").forEach(b => { b.onclick = () => { const k = b.dataset.wlayer; state.wealthLayers[k] = !state.wealthLayers[k]; render(); }; });
+  const ts = document.getElementById("take-snap-btn"); if (ts) ts.onclick = async () => { await api("/api/wealth/snapshots", { method: "POST" }); toast("Snapshot recorded"); await loadAll(); };
+  document.querySelectorAll("[data-tgt]").forEach(inp => {
+    inp.onchange = async () => {
+      const payload = {};
+      document.querySelectorAll("[data-tgt]").forEach(el => { payload[el.dataset.tgt] = Number(el.value || 0); });
+      await api("/api/wealth/targets", { method: "PUT", body: JSON.stringify(payload) });
+      toast("Targets saved"); await loadAll();
+    };
+  });
+
+  document.querySelectorAll("[data-hf]").forEach(b => { b.onclick = () => { state.holdFilter = b.dataset.hf; render(); }; });
+  const hs = document.getElementById("hold-search"); if (hs) hs.oninput = () => { state.holdSearch = hs.value; const p = hs.selectionStart; render(); const n = document.getElementById("hold-search"); if (n) { n.focus(); n.setSelectionRange(p, p); } };
+  const hso = document.getElementById("hold-sort"); if (hso) hso.onchange = () => { state.holdSort = hso.value; render(); };
+  document.querySelectorAll("[data-del-pos]").forEach(b => { b.onclick = async () => { await api(`/api/wealth/positions/${b.dataset.delPos}`, { method: "DELETE" }); toast("Position removed"); await loadAll(); }; });
+  const ap = document.getElementById("add-pos-btn");
+  if (ap) ap.onclick = () => openActionDialog("Add position", "Supports ETF, Stock, and Crypto", `
+    <form id="f-pos" class="stack" style="gap:10px">
+      <div class="grid-2"><label class="field">Symbol<input name="symbol" required placeholder="VWCE.DE"></label><label class="field">Class<select name="cls"><option>ETF</option><option>Stock</option><option>Crypto</option></select></label></div>
+      <label class="field">Name<input name="name" required placeholder="Vanguard All-World"></label>
+      <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required></label><label class="field">Avg cost<input name="avg" type="number" step="0.01" required></label><label class="field">Price<input name="price" type="number" step="0.01" required></label></div>
+      <div class="grid-2"><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option><option>CHF</option></select></label><label class="field">Broker<input name="acct" value="eToro" required></label></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Add</button></div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-pos").onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      await api("/api/wealth/positions", { method: "POST", body: JSON.stringify({ symbol: f.symbol.value, name: f.name.value, asset_class: f.cls.value, account_name: f.acct.value, quantity: Number(f.qty.value), avg_cost: Number(f.avg.value), current_price: Number(f.price.value), currency: f.cur.value }) });
+      closeActionDialog(); toast("Position added"); await loadAll();
+    };
+  });
+
+  const ac = document.getElementById("add-cash-btn");
+  if (ac) ac.onclick = () => openActionDialog("Add cash snapshot", "Updates net worth history", `
+    <form id="f-cash" class="stack" style="gap:10px">
+      <label class="field">Account name<input name="name" required placeholder="Checking"></label>
+      <div class="grid-2"><label class="field">Balance<input name="bal" type="number" step="0.01" required></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-cash").onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      await api("/api/wealth/cash-snapshots", { method: "POST", body: JSON.stringify({ account_name: f.name.value, snapshot_date: new Date().toISOString().slice(0, 10), balance: Number(f.bal.value), currency: f.cur.value }) });
+      closeActionDialog(); toast("Cash snapshot saved"); await loadAll();
+    };
+  });
+
+  const ad = document.getElementById("add-debt-btn");
+  if (ad) ad.onclick = () => openActionDialog("Add liability / debt", "Plotted below €0 in net worth chart", `
+    <form id="f-debt" class="stack" style="gap:10px">
+      <label class="field">Name<input name="name" required placeholder="Auto Loan / Mortgage"></label>
+      <div class="grid-2"><label class="field">Type<select name="type"><option>Loan</option><option>Mortgage</option><option>Card</option></select></label><label class="field">Balance<input name="bal" type="number" step="0.01" required></label></div>
+      <div class="grid-2"><label class="field">APR %<input name="apr" type="number" step="0.1" value="0"></label><label class="field">Monthly payment<input name="mo" type="number" step="1" value="0"></label></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-debt").onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      await api("/api/wealth/liabilities", { method: "POST", body: JSON.stringify({ name: f.name.value, liability_type: f.type.value, balance: Number(f.bal.value), apr: Number(f.apr.value), monthly_payment: Number(f.mo.value) }) });
+      closeActionDialog(); toast("Liability added"); await loadAll();
+    };
+  });
+  document.querySelectorAll("[data-del-debt]").forEach(b => { b.onclick = async () => { await api(`/api/wealth/liabilities/${b.dataset.delDebt}`, { method: "DELETE" }); toast("Liability removed"); await loadAll(); }; });
+
+  const ecb = document.getElementById("sync-ecb-btn");
+  if (ecb) ecb.onclick = async () => { try { const r = await api("/api/wealth/fx-rates/sync-ecb", { method: "POST" }); toast(`Synced ${r.synced} ECB rates`); await loadAll(); } catch (e) { toast(e.message); } };
+  const fxf = document.getElementById("fx-form");
+  if (fxf) fxf.onsubmit = async e => {
+    e.preventDefault();
+    await api("/api/wealth/fx-rates", { method: "PUT", body: JSON.stringify({ from_currency: fxf.from.value, to_currency: "EUR", rate: Number(fxf.rate.value) }) });
+    toast("FX rate saved"); await loadAll();
+  };
+
+  /* Tax */
+  const ty = document.getElementById("tax-year-input"); if (ty) ty.onchange = () => { state.taxYear = Number(ty.value); loadAll(); };
+  const aie = document.getElementById("add-inv-ev-btn");
+  if (aie) aie.onclick = () => openActionDialog("Log investment event", "Used for FIFO yearly tax summary", `
+    <form id="f-iev" class="stack" style="gap:10px">
+      <div class="grid-2"><label class="field">Date<input name="date" type="date" required value="${state.taxYear}-06-15"></label><label class="field">Type<select name="type"><option value="buy">Buy</option><option value="sell">Sell</option><option value="dividend">Dividend</option><option value="fee">Fee</option></select></label></div>
+      <div class="grid-2"><label class="field">Broker<input name="broker" value="eToro" required></label><label class="field">Symbol<input name="symbol" required placeholder="AAPL"></label></div>
+      <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required value="1"></label><label class="field">Unit price<input name="price" type="number" step="0.01" required value="100"></label><label class="field">Withholding tax<input name="wht" type="number" step="0.01" value="0"></label></div>
+      <div class="grid-2"><label class="field">Fee<input name="fee" type="number" step="0.01" value="0"></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save event</button></div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-iev").onsubmit = async e => {
+      e.preventDefault(); const f = e.target;
+      await api("/api/wealth/investment-events", { method: "POST", body: JSON.stringify({ event_date: f.date.value, broker: f.broker.value, event_type: f.type.value, symbol: f.symbol.value, quantity: Number(f.qty.value), unit_price: Number(f.price.value), fee: Number(f.fee.value), withholding_tax: Number(f.wht.value), currency: f.cur.value }) });
+      closeActionDialog(); toast("Investment event saved"); await loadAll();
+    };
+  });
+
+  /* CSV */
+  const cf = document.getElementById("csv-file");
+  if (cf) cf.onchange = async () => {
+    const file = cf.files[0]; if (!file) return;
+    state.csvFilename = file.name;
+    state.csvContent = await file.text();
+  };
+  const cp = document.getElementById("csv-prev-btn");
+  if (cp) cp.onclick = async () => {
+    try {
+      if (!state.csvContent) { toast("Select a CSV file first"); return; }
+      state.csvPreview = await api("/api/imports/csv/preview", { method: "POST", body: JSON.stringify({ content: state.csvContent, filename: state.csvFilename }) });
+      render();
+    } catch (e) { toast(e.message); }
+  };
+  const cc = document.getElementById("csv-commit-btn");
+  if (cc) cc.onclick = async () => {
+    try {
+      const res = await api("/api/imports/csv/commit", { method: "POST", body: JSON.stringify({ account_name: document.getElementById("csv-acct").value, content: state.csvContent }) });
+      state.csvPreview = null; state.csvContent = "";
+      toast(`Imported ${res.imported} rows (${res.skipped_duplicates} duplicates skipped)`);
+      await loadAll();
+    } catch (e) { toast(e.message); }
+  };
+
+  /* Categories & Rules */
+  const catForm = document.getElementById("cat-create-form");
+  if (catForm) catForm.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: document.getElementById("cc-name").value, monthly_budget: Number(document.getElementById("cc-budget").value || 0), color: document.getElementById("cc-color").value }) });
+      toast("Category created"); await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  document.querySelectorAll("[data-del-cat]").forEach(b => { b.onclick = async () => { await api(`/api/categories/${encodeURIComponent(b.dataset.delCat)}`, { method: "DELETE" }); toast("Category deleted"); await loadAll(); }; });
+  const mrForm = document.getElementById("mrule-form");
+  if (mrForm) mrForm.onsubmit = async e => {
+    e.preventDefault();
+    await api("/api/rules/merchant", { method: "POST", body: JSON.stringify({ merchant_name: document.getElementById("mr-name").value, category_id: document.getElementById("mr-cat").value }) });
+    toast("Merchant rule saved"); await loadAll();
+  };
+  document.querySelectorAll("[data-del-mrule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/merchant/${b.dataset.delMrule}`, { method: "DELETE" }); await loadAll(); }; });
+  const prPrev = document.getElementById("pr-preview-btn");
+  if (prPrev) prPrev.onclick = async () => {
+    const r = await api("/api/rules/pattern/preview", { method: "POST", body: JSON.stringify({ pattern: document.getElementById("pr-pat").value, is_regex: document.getElementById("pr-re").checked }) });
+    state.patternPreviewCount = r.match_count; render();
+  };
+  const prForm = document.getElementById("prule-form");
+  if (prForm) prForm.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api("/api/rules/pattern", { method: "POST", body: JSON.stringify({ pattern: document.getElementById("pr-pat").value, is_regex: document.getElementById("pr-re").checked, category_id: document.getElementById("pr-cat").value }) });
+      state.patternPreviewCount = null; toast("Pattern rule added"); await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  document.querySelectorAll("[data-del-prule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/pattern/${b.dataset.delPrule}`, { method: "DELETE" }); await loadAll(); }; });
+
+  /* AI Settings & Workspace */
+  document.querySelectorAll(".ai-prov-form").forEach(form => {
+    form.onsubmit = async e => {
+      e.preventDefault();
+      await api(`/api/ai/providers/${form.dataset.prov}`, {
+        method: "POST",
+        body: JSON.stringify({
+          model: form.elements.model.value,
+          endpoint: form.elements.endpoint.value,
+          is_enabled: form.elements.enabled.checked,
+          api_key: form.elements.api_key?.value || null,
+        }),
+      });
+      toast("AI provider saved (encrypted)"); await loadAll();
+    };
+  });
+  const wsForm = document.getElementById("ws-settings-form");
+  if (wsForm) wsForm.onsubmit = async e => {
+    e.preventDefault();
+    await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: wsForm.elements.base.value, month_start_day: Number(wsForm.elements.start.value), recurring_tolerance_pct: Number(wsForm.elements.tol.value) }) });
+    toast("Preferences saved"); await loadAll();
+  };
+
+  /* Encrypted backup */
+  const be = document.getElementById("bak-export-btn");
+  if (be) be.onclick = async () => {
+    try {
+      const pass = document.getElementById("bak-pass").value;
+      const env = await api("/api/backups/export", { method: "POST", body: JSON.stringify({ passphrase: pass }) });
+      const blob = new Blob([JSON.stringify(env, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `finance-os-${new Date().toISOString().slice(0, 10)}.fosbak`; a.click();
+      URL.revokeObjectURL(url);
+      toast("Encrypted .fosbak downloaded");
+    } catch (e) { toast(e.message); }
+  };
+  const bf = document.getElementById("bak-file");
+  if (bf) bf.onchange = async () => {
+    const file = bf.files[0]; if (!file) return;
+    try {
+      const env = JSON.parse(await file.text());
+      const pass = document.getElementById("bak-pass").value;
+      const v = await api("/api/backups/verify", { method: "POST", body: JSON.stringify({ envelope: env, passphrase: pass }) });
+      openActionDialog("Restore encrypted backup", `${v.account_count} accounts · ${v.transaction_count} transactions verified`, `
+        <form id="f-restore" class="stack" style="gap:10px">
+          <div class="banner warn">SHA-256 verified: <code>${esc(v.sha256.slice(0, 16))}…</code>. This replaces the live SQLite database.</div>
+          <label class="field">Type RESTORE to confirm<input name="confirm" required autocomplete="off"></label>
+          <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
+        </form>`, () => {
+        document.getElementById("ad-cancel").onclick = closeActionDialog;
+        document.getElementById("f-restore").onsubmit = async e => {
+          e.preventDefault();
+          try {
+            await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ envelope: env, passphrase: pass, confirm: e.target.confirm.value }) });
+            closeActionDialog(); toast("Backup restored"); await loadAll();
+          } catch (err) { toast(err.message); }
+        };
+      });
+    } catch (err) { toast(err.message); }
+  };
+}
+
+/* Global bindings */
+document.getElementById("scrim").onclick = closeDrawers;
+document.getElementById("tx-drawer-close").onclick = closeDrawers;
+document.getElementById("tx-drawer-cancel").onclick = closeDrawers;
+document.getElementById("ai-drawer-close").onclick = closeDrawers;
+document.getElementById("ad-close").onclick = closeActionDialog;
+document.getElementById("features-close").onclick = () => document.getElementById("features-dialog").close();
+
+document.getElementById("tx-drawer-form").onsubmit = async e => {
+  e.preventDefault();
+  if (!state.activeTxId) return;
+  try {
+    const tripVal = document.getElementById("tx-trip").value;
+    const upd = await api(`/api/transactions/${state.activeTxId}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        note: document.getElementById("tx-note").value,
+        category_id: document.getElementById("tx-cat").value,
+        event_id: tripVal ? Number(tripVal) : null,
+        is_recurring: document.getElementById("tx-rec").checked,
+      }),
+    });
+    if (state.splitMode) {
+      await api(`/api/transactions/${state.activeTxId}/splits`, {
+        method: "PUT",
+        body: JSON.stringify({ splits: state.splitDraft }),
+      });
+    } else {
+      await api(`/api/transactions/${state.activeTxId}/splits`, {
+        method: "PUT",
+        body: JSON.stringify({ splits: [] }),
+      });
+    }
+    closeDrawers();
+    toast(upd.outside_trip_dates ? "Saved (note: date is outside trip window)" : "Transaction saved");
+    await loadAll();
+  } catch (err) { toast(err.message); }
+};
+
+document.getElementById("tx-delete-btn").onclick = async () => {
+  if (!state.activeTxId) return;
+  await api(`/api/transactions/${state.activeTxId}`, { method: "DELETE" });
+  closeDrawers(); toast("Transaction deleted"); await loadAll();
+};
+
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawers(); });
+
+loadAll();

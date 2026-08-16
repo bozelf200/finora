@@ -1,0 +1,37 @@
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+secrets/
+
+# Local Finance OS data and backups
+data/
+backups/
+*.sqlite
+*.sqlite-*
+*.db
+*.fosbak
+
+# Rust build artifacts
+backend-rust/target/
+
+# Python and test output
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+coverage.xml
+htmlcov/
+
+# Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+
+# Editor and operating-system files
+.DS_Store
+.idea/
+.vscode/

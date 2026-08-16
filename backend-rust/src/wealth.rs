@@ -1,0 +1,586 @@
+use crate::error::{AppError, AppResult};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Position {
+    pub id: i64,
+    pub symbol: String,
+    pub name: String,
+    pub asset_class: String,
+    pub account_name: String,
+    pub quantity: f64,
+    pub avg_cost: f64,
+    pub current_price: f64,
+    pub currency: String,
+    pub market_value_orig: f64,
+    pub value_base: f64,
+    pub cost_base: f64,
+    pub unrealized_pnl_base: f64,
+    pub unrealized_pnl_pct: f64,
+    pub weight_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Liability {
+    pub id: i64,
+    pub name: String,
+    pub liability_type: String,
+    pub balance: f64,
+    pub balance_base: f64,
+    pub apr: f64,
+    pub monthly_payment: f64,
+    pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AllocationDrift {
+    pub asset_class: String,
+    pub actual_value: f64,
+    pub actual_pct: f64,
+    pub target_pct: f64,
+    pub drift_pct: f64,
+    pub rebalance_amount: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct StackedPoint {
+    pub snapshot_date: String,
+    pub cash_total: f64,
+    pub etf_total: f64,
+    pub stock_total: f64,
+    pub crypto_total: f64,
+    pub other_total: f64,
+    pub liability_total: f64,
+    pub net_worth: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CashAccountRow {
+    pub id: i64,
+    pub account_name: String,
+    pub snapshot_date: String,
+    pub balance: f64,
+    pub balance_base: f64,
+    pub currency: String,
+    pub provider: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FxRateRow {
+    pub rate_date: String,
+    pub from_currency: String,
+    pub to_currency: String,
+    pub rate: f64,
+    pub source: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WealthDashboard {
+    pub base_currency: String,
+    pub gross_assets: f64,
+    pub cash_total: f64,
+    pub investment_total: f64,
+    pub etf_total: f64,
+    pub stock_total: f64,
+    pub crypto_total: f64,
+    pub other_total: f64,
+    pub liability_total: f64,
+    pub net_worth: f64,
+    pub unrealized_pnl: f64,
+    pub unrealized_pnl_pct: f64,
+    pub cash_accounts: Vec<CashAccountRow>,
+    pub positions: Vec<Position>,
+    pub liabilities: Vec<Liability>,
+    pub allocation_drift: Vec<AllocationDrift>,
+    pub target_sum: f64,
+    pub history: Vec<StackedPoint>,
+    pub fx_rates: Vec<FxRateRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InvestmentEventRow {
+    pub id: i64,
+    pub event_date: String,
+    pub broker: String,
+    pub event_type: String,
+    pub symbol: String,
+    pub quantity: f64,
+    pub unit_price: f64,
+    pub fee: f64,
+    pub withholding_tax: f64,
+    pub currency: String,
+    pub fx_rate_to_base: f64,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RealizedSale {
+    pub sale_date: String,
+    pub broker: String,
+    pub symbol: String,
+    pub quantity: f64,
+    pub proceeds_base: f64,
+    pub cost_basis_base: f64,
+    pub fees_base: f64,
+    pub gain_loss_base: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct YearlyTaxSummary {
+    pub year: i32,
+    pub base_currency: String,
+    pub method: String,
+    pub realized_gain_loss: f64,
+    pub gross_dividends: f64,
+    pub withholding_tax: f64,
+    pub total_fees: f64,
+    pub year_end_net_worth: f64,
+    pub year_end_gross_assets: f64,
+    pub year_end_liabilities: f64,
+    pub realized_sales: Vec<RealizedSale>,
+    pub events: Vec<InvestmentEventRow>,
+    pub disclaimer: String,
+}
+
+pub fn base_currency(conn: &Connection) -> String {
+    conn.query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "EUR".into())
+}
+
+pub fn latest_fx_rate(conn: &Connection, from: &str, to: &str) -> f64 {
+    let f = from.trim().to_uppercase();
+    let t = to.trim().to_uppercase();
+    if f == t {
+        return 1.0;
+    }
+    if let Ok(rate) = conn.query_row(
+        "SELECT rate FROM fx_rates WHERE from_currency = ?1 AND to_currency = ?2 ORDER BY rate_date DESC LIMIT 1",
+        params![f, t],
+        |r| r.get::<_, f64>(0),
+    ) {
+        if rate > 0.0 {
+            return rate;
+        }
+    }
+    if let Ok(inv) = conn.query_row(
+        "SELECT rate FROM fx_rates WHERE from_currency = ?1 AND to_currency = ?2 ORDER BY rate_date DESC LIMIT 1",
+        params![t, f],
+        |r| r.get::<_, f64>(0),
+    ) {
+        if inv > 0.0 {
+            return 1.0 / inv;
+        }
+    }
+    // Cross via EUR
+    if f != "EUR" && t != "EUR" {
+        let a = latest_fx_rate(conn, &f, "EUR");
+        let b = latest_fx_rate(conn, "EUR", &t);
+        return a * b;
+    }
+    1.0
+}
+
+pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
+    let base = base_currency(conn);
+
+    // Cash accounts (latest snapshot per account name)
+    let mut stmt = conn.prepare(
+        "SELECT id, account_name, snapshot_date, balance, currency, provider
+         FROM cash_balance_snapshots
+         WHERE id IN (SELECT MAX(id) FROM cash_balance_snapshots GROUP BY account_name)
+         ORDER BY account_name",
+    )?;
+    let cash_accounts: Vec<CashAccountRow> = stmt
+        .query_map([], |r| {
+            let bal: f64 = r.get(3)?;
+            let cur: String = r.get(4)?;
+            Ok(CashAccountRow {
+                id: r.get(0)?,
+                account_name: r.get(1)?,
+                snapshot_date: r.get(2)?,
+                balance: bal,
+                balance_base: bal * latest_fx_rate(conn, &cur, &base),
+                currency: cur,
+                provider: r.get(5)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let cash_total: f64 = cash_accounts.iter().map(|c| c.balance_base).sum();
+
+    // Positions
+    let mut pstmt = conn.prepare(
+        "SELECT id, symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency
+         FROM portfolio_positions ORDER BY symbol",
+    )?;
+    let mut positions: Vec<Position> = pstmt
+        .query_map([], |r| {
+            let qty: f64 = r.get(5)?;
+            let avg: f64 = r.get(6)?;
+            let price: f64 = r.get(7)?;
+            let cur: String = r.get(8)?;
+            let fx = latest_fx_rate(conn, &cur, &base);
+            let mkt = qty * price;
+            let value_base = mkt * fx;
+            let cost_base = qty * avg * fx;
+            let pnl = value_base - cost_base;
+            let pnl_pct = if cost_base > 0.0 { (pnl / cost_base) * 100.0 } else { 0.0 };
+            Ok(Position {
+                id: r.get(0)?,
+                symbol: r.get(1)?,
+                name: r.get(2)?,
+                asset_class: r.get(3)?,
+                account_name: r.get(4)?,
+                quantity: qty,
+                avg_cost: avg,
+                current_price: price,
+                currency: cur,
+                market_value_orig: mkt,
+                value_base,
+                cost_base,
+                unrealized_pnl_base: pnl,
+                unrealized_pnl_pct: pnl_pct,
+                weight_pct: 0.0,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let etf_total: f64 = positions.iter().filter(|p| p.asset_class == "ETF").map(|p| p.value_base).sum();
+    let stock_total: f64 = positions.iter().filter(|p| p.asset_class == "Stock").map(|p| p.value_base).sum();
+    let crypto_total: f64 = positions.iter().filter(|p| p.asset_class == "Crypto").map(|p| p.value_base).sum();
+    let other_total: f64 = positions
+        .iter()
+        .filter(|p| !matches!(p.asset_class.as_str(), "ETF" | "Stock" | "Crypto"))
+        .map(|p| p.value_base)
+        .sum();
+    let investment_total = etf_total + stock_total + crypto_total + other_total;
+    let total_cost: f64 = positions.iter().map(|p| p.cost_base).sum();
+    let unrealized_pnl = investment_total - total_cost;
+    let unrealized_pnl_pct = if total_cost > 0.0 { (unrealized_pnl / total_cost) * 100.0 } else { 0.0 };
+
+    // Liabilities
+    let mut lstmt = conn.prepare(
+        "SELECT id, name, liability_type, balance, apr, monthly_payment, currency FROM liabilities ORDER BY balance DESC",
+    )?;
+    let liabilities: Vec<Liability> = lstmt
+        .query_map([], |r| {
+            let bal: f64 = r.get(3)?;
+            let cur: String = r.get(6)?;
+            Ok(Liability {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                liability_type: r.get(2)?,
+                balance: bal,
+                balance_base: bal * latest_fx_rate(conn, &cur, &base),
+                apr: r.get(4)?,
+                monthly_payment: r.get(5)?,
+                currency: cur,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let liability_total: f64 = liabilities.iter().map(|l| l.balance_base).sum();
+
+    let gross_assets = cash_total + investment_total;
+    let net_worth = gross_assets - liability_total;
+    if gross_assets > 0.0 {
+        for p in &mut positions {
+            p.weight_pct = (p.value_base / gross_assets) * 100.0;
+        }
+    }
+
+    // Target allocation & rebalancing drift
+    let mut tstmt = conn.prepare("SELECT asset_class, target_pct FROM allocation_targets")?;
+    let mut targets: HashMap<String, f64> = HashMap::new();
+    for r in tstmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))? {
+        let (k, v) = r?;
+        targets.insert(k, v);
+    }
+    let classes = [
+        ("Cash", cash_total),
+        ("ETF", etf_total),
+        ("Stock", stock_total),
+        ("Crypto", crypto_total),
+    ];
+    let allocation_drift: Vec<AllocationDrift> = classes
+        .iter()
+        .map(|(cls, actual)| {
+            let target_pct = *targets.get(*cls).unwrap_or(&0.0);
+            let actual_pct = if gross_assets > 0.0 { (actual / gross_assets) * 100.0 } else { 0.0 };
+            let target_eur = (target_pct / 100.0) * gross_assets;
+            AllocationDrift {
+                asset_class: (*cls).to_string(),
+                actual_value: *actual,
+                actual_pct,
+                target_pct,
+                drift_pct: actual_pct - target_pct,
+                rebalance_amount: target_eur - actual,
+            }
+        })
+        .collect();
+    let target_sum: f64 = allocation_drift.iter().map(|d| d.target_pct).sum();
+
+    // Stacked history
+    let mut hstmt = conn.prepare(
+        "SELECT snapshot_date, cash_total, etf_total, stock_total, crypto_total, other_total, liability_total, net_worth
+         FROM net_worth_history ORDER BY snapshot_date",
+    )?;
+    let mut history: Vec<StackedPoint> = hstmt
+        .query_map([], |r| {
+            Ok(StackedPoint {
+                snapshot_date: r.get(0)?,
+                cash_total: r.get(1)?,
+                etf_total: r.get(2)?,
+                stock_total: r.get(3)?,
+                crypto_total: r.get(4)?,
+                other_total: r.get(5)?,
+                liability_total: r.get(6)?,
+                net_worth: r.get(7)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    if history.is_empty() && (gross_assets > 0.0 || liability_total > 0.0) {
+        history.push(StackedPoint {
+            snapshot_date: chrono::Utc::now().format("%Y-%m-%d").to_string(),
+            cash_total,
+            etf_total,
+            stock_total,
+            crypto_total,
+            other_total,
+            liability_total,
+            net_worth,
+        });
+    }
+
+    // FX rates
+    let mut fstmt = conn.prepare(
+        "SELECT rate_date, from_currency, to_currency, rate, source
+         FROM fx_rates
+         WHERE rowid IN (SELECT MAX(rowid) FROM fx_rates GROUP BY from_currency, to_currency)
+         ORDER BY from_currency",
+    )?;
+    let fx_rates: Vec<FxRateRow> = fstmt
+        .query_map([], |r| {
+            Ok(FxRateRow {
+                rate_date: r.get(0)?,
+                from_currency: r.get(1)?,
+                to_currency: r.get(2)?,
+                rate: r.get(3)?,
+                source: r.get(4)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    Ok(WealthDashboard {
+        base_currency: base,
+        gross_assets,
+        cash_total,
+        investment_total,
+        etf_total,
+        stock_total,
+        crypto_total,
+        other_total,
+        liability_total,
+        net_worth,
+        unrealized_pnl,
+        unrealized_pnl_pct,
+        cash_accounts,
+        positions,
+        liabilities,
+        allocation_drift,
+        target_sum,
+        history,
+        fx_rates,
+    })
+}
+
+pub fn record_net_worth_snapshot(conn: &Connection, snapshot_date: &str) -> AppResult<StackedPoint> {
+    let d = wealth_dashboard(conn)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO net_worth_history(snapshot_date, cash_total, etf_total, stock_total, crypto_total, other_total, liability_total, net_worth, currency)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        params![
+            snapshot_date,
+            d.cash_total,
+            d.etf_total,
+            d.stock_total,
+            d.crypto_total,
+            d.other_total,
+            d.liability_total,
+            d.net_worth,
+            d.base_currency
+        ],
+    )?;
+    Ok(StackedPoint {
+        snapshot_date: snapshot_date.to_string(),
+        cash_total: d.cash_total,
+        etf_total: d.etf_total,
+        stock_total: d.stock_total,
+        crypto_total: d.crypto_total,
+        other_total: d.other_total,
+        liability_total: d.liability_total,
+        net_worth: d.net_worth,
+    })
+}
+
+/// Computes a FIFO yearly tax summary from `investment_events` for a given tax year.
+pub fn compute_yearly_tax_summary(conn: &Connection, year: i32) -> AppResult<YearlyTaxSummary> {
+    let base = base_currency(conn);
+    let mut stmt = conn.prepare(
+        "SELECT id, event_date, broker, event_type, symbol, quantity, unit_price, fee, withholding_tax, currency, fx_rate_to_base, notes
+         FROM investment_events ORDER BY event_date ASC, id ASC",
+    )?;
+    let all_events: Vec<InvestmentEventRow> = stmt
+        .query_map([], |r| {
+            Ok(InvestmentEventRow {
+                id: r.get(0)?,
+                event_date: r.get(1)?,
+                broker: r.get(2)?,
+                event_type: r.get(3)?,
+                symbol: r.get(4)?,
+                quantity: r.get(5)?,
+                unit_price: r.get(6)?,
+                fee: r.get(7)?,
+                withholding_tax: r.get(8)?,
+                currency: r.get(9)?,
+                fx_rate_to_base: r.get(10)?,
+                notes: r.get(11)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut lots: HashMap<String, VecDeque<(f64, f64)>> = HashMap::new(); // symbol -> (qty, cost_per_unit_base)
+    let mut realized_sales = Vec::new();
+    let mut year_events = Vec::new();
+    let mut gross_dividends = 0.0;
+    let mut withholding_tax = 0.0;
+    let mut total_fees = 0.0;
+    let year_prefix = format!("{year}-");
+
+    for ev in all_events {
+        let fx = if ev.fx_rate_to_base > 0.0 {
+            ev.fx_rate_to_base
+        } else {
+            latest_fx_rate(conn, &ev.currency, &base)
+        };
+        let in_year = ev.event_date.starts_with(&year_prefix);
+
+        match ev.event_type.as_str() {
+            "buy" => {
+                let unit_cost_base = (ev.unit_price * fx)
+                    + if ev.quantity > 0.0 { (ev.fee * fx) / ev.quantity } else { 0.0 };
+                lots.entry(ev.symbol.clone()).or_default().push_back((ev.quantity, unit_cost_base));
+                if in_year {
+                    total_fees += ev.fee * fx;
+                }
+            }
+            "sell" => {
+                let mut remaining = ev.quantity;
+                let mut cost_basis = 0.0;
+                let queue = lots.entry(ev.symbol.clone()).or_default();
+                while remaining > 1e-9 {
+                    if let Some((lot_qty, lot_cost)) = queue.front_mut() {
+                        let used = remaining.min(*lot_qty);
+                        cost_basis += used * *lot_cost;
+                        *lot_qty -= used;
+                        remaining -= used;
+                        if *lot_qty <= 1e-9 {
+                            queue.pop_front();
+                        }
+                    } else {
+                        break;
+                    }
+                }
+                if in_year {
+                    let proceeds = ev.quantity * ev.unit_price * fx;
+                    let fees_base = ev.fee * fx;
+                    total_fees += fees_base;
+                    realized_sales.push(RealizedSale {
+                        sale_date: ev.event_date.clone(),
+                        broker: ev.broker.clone(),
+                        symbol: ev.symbol.clone(),
+                        quantity: ev.quantity,
+                        proceeds_base: proceeds,
+                        cost_basis_base: cost_basis,
+                        fees_base,
+                        gain_loss_base: proceeds - cost_basis - fees_base,
+                    });
+                }
+            }
+            "dividend" if in_year => {
+                gross_dividends += (ev.quantity.max(1.0) * ev.unit_price) * fx;
+                withholding_tax += ev.withholding_tax * fx;
+            }
+            "fee" if in_year => {
+                total_fees += ev.fee.max(ev.unit_price) * fx;
+            }
+            _ => {}
+        }
+        if in_year {
+            year_events.push(ev);
+        }
+    }
+
+    let realized_gain_loss: f64 = realized_sales.iter().map(|s| s.gain_loss_base).sum();
+    let wm = wealth_dashboard(conn)?;
+    Ok(YearlyTaxSummary {
+        year,
+        base_currency: base,
+        method: "FIFO (trade-date FX)".into(),
+        realized_gain_loss,
+        gross_dividends,
+        withholding_tax,
+        total_fees,
+        year_end_net_worth: wm.net_worth,
+        year_end_gross_assets: wm.gross_assets,
+        year_end_liabilities: wm.liability_total,
+        realized_sales,
+        events: year_events,
+        disclaimer: "Local reconciliation summary only — verify against your official broker tax statement before filing.".into(),
+    })
+}
+
+/// Fetches daily EUR reference FX rates from ECB XML without holding a SQLite connection across `.await`.
+pub async fn fetch_ecb_xml(ecb_url: &str) -> AppResult<String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(12))
+        .build()
+        .map_err(|e| AppError::internal(format!("http client build failed: {e}")))?;
+    client
+        .get(ecb_url)
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching ECB FX endpoint"))?
+        .text()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reading ECB FX response"))
+}
+
+pub fn store_ecb_xml(conn: &Connection, body: &str) -> AppResult<usize> {
+    let date_re = regex::Regex::new(r#"time=['"](\d{4}-\d{2}-\d{2})['"]"#).ok();
+    let rate_re = regex::Regex::new(r#"currency=['"]([A-Z]{3})['"]\s+rate=['"]([0-9.]+)['"]"#).ok();
+    let rate_date = date_re
+        .and_then(|re| re.captures(body))
+        .and_then(|c| c.get(1))
+        .map(|m| m.as_str().to_string())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
+
+    let mut count = 0usize;
+    if let Some(re) = rate_re {
+        for cap in re.captures_iter(body) {
+            let ccy = &cap[1];
+            let eur_to_ccy: f64 = match cap[2].parse() {
+                Ok(v) if v > 0.0 => v,
+                _ => continue,
+            };
+            // Store foreign -> EUR so multiplying converts directly into EUR
+            let ccy_to_eur = 1.0 / eur_to_ccy;
+            conn.execute(
+                "INSERT OR REPLACE INTO fx_rates(rate_date, from_currency, to_currency, rate, source) VALUES (?1, ?2, 'EUR', ?3, 'ecb')",
+                params![rate_date, ccy, ccy_to_eur],
+            )?;
+            count += 1;
+        }
+    }
+    Ok(count)
+}

@@ -1,0 +1,1424 @@
+use crate::ai::{aggregated_summary, list_ai_providers, save_ai_provider};
+use crate::backups::{export_encrypted_backup, restore_encrypted_backup, verify_encrypted_backup};
+use crate::config::AppConfig;
+use crate::crypto::{constant_time_eq, mask_secret, EncryptedBackupEnvelope, Keyring};
+use crate::csv_import::{commit_csv, preview_csv};
+use crate::db::{normalize_key, open_connection, slugify};
+use crate::error::{AppError, AppResult};
+use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
+use crate::wealth::{
+    compute_yearly_tax_summary, fetch_ecb_xml, record_net_worth_snapshot, store_ecb_xml,
+    wealth_dashboard,
+};
+use axum::{
+    body::Body,
+    extract::{Path, Query, Request, State},
+    http::{header, HeaderValue, StatusCode},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post, put},
+    Json, Router,
+};
+use rusqlite::{params, Connection};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tower_http::limit::RequestBodyLimitLayer;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub config: AppConfig,
+    pub keyring: Keyring,
+}
+
+impl AppState {
+    fn conn(&self) -> AppResult<Connection> {
+        open_connection(&self.config.database_path)
+    }
+}
+
+pub fn build_router(state: Arc<AppState>) -> Router {
+    let api = Router::new()
+        .route("/health", get(health))
+        .route("/security/status", get(security_status))
+        .route("/dashboard", get(get_dashboard))
+        // Categories CRUD
+        .route("/categories", get(list_categories).post(create_category))
+        .route("/categories/:id", put(update_category).delete(delete_category))
+        // Transactions CRUD + Split Transactions
+        .route("/transactions", get(list_transactions).post(create_transaction))
+        .route("/transactions/:id", put(update_transaction).delete(delete_transaction))
+        .route("/transactions/:id/splits", put(set_transaction_splits))
+        // Transfers & Refunds (generic symmetry matching — zero bank hacks)
+        .route("/transfers/candidates", get(transfer_candidates))
+        .route("/transfers/confirm", post(confirm_transfer))
+        .route("/refunds/candidates", get(refund_candidates))
+        .route("/refunds/confirm", post(confirm_refund))
+        .route("/refunds/reject", post(reject_refund))
+        // Rules (purely user-defined + preview hit count)
+        .route("/rules", get(list_rules))
+        .route("/rules/merchant", post(create_merchant_rule))
+        .route("/rules/merchant/:key", put(toggle_merchant_rule).delete(delete_merchant_rule))
+        .route("/rules/pattern", post(create_pattern_rule))
+        .route("/rules/pattern/preview", post(preview_pattern_rule))
+        .route("/rules/pattern/:id", put(toggle_pattern_rule).delete(delete_pattern_rule))
+        // Trips / Events (allows pre-trip bookings with soft flag!)
+        .route("/events", get(list_events).post(create_event))
+        .route("/events/:id", get(get_event_detail).delete(delete_event))
+        .route("/events/:id/complete", post(complete_event))
+        .route("/events/:id/transactions", put(set_event_transactions))
+        // P0 Wealth: Holdings, Liabilities, Targets, Stacked History, FX, Tax Statements
+        .route("/wealth", get(get_wealth))
+        .route("/wealth/positions", post(create_position))
+        .route("/wealth/positions/:id", put(update_position).delete(delete_position))
+        .route("/wealth/liabilities", post(create_liability))
+        .route("/wealth/liabilities/:id", delete(delete_liability))
+        .route("/wealth/targets", put(save_targets))
+        .route("/wealth/cash-snapshots", post(create_cash_snapshot))
+        .route("/wealth/snapshots", post(take_wealth_snapshot))
+        .route("/wealth/fx-rates", put(upsert_fx_rate))
+        .route("/wealth/fx-rates/sync-ecb", post(sync_ecb))
+        .route("/wealth/investment-events", post(create_investment_event))
+        .route("/wealth/tax-summary", get(get_tax_summary))
+        // AI (encrypted keys + strictly aggregated summary)
+        .route("/ai/status", get(get_ai_status))
+        .route("/ai/summary", get(get_ai_summary))
+        .route("/ai/providers/:provider", post(update_ai_provider))
+        // Settings & Encrypted Integration Credentials
+        .route("/settings", get(get_settings).put(update_settings))
+        .route("/credentials", get(list_credentials))
+        .route("/credentials/:provider", put(save_credentials))
+        // CSV Import
+        .route("/imports/csv/preview", post(csv_preview))
+        .route("/imports/csv/commit", post(csv_commit))
+        // Passphrase-encrypted SQLite Backups (.fosbak)
+        .route("/backups/status", get(backup_status))
+        .route("/backups/export", post(backup_export))
+        .route("/backups/verify", post(backup_verify))
+        .route("/backups/restore", post(backup_restore))
+        // Access Audit Log
+        .route("/access-log", get(list_access_log))
+        .route_layer(middleware::from_fn_with_state(state.clone(), optional_auth_middleware));
+
+    Router::new()
+        .nest("/api", api)
+        .fallback(get(serve_static))
+        .layer(RequestBodyLimitLayer::new(12 * 1024 * 1024))
+        .layer(middleware::from_fn(security_headers_middleware))
+        .with_state(state)
+}
+
+async fn security_headers_middleware(req: Request, next: Next) -> Response {
+    let is_api = req.uri().path().starts_with("/api/");
+    let mut res = next.run(req).await;
+    let headers = res.headers_mut();
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+        ),
+    );
+    if is_api {
+        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store, max-age=0"));
+        headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    }
+    res
+}
+
+async fn optional_auth_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    if req.uri().path() == "/api/health" {
+        return next.run(req).await;
+    }
+    if let Some(expected) = &state.config.api_token {
+        let supplied = req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !constant_time_eq(supplied, expected) {
+            return AppError::unauthorized("Valid Bearer token required").into_response();
+        }
+    }
+    next.run(req).await
+}
+
+async fn serve_static(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let raw_path = req.uri().path().trim_start_matches('/');
+    if raw_path == "favicon.ico" {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let rel = if raw_path.is_empty() { "index.html" } else { raw_path };
+    // Strict path traversal guard
+    let base = match std::fs::canonicalize(&state.config.frontend_dist) {
+        Ok(p) => p,
+        Err(_) => return (StatusCode::NOT_FOUND, "Frontend dist not found").into_response(),
+    };
+    let candidate: PathBuf = base.join(rel);
+    let target = match std::fs::canonicalize(&candidate) {
+        Ok(p) if p.starts_with(&base) && p.is_file() => p,
+        _ => match std::fs::canonicalize(base.join("index.html")) {
+            Ok(p) => p,
+            Err(_) => return (StatusCode::NOT_FOUND, "Not found").into_response(),
+        },
+    };
+
+    if target.file_name().and_then(|n| n.to_str()) == Some("index.html") {
+        if let Ok(conn) = state.conn() {
+            let ua = req
+                .headers()
+                .get(header::USER_AGENT)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .chars()
+                .take(180)
+                .collect::<String>();
+            let _ = conn.execute(
+                "INSERT INTO page_access_log(visited_at, path, client_ip, user_agent) VALUES (?1, ?2, 'local', ?3)",
+                params![chrono::Utc::now().to_rfc3339(), req.uri().path(), ua],
+            );
+        }
+    }
+
+    match std::fs::read(&target) {
+        Ok(bytes) => {
+            let mime = mime_guess::from_path(&target).first_or_octet_stream();
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, mime.as_ref())
+                .header(header::CACHE_CONTROL, "no-store")
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/* ================= Handlers ================= */
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "status": "ok",
+        "engine": "rust-axum",
+        "encryption": "aes-256-gcm+argon2id",
+        "key_fingerprint": state.keyring.key_fingerprint,
+        "auth_enabled": state.config.api_token.is_some(),
+        "version": env!("CARGO_PKG_VERSION"),
+    }))
+}
+
+async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let enc_creds: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM integration_credentials WHERE private_key_pem LIKE 'enc:v1:%' OR secret_key LIKE 'enc:v1:%' OR application_id LIKE 'enc:v1:%'",
+        [],
+        |r| r.get(0),
+    )?;
+    let enc_ai: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ai_provider_settings WHERE api_key LIKE 'enc:v1:%'",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(Json(json!({
+        "cipher": "AES-256-GCM (AAD-bound)",
+        "backup_kdf": "Argon2id (m=64MiB, t=3, p=1)",
+        "key_source": state.keyring.key_source,
+        "key_fingerprint": state.keyring.key_fingerprint,
+        "encrypted_credential_rows": enc_creds,
+        "encrypted_ai_key_rows": enc_ai,
+        "api_token_lock": state.config.api_token.is_some(),
+        "bind_host": state.config.bind_host,
+        "special_rules_enabled": false,
+    })))
+}
+
+async fn get_dashboard(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let month = q.get("month").cloned().unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    let account_id = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
+    let month_like = format!("{month}%");
+
+    let mut stmt = conn.prepare(
+        "SELECT id, amount, category_id, event_id, is_recurring, is_transfer, refund_of_transaction_id, booked_at, account_id
+         FROM transactions
+         WHERE booked_at LIKE ?1 AND (?2 IS NULL OR account_id = ?2)",
+    )?;
+    let tx_rows: Vec<(i64, f64, String, Option<i64>, bool, bool, Option<i64>, String, String)> = stmt
+        .query_map(params![month_like, account_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "other".into()),
+                r.get(3)?,
+                r.get::<_, i64>(4)? != 0,
+                r.get::<_, i64>(5)? != 0,
+                r.get(6)?,
+                r.get(7)?,
+                r.get(8)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut income = 0.0;
+    let mut refunds = 0.0;
+    let mut regular_spend = 0.0;
+    let mut fixed_floor = 0.0;
+    let mut trip_spend = 0.0;
+    let mut trip_count = 0usize;
+    let mut uncat_count = 0usize;
+    let mut cat_totals: HashMap<String, f64> = HashMap::new();
+    let mut daily_map: HashMap<String, f64> = HashMap::new();
+
+    // Load splits lookup
+    let mut sstmt = conn.prepare("SELECT transaction_id, category_id, event_id, amount FROM transaction_splits")?;
+    let mut splits_map: HashMap<i64, Vec<(String, Option<i64>, f64)>> = HashMap::new();
+    for s in sstmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, f64>(3)?)))? {
+        let (tid, cid, eid, amt) = s?;
+        splits_map.entry(tid).or_default().push((cid, eid, amt));
+    }
+
+    for (id, amt, cat, ev, rec, transfer, refund_of, date, _acct) in &tx_rows {
+        if *transfer {
+            continue;
+        }
+        if *cat == "other" {
+            uncat_count += 1;
+        }
+        if let Some(splits) = splits_map.get(id) {
+            for (sc, se, sa) in splits {
+                if se.is_some() && *sa < 0.0 {
+                    trip_spend += -sa;
+                    trip_count += 1;
+                } else if *sa < 0.0 {
+                    regular_spend += -sa;
+                    if *rec {
+                        fixed_floor += -sa;
+                    }
+                    *cat_totals.entry(sc.clone()).or_insert(0.0) += -sa;
+                    *daily_map.entry(date.clone()).or_insert(0.0) += *sa;
+                } else {
+                    income += *sa;
+                    *daily_map.entry(date.clone()).or_insert(0.0) += *sa;
+                }
+            }
+            continue;
+        }
+
+        if refund_of.is_some() && *amt > 0.0 {
+            refunds += *amt;
+            *cat_totals.entry(cat.clone()).or_insert(0.0) -= *amt;
+            *daily_map.entry(date.clone()).or_insert(0.0) += *amt;
+            continue;
+        }
+        if *amt > 0.0 {
+            income += *amt;
+            *daily_map.entry(date.clone()).or_insert(0.0) += *amt;
+        } else if ev.is_some() {
+            trip_spend += -amt;
+            trip_count += 1;
+        } else {
+            regular_spend += -amt;
+            if *rec {
+                fixed_floor += -amt;
+            }
+            *cat_totals.entry(cat.clone()).or_insert(0.0) += -amt;
+            *daily_map.entry(date.clone()).or_insert(0.0) += *amt;
+        }
+    }
+
+    let mut cstmt = conn.prepare(
+        "SELECT id, name, color, monthly_budget, is_system FROM categories WHERE is_active = 1 ORDER BY sort_order, name",
+    )?;
+    let categories: Vec<Value> = cstmt
+        .query_map([], |r| {
+            let id: String = r.get(0)?;
+            let spent = (*cat_totals.get(&id).unwrap_or(&0.0)).max(0.0);
+            Ok(json!({
+                "id": id,
+                "name": r.get::<_, String>(1)?,
+                "color": r.get::<_, String>(2)?,
+                "monthly_budget": r.get::<_, f64>(3)?,
+                "is_system": r.get::<_, i64>(4)? != 0,
+                "spent": spent,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let total_budget_cap: f64 = categories
+        .iter()
+        .filter(|c| !c["is_system"].as_bool().unwrap_or(false))
+        .map(|c| c["monthly_budget"].as_f64().unwrap_or(0.0))
+        .sum();
+
+    let mut daily_dates: Vec<String> = daily_map.keys().cloned().collect();
+    daily_dates.sort();
+    let mut running = 0.0;
+    let daily_series: Vec<Value> = daily_dates
+        .into_iter()
+        .map(|d| {
+            let delta = *daily_map.get(&d).unwrap_or(&0.0);
+            running += delta;
+            json!({ "date": d, "delta": delta, "cumulative": running })
+        })
+        .collect();
+
+    let mut astmt = conn.prepare("SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 ORDER BY name")?;
+    let accounts: Vec<Value> = astmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "currency": r.get::<_, String>(2)?,
+                "provider": r.get::<_, String>(3)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let wm = wealth_dashboard(&conn)?;
+    let net_cash_flow = (income + refunds) - regular_spend;
+
+    Ok(Json(json!({
+        "month": month,
+        "base_currency": wm.base_currency,
+        "summary": {
+            "transaction_count": tx_rows.len(),
+            "income": income,
+            "refunds": refunds,
+            "regular_spend": regular_spend,
+            "fixed_floor": fixed_floor,
+            "flexible_spend": (regular_spend - fixed_floor).max(0.0),
+            "trip_spend": trip_spend,
+            "trip_count": trip_count,
+            "net_cash_flow": net_cash_flow,
+            "monthly_budget_cap": total_budget_cap,
+            "uncategorized_count": uncat_count,
+            "net_worth": wm.net_worth,
+            "gross_assets": wm.gross_assets,
+            "liabilities": wm.liability_total,
+        },
+        "categories": categories,
+        "daily_cashflow": daily_series,
+        "accounts": accounts,
+    })))
+}
+
+/* ================= Categories CRUD ================= */
+
+async fn list_categories(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT id, name, color, sort_order, monthly_budget, is_system FROM categories WHERE is_active = 1 ORDER BY sort_order, name",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "color": r.get::<_, String>(2)?,
+                "sort_order": r.get::<_, i64>(3)?,
+                "monthly_budget": r.get::<_, f64>(4)?,
+                "is_system": r.get::<_, i64>(5)? != 0,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct CategoryInput {
+    name: String,
+    color: Option<String>,
+    monthly_budget: Option<f64>,
+}
+
+async fn create_category(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CategoryInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Category name is required"));
+    }
+    let id = slugify(name);
+    if id.is_empty() {
+        return Err(AppError::bad_request("Category name must contain alphanumeric characters"));
+    }
+    let color = p.color.unwrap_or_else(|| "#1d4ed8".into());
+    let budget = p.monthly_budget.unwrap_or(0.0).max(0.0);
+    let conn = state.conn()?;
+    conn.execute(
+        "INSERT INTO categories(id, name, color, sort_order, monthly_budget, is_system) VALUES (?1, ?2, ?3, 95, ?4, 0)",
+        params![id, name, color, budget],
+    )?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({ "id": id, "name": name, "color": color, "monthly_budget": budget, "is_system": false })),
+    ))
+}
+
+async fn update_category(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(p): Json<CategoryInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let color = p.color.unwrap_or_else(|| "#1d4ed8".into());
+    let budget = p.monthly_budget.unwrap_or(0.0).max(0.0);
+    let updated = conn.execute(
+        "UPDATE categories SET name = ?1, color = ?2, monthly_budget = ?3 WHERE id = ?4",
+        params![p.name.trim(), color, budget, id],
+    )?;
+    if updated == 0 {
+        return Err(AppError::not_found("Category not found"));
+    }
+    Ok(Json(json!({ "id": id, "name": p.name.trim(), "color": color, "monthly_budget": budget })))
+}
+
+async fn delete_category(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let is_sys: i64 = conn.query_row("SELECT is_system FROM categories WHERE id = ?1", [&id], |r| r.get(0))?;
+    if is_sys != 0 {
+        return Err(AppError::bad_request("System categories cannot be deleted"));
+    }
+    conn.execute("UPDATE transactions SET category_id = 'other' WHERE category_id = ?1", [&id])?;
+    conn.execute("UPDATE transaction_splits SET category_id = 'other' WHERE category_id = ?1", [&id])?;
+    conn.execute("DELETE FROM merchant_category_rules WHERE category_id = ?1", [&id])?;
+    conn.execute("DELETE FROM category_pattern_rules WHERE category_id = ?1", [&id])?;
+    conn.execute("DELETE FROM categories WHERE id = ?1", [&id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+/* ================= Transactions CRUD + Split Transactions ================= */
+
+async fn list_transactions(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let search = q.get("search").map(|s| format!("%{}%", s.trim().to_lowercase()));
+    let category = q.get("category_id").filter(|s| !s.is_empty() && *s != "all").cloned();
+    let account = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
+    let month = q.get("month").filter(|s| !s.is_empty() && *s != "all").map(|m| format!("{m}%"));
+
+    let mut sstmt = conn.prepare("SELECT id, transaction_id, category_id, event_id, amount, note FROM transaction_splits")?;
+    let mut splits_map: HashMap<i64, Vec<Value>> = HashMap::new();
+    for s in sstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(1)?,
+            json!({
+                "id": r.get::<_, i64>(0)?,
+                "category_id": r.get::<_, String>(2)?,
+                "event_id": r.get::<_, Option<i64>>(3)?,
+                "amount": r.get::<_, f64>(4)?,
+                "note": r.get::<_, String>(5)?,
+            }),
+        ))
+    })? {
+        let (tid, v) = s?;
+        splits_map.entry(tid).or_default().push(v);
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.account_id, a.name, t.booked_at, t.merchant_name, t.description, t.note,
+                t.amount, t.currency, t.category_id, t.event_id, e.name, t.is_recurring,
+                t.is_transfer, t.refund_of_transaction_id
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN events e ON e.id = t.event_id
+         WHERE (?1 IS NULL OR t.booked_at LIKE ?1)
+           AND (?2 IS NULL OR t.account_id = ?2)
+           AND (?3 IS NULL OR coalesce(t.category_id, 'other') = ?3)
+           AND (?4 IS NULL OR lower(t.merchant_name || ' ' || t.note || ' ' || t.description) LIKE ?4)
+         ORDER BY t.booked_at DESC, t.id DESC LIMIT 300",
+    )?;
+    let rows: Vec<Value> = stmt
+        .query_map(params![month, account, category, search], |r| {
+            let id: i64 = r.get(0)?;
+            Ok(json!({
+                "id": id,
+                "account_id": r.get::<_, String>(1)?,
+                "account_name": r.get::<_, String>(2)?,
+                "booked_at": r.get::<_, String>(3)?,
+                "merchant_name": r.get::<_, String>(4)?,
+                "description": r.get::<_, String>(5)?,
+                "note": r.get::<_, String>(6)?,
+                "amount": r.get::<_, f64>(7)?,
+                "currency": r.get::<_, String>(8)?,
+                "category_id": r.get::<_, Option<String>>(9)?.unwrap_or_else(|| "other".into()),
+                "event_id": r.get::<_, Option<i64>>(10)?,
+                "event_name": r.get::<_, Option<String>>(11)?,
+                "is_recurring": r.get::<_, i64>(12)? != 0,
+                "is_transfer": r.get::<_, i64>(13)? != 0,
+                "refund_of_transaction_id": r.get::<_, Option<i64>>(14)?,
+                "splits": splits_map.get(&id).cloned().unwrap_or_default(),
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(json!({ "transactions": rows, "total": rows.len() })))
+}
+
+#[derive(Deserialize)]
+struct CreateTxInput {
+    account_name: Option<String>,
+    booked_at: String,
+    merchant_name: String,
+    description: Option<String>,
+    note: Option<String>,
+    amount: f64,
+    currency: Option<String>,
+    category_id: Option<String>,
+    event_id: Option<i64>,
+    is_recurring: Option<bool>,
+}
+
+async fn create_transaction(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CreateTxInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let conn = state.conn()?;
+    let acct_name = p.account_name.as_deref().unwrap_or("Main Account").trim();
+    let acct_id = format!("manual-{}", slugify(acct_name));
+    let currency = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
+    conn.execute(
+        "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency) VALUES (?1, 'manual', ?2, ?3, ?4)",
+        params![acct_id, acct_id, acct_name, currency],
+    )?;
+
+    let desc = p.description.unwrap_or_default();
+    let tol_pct: f64 = conn
+        .query_row("SELECT recurring_tolerance_pct FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or(10.0);
+    let auto_cat = p
+        .category_id
+        .filter(|s| !s.is_empty())
+        .or(match_category(&conn, &p.merchant_name, &desc)?)
+        .unwrap_or_else(|| "other".into());
+    let rec = p
+        .is_recurring
+        .unwrap_or(is_statistically_recurring(&conn, &acct_id, &p.merchant_name, p.amount, tol_pct)?);
+
+    let ext_id = format!("manual-{}", uuid::Uuid::new_v4());
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, note, amount, currency, base_amount, base_currency, category_id, event_id, is_recurring)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            acct_id,
+            ext_id,
+            p.booked_at,
+            p.merchant_name.trim(),
+            desc,
+            p.note.unwrap_or_default(),
+            p.amount,
+            currency,
+            auto_cat,
+            p.event_id,
+            if rec { 1 } else { 0 }
+        ],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "category_id": auto_cat, "is_recurring": rec }))))
+}
+
+#[derive(Deserialize)]
+struct UpdateTxInput {
+    note: Option<String>,
+    category_id: Option<String>,
+    event_id: Option<Option<i64>>,
+    is_recurring: Option<bool>,
+}
+
+async fn update_transaction(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<UpdateTxInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let mut outside_trip_dates = false;
+    if let Some(note) = p.note {
+        conn.execute("UPDATE transactions SET note = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![note.trim(), id])?;
+    }
+    if let Some(cat) = p.category_id {
+        conn.execute("UPDATE transactions SET category_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![cat, id])?;
+    }
+    if let Some(ev_opt) = p.event_id {
+        // NO hard date lock: allow pre-trip flight/hotel bookings, only return soft indicator!
+        if let Some(eid) = ev_opt {
+            if let Ok((from, to)) = conn.query_row("SELECT date_from, date_to FROM events WHERE id = ?1", [eid], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                if let Ok(booked) = conn.query_row("SELECT booked_at FROM transactions WHERE id = ?1", [id], |r| r.get::<_, String>(0)) {
+                    outside_trip_dates = booked < from || booked > to;
+                }
+            }
+        }
+        conn.execute("UPDATE transactions SET event_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![ev_opt, id])?;
+    }
+    if let Some(rec) = p.is_recurring {
+        conn.execute("UPDATE transactions SET is_recurring = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![if rec { 1 } else { 0 }, id])?;
+    }
+    Ok(Json(json!({ "id": id, "updated": true, "outside_trip_dates": outside_trip_dates })))
+}
+
+async fn delete_transaction(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM transactions WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+#[derive(Deserialize)]
+struct SplitLineInput {
+    category_id: String,
+    event_id: Option<i64>,
+    amount: f64,
+    note: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SetSplitsInput {
+    splits: Vec<SplitLineInput>,
+}
+
+async fn set_transaction_splits(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<SetSplitsInput>,
+) -> AppResult<Json<Value>> {
+    let mut conn = state.conn()?;
+    let parent_amount: f64 = conn.query_row("SELECT amount FROM transactions WHERE id = ?1", [id], |r| r.get(0))?;
+    if !p.splits.is_empty() {
+        let sum: f64 = p.splits.iter().map(|s| s.amount).sum();
+        if (sum - parent_amount).abs() >= 0.01 {
+            return Err(AppError::bad_request(format!(
+                "Split amounts ({sum:.2}) must equal parent transaction ({parent_amount:.2})"
+            )));
+        }
+    }
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM transaction_splits WHERE transaction_id = ?1", [id])?;
+    for s in &p.splits {
+        tx.execute(
+            "INSERT INTO transaction_splits(transaction_id, category_id, event_id, amount, note) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, s.category_id, s.event_id, s.amount, s.note.as_deref().unwrap_or("")],
+        )?;
+    }
+    if let Some(first) = p.splits.first() {
+        tx.execute("UPDATE transactions SET category_id = ?1 WHERE id = ?2", params![first.category_id, id])?;
+    }
+    tx.commit()?;
+    Ok(Json(json!({ "transaction_id": id, "split_count": p.splits.len() })))
+}
+
+/* ================= Generic Transfers & Refunds ================= */
+
+async fn transfer_candidates(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.account_id, a.booked_at, a.amount, a.currency,
+                b.id, b.account_id, b.booked_at, b.amount
+         FROM transactions a
+         JOIN transactions b ON a.account_id != b.account_id
+           AND a.currency = b.currency
+           AND abs(a.amount + b.amount) < 0.01
+           AND a.amount < 0 AND b.amount > 0
+           AND abs(julianday(a.booked_at) - julianday(b.booked_at)) <= 3
+         WHERE a.is_transfer = 0 AND b.is_transfer = 0
+         LIMIT 25",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "debit_id": r.get::<_, i64>(0)?,
+                "debit_account": r.get::<_, String>(1)?,
+                "debit_date": r.get::<_, String>(2)?,
+                "amount": r.get::<_, f64>(3)?,
+                "currency": r.get::<_, String>(4)?,
+                "credit_id": r.get::<_, i64>(5)?,
+                "credit_account": r.get::<_, String>(6)?,
+                "credit_date": r.get::<_, String>(7)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct PairInput {
+    debit_id: i64,
+    credit_id: i64,
+}
+
+async fn confirm_transfer(State(state): State<Arc<AppState>>, Json(p): Json<PairInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("UPDATE transactions SET is_transfer = 1, category_id = 'transfer' WHERE id IN (?1, ?2)", params![p.debit_id, p.credit_id])?;
+    Ok(Json(json!({ "confirmed": true })))
+}
+
+async fn refund_candidates(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT r.id, r.merchant_name, r.booked_at, r.amount,
+                p.id, p.merchant_name, p.booked_at, p.amount
+         FROM transactions r
+         JOIN transactions p ON p.account_id = r.account_id
+           AND lower(trim(p.merchant_name)) = lower(trim(r.merchant_name))
+           AND p.amount < 0 AND r.amount > 0
+           AND r.amount <= abs(p.amount) + 0.01
+           AND r.booked_at >= p.booked_at
+           AND julianday(r.booked_at) - julianday(p.booked_at) <= 60
+         LEFT JOIN rejected_refund_pairs rej ON rej.refund_id = r.id AND rej.purchase_id = p.id
+         WHERE r.refund_of_transaction_id IS NULL AND r.is_transfer = 0 AND rej.refund_id IS NULL
+         LIMIT 25",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "refund_id": r.get::<_, i64>(0)?,
+                "merchant": r.get::<_, String>(1)?,
+                "refund_date": r.get::<_, String>(2)?,
+                "refund_amount": r.get::<_, f64>(3)?,
+                "purchase_id": r.get::<_, i64>(4)?,
+                "purchase_date": r.get::<_, String>(6)?,
+                "purchase_amount": r.get::<_, f64>(7)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct RefundPairInput {
+    refund_id: i64,
+    purchase_id: i64,
+}
+
+async fn confirm_refund(State(state): State<Arc<AppState>>, Json(p): Json<RefundPairInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let cat: String = conn.query_row("SELECT coalesce(category_id, 'other') FROM transactions WHERE id = ?1", [p.purchase_id], |r| r.get(0))?;
+    conn.execute("UPDATE transactions SET refund_of_transaction_id = ?1, category_id = ?2 WHERE id = ?3", params![p.purchase_id, cat, p.refund_id])?;
+    Ok(Json(json!({ "linked": true, "category_id": cat })))
+}
+
+async fn reject_refund(State(state): State<Arc<AppState>>, Json(p): Json<RefundPairInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("INSERT OR IGNORE INTO rejected_refund_pairs(refund_id, purchase_id) VALUES (?1, ?2)", params![p.refund_id, p.purchase_id])?;
+    Ok(Json(json!({ "rejected": true })))
+}
+
+/* ================= Rules CRUD + Preview ================= */
+
+async fn list_rules(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let mut mstmt = conn.prepare("SELECT merchant_key, merchant_name, category_id, is_enabled FROM merchant_category_rules ORDER BY merchant_name")?;
+    let merchant_rules: Vec<Value> = mstmt.query_map([], |r| {
+        Ok(json!({
+            "merchant_key": r.get::<_, String>(0)?,
+            "merchant_name": r.get::<_, String>(1)?,
+            "category_id": r.get::<_, String>(2)?,
+            "is_enabled": r.get::<_, i64>(3)? != 0,
+        }))
+    })?.collect::<Result<_, _>>()?;
+
+    let mut pstmt = conn.prepare("SELECT id, pattern, is_regex, category_id, is_enabled FROM category_pattern_rules ORDER BY id")?;
+    let pattern_rules: Vec<Value> = pstmt.query_map([], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "pattern": r.get::<_, String>(1)?,
+            "is_regex": r.get::<_, i64>(2)? != 0,
+            "category_id": r.get::<_, String>(3)?,
+            "is_enabled": r.get::<_, i64>(4)? != 0,
+        }))
+    })?.collect::<Result<_, _>>()?;
+
+    Ok(Json(json!({ "merchant_rules": merchant_rules, "pattern_rules": pattern_rules })))
+}
+
+#[derive(Deserialize)]
+struct MerchantRuleInput { merchant_name: String, category_id: String }
+
+async fn create_merchant_rule(State(state): State<Arc<AppState>>, Json(p): Json<MerchantRuleInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    let conn = state.conn()?;
+    let key = normalize_key(&p.merchant_name);
+    conn.execute(
+        "INSERT OR REPLACE INTO merchant_category_rules(merchant_key, merchant_name, category_id, is_enabled) VALUES (?1, ?2, ?3, 1)",
+        params![key, p.merchant_name.trim(), p.category_id],
+    )?;
+    Ok((StatusCode::CREATED, Json(json!({ "merchant_key": key }))))
+}
+
+#[derive(Deserialize)]
+struct ToggleInput { is_enabled: bool }
+
+async fn toggle_merchant_rule(State(state): State<Arc<AppState>>, Path(key): Path<String>, Json(p): Json<ToggleInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("UPDATE merchant_category_rules SET is_enabled = ?1 WHERE merchant_key = ?2", params![if p.is_enabled { 1 } else { 0 }, key])?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_merchant_rule(State(state): State<Arc<AppState>>, Path(key): Path<String>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM merchant_category_rules WHERE merchant_key = ?1", [&key])?;
+    Ok(Json(json!({ "deleted": key })))
+}
+
+#[derive(Deserialize)]
+struct PatternRuleInput { pattern: String, is_regex: Option<bool>, category_id: String }
+
+async fn create_pattern_rule(State(state): State<Arc<AppState>>, Json(p): Json<PatternRuleInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    let conn = state.conn()?;
+    let key = normalize_key(&p.pattern);
+    let is_re = p.is_regex.unwrap_or(false);
+    conn.execute(
+        "INSERT INTO category_pattern_rules(pattern, pattern_key, is_regex, category_id, is_enabled) VALUES (?1, ?2, ?3, ?4, 1)",
+        params![p.pattern.trim(), key, if is_re { 1 } else { 0 }, p.category_id],
+    )?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": conn.last_insert_rowid() }))))
+}
+
+#[derive(Deserialize)]
+struct PreviewPatternInput { pattern: String, is_regex: Option<bool> }
+
+async fn preview_pattern_rule(State(state): State<Arc<AppState>>, Json(p): Json<PreviewPatternInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let hits = count_pattern_hits(&conn, &p.pattern, p.is_regex.unwrap_or(false))?;
+    Ok(Json(json!({ "pattern": p.pattern, "match_count": hits })))
+}
+
+async fn toggle_pattern_rule(State(state): State<Arc<AppState>>, Path(id): Path<i64>, Json(p): Json<ToggleInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("UPDATE category_pattern_rules SET is_enabled = ?1 WHERE id = ?2", params![if p.is_enabled { 1 } else { 0 }, id])?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn delete_pattern_rule(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM category_pattern_rules WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+/* ================= Events / Trips ================= */
+
+async fn list_events(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT e.id, e.name, e.date_from, e.date_to, e.color, e.is_completed,
+                COUNT(t.id) AS tx_count,
+                COALESCE(SUM(CASE WHEN t.amount < 0 THEN -t.amount ELSE 0 END), 0) AS total_spend
+         FROM events e
+         LEFT JOIN transactions t ON t.event_id = e.id
+         GROUP BY e.id ORDER BY e.date_from DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "name": r.get::<_, String>(1)?,
+            "date_from": r.get::<_, String>(2)?,
+            "date_to": r.get::<_, String>(3)?,
+            "color": r.get::<_, String>(4)?,
+            "is_completed": r.get::<_, i64>(5)? != 0,
+            "transaction_count": r.get::<_, i64>(6)?,
+            "total_spend": r.get::<_, f64>(7)?,
+        }))
+    })?.collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct EventInput { name: String, date_from: String, date_to: String, color: Option<String> }
+
+async fn create_event(State(state): State<Arc<AppState>>, Json(p): Json<EventInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    let conn = state.conn()?;
+    let color = p.color.unwrap_or_else(|| "#1d4ed8".into());
+    conn.execute("INSERT INTO events(name, date_from, date_to, color) VALUES (?1, ?2, ?3, ?4)", params![p.name.trim(), p.date_from, p.date_to, color])?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": conn.last_insert_rowid(), "name": p.name.trim() }))))
+}
+
+async fn get_event_detail(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let (name, from, to, color, done): (String, String, String, String, i64) = conn.query_row(
+        "SELECT name, date_from, date_to, color, is_completed FROM events WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT id, booked_at, merchant_name, amount, currency, event_id FROM transactions WHERE amount < 0 ORDER BY booked_at DESC LIMIT 200",
+    )?;
+    let txs: Vec<Value> = stmt.query_map([], |r| {
+        let ev_id: Option<i64> = r.get(5)?;
+        let booked: String = r.get(1)?;
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "booked_at": booked,
+            "merchant_name": r.get::<_, String>(2)?,
+            "amount": r.get::<_, f64>(3)?,
+            "currency": r.get::<_, String>(4)?,
+            "selected": ev_id == Some(id),
+            "in_trip_dates": booked >= from && booked <= to,
+        }))
+    })?.collect::<Result<_, _>>()?;
+    Ok(Json(json!({
+        "event": { "id": id, "name": name, "date_from": from, "date_to": to, "color": color, "is_completed": done != 0 },
+        "transactions": txs,
+    })))
+}
+
+async fn complete_event(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("UPDATE events SET is_completed = 1 WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "completed": true })))
+}
+
+async fn delete_event(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM events WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+#[derive(Deserialize)]
+struct SetEventTxInput { transaction_ids: Vec<i64> }
+
+async fn set_event_transactions(State(state): State<Arc<AppState>>, Path(id): Path<i64>, Json(p): Json<SetEventTxInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("UPDATE transactions SET event_id = NULL WHERE event_id = ?1", [id])?;
+    for tid in &p.transaction_ids {
+        conn.execute("UPDATE transactions SET event_id = ?1 WHERE id = ?2", params![id, tid])?;
+    }
+    Ok(Json(json!({ "event_id": id, "assigned": p.transaction_ids.len() })))
+}
+
+/* ================= P0 Wealth Routes ================= */
+
+async fn get_wealth(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let d = wealth_dashboard(&conn)?;
+    Ok(Json(serde_json::to_value(d)?))
+}
+
+#[derive(Deserialize)]
+struct PositionInput {
+    symbol: String,
+    name: String,
+    asset_class: String,
+    account_name: String,
+    quantity: f64,
+    avg_cost: f64,
+    current_price: f64,
+    currency: Option<String>,
+}
+
+async fn create_position(State(state): State<Arc<AppState>>, Json(p): Json<PositionInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    if p.quantity < 0.0 || p.current_price < 0.0 {
+        return Err(AppError::bad_request("Quantity and price cannot be negative"));
+    }
+    let conn = state.conn()?;
+    let sym = p.symbol.trim().to_uppercase();
+    let cur = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
+    conn.execute(
+        "INSERT INTO portfolio_positions(symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![sym, p.name.trim(), p.asset_class, p.account_name.trim(), p.quantity, p.avg_cost, p.current_price, cur],
+    )?;
+    let id = conn.last_insert_rowid();
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "symbol": sym }))))
+}
+
+async fn update_position(State(state): State<Arc<AppState>>, Path(id): Path<i64>, Json(p): Json<PositionInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute(
+        "UPDATE portfolio_positions SET symbol=?1, name=?2, asset_class=?3, account_name=?4, quantity=?5, avg_cost=?6, current_price=?7, currency=?8, updated_at=CURRENT_TIMESTAMP WHERE id=?9",
+        params![p.symbol.trim().to_uppercase(), p.name.trim(), p.asset_class, p.account_name.trim(), p.quantity, p.avg_cost, p.current_price, p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase(), id],
+    )?;
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(Json(json!({ "updated": id })))
+}
+
+async fn delete_position(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM portfolio_positions WHERE id = ?1", [id])?;
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(Json(json!({ "deleted": id })))
+}
+
+#[derive(Deserialize)]
+struct LiabilityInput {
+    name: String,
+    liability_type: String,
+    balance: f64,
+    apr: Option<f64>,
+    monthly_payment: Option<f64>,
+    currency: Option<String>,
+}
+
+async fn create_liability(State(state): State<Arc<AppState>>, Json(p): Json<LiabilityInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    if p.balance < 0.0 {
+        return Err(AppError::bad_request("Liability balance must be non-negative"));
+    }
+    let conn = state.conn()?;
+    let cur = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
+    conn.execute(
+        "INSERT INTO liabilities(name, liability_type, balance, apr, monthly_payment, currency) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![p.name.trim(), p.liability_type, p.balance, p.apr.unwrap_or(0.0), p.monthly_payment.unwrap_or(0.0), cur],
+    )?;
+    let id = conn.last_insert_rowid();
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
+}
+
+async fn delete_liability(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM liabilities WHERE id = ?1", [id])?;
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(Json(json!({ "deleted": id })))
+}
+
+async fn save_targets(State(state): State<Arc<AppState>>, Json(targets): Json<HashMap<String, f64>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    for (cls, pct) in targets {
+        conn.execute(
+            "INSERT OR REPLACE INTO allocation_targets(asset_class, target_pct) VALUES (?1, ?2)",
+            params![cls, pct.clamp(0.0, 100.0)],
+        )?;
+    }
+    Ok(Json(json!({ "saved": true })))
+}
+
+#[derive(Deserialize)]
+struct CashSnapshotInput { account_name: String, snapshot_date: String, balance: f64, currency: Option<String> }
+
+async fn create_cash_snapshot(State(state): State<Arc<AppState>>, Json(p): Json<CashSnapshotInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    let conn = state.conn()?;
+    let cur = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
+    let acct_id = format!("cash-{}", slugify(&p.account_name));
+    conn.execute(
+        "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency, account_type) VALUES (?1, 'manual_cash', ?2, ?3, ?4, 'cash')",
+        params![acct_id, acct_id, p.account_name.trim(), cur],
+    )?;
+    conn.execute(
+        "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider) VALUES (?1, ?2, ?3, ?4, ?5, 'manual_cash')",
+        params![acct_id, p.account_name.trim(), p.snapshot_date, p.balance, cur],
+    )?;
+    let _ = record_net_worth_snapshot(&conn, &p.snapshot_date);
+    Ok((StatusCode::CREATED, Json(json!({ "id": conn.last_insert_rowid() }))))
+}
+
+async fn take_wealth_snapshot(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let snap = record_net_worth_snapshot(&conn, &today)?;
+    Ok(Json(serde_json::to_value(snap)?))
+}
+
+#[derive(Deserialize)]
+struct FxInput { rate_date: Option<String>, from_currency: String, to_currency: Option<String>, rate: f64 }
+
+async fn upsert_fx_rate(State(state): State<Arc<AppState>>, Json(p): Json<FxInput>) -> AppResult<Json<Value>> {
+    if p.rate <= 0.0 {
+        return Err(AppError::bad_request("FX rate must be positive"));
+    }
+    let conn = state.conn()?;
+    let d = p.rate_date.unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
+    conn.execute(
+        "INSERT OR REPLACE INTO fx_rates(rate_date, from_currency, to_currency, rate, source) VALUES (?1, ?2, ?3, ?4, 'manual')",
+        params![d, p.from_currency.to_uppercase(), p.to_currency.unwrap_or_else(|| "EUR".into()).to_uppercase(), p.rate],
+    )?;
+    Ok(Json(json!({ "saved": true })))
+}
+
+async fn sync_ecb(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let xml = fetch_ecb_xml(&state.config.ecb_fx_url).await?;
+    let conn = state.conn()?;
+    let count = store_ecb_xml(&conn, &xml)?;
+    Ok(Json(json!({ "synced": count })))
+}
+
+#[derive(Deserialize)]
+struct InvEventInput {
+    event_date: String,
+    broker: String,
+    event_type: String,
+    symbol: String,
+    quantity: f64,
+    unit_price: f64,
+    fee: Option<f64>,
+    withholding_tax: Option<f64>,
+    currency: Option<String>,
+    fx_rate_to_base: Option<f64>,
+    notes: Option<String>,
+}
+
+async fn create_investment_event(State(state): State<Arc<AppState>>, Json(p): Json<InvEventInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    let conn = state.conn()?;
+    let cur = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
+    let fx = p.fx_rate_to_base.unwrap_or_else(|| crate::wealth::latest_fx_rate(&conn, &cur, "EUR"));
+    conn.execute(
+        "INSERT INTO investment_events(event_date, broker, event_type, symbol, quantity, unit_price, fee, withholding_tax, currency, fx_rate_to_base, notes)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            p.event_date, p.broker.trim(), p.event_type, p.symbol.trim().to_uppercase(),
+            p.quantity, p.unit_price, p.fee.unwrap_or(0.0), p.withholding_tax.unwrap_or(0.0),
+            cur, fx, p.notes.unwrap_or_default()
+        ],
+    )?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": conn.last_insert_rowid() }))))
+}
+
+async fn get_tax_summary(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let year: i32 = q
+        .get("year")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y").to_string().parse().unwrap_or(2026));
+    let summary = compute_yearly_tax_summary(&conn, year)?;
+    Ok(Json(serde_json::to_value(summary)?))
+}
+
+/* ================= AI & Encrypted Credentials ================= */
+
+async fn get_ai_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let providers = list_ai_providers(&conn, &state.keyring)?;
+    Ok(Json(json!({ "privacy_mode": "aggregated_only", "providers": providers })))
+}
+
+async fn get_ai_summary(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    Ok(Json(aggregated_summary(&conn)?))
+}
+
+#[derive(Deserialize)]
+struct AiProviderInput {
+    model: String,
+    endpoint: String,
+    is_enabled: bool,
+    advisor_enabled: Option<bool>,
+    category_enabled: Option<bool>,
+    api_key: Option<String>,
+}
+
+async fn update_ai_provider(
+    State(state): State<Arc<AppState>>,
+    Path(provider): Path<String>,
+    Json(p): Json<AiProviderInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    save_ai_provider(
+        &conn,
+        &state.keyring,
+        &provider,
+        &p.model,
+        &p.endpoint,
+        p.is_enabled,
+        p.advisor_enabled.unwrap_or(true),
+        p.category_enabled.unwrap_or(true),
+        p.api_key.as_deref(),
+    )?;
+    Ok(Json(json!({ "saved": true, "provider": provider, "encrypted": true })))
+}
+
+async fn get_settings(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let (base, start_day, tol): (String, i64, f64) = conn.query_row(
+        "SELECT base_currency, month_start_day, recurring_tolerance_pct FROM user_settings WHERE id = 1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(Json(json!({
+        "base_currency": base,
+        "month_start_day": start_day,
+        "recurring_tolerance_pct": tol,
+    })))
+}
+
+#[derive(Deserialize)]
+struct SettingsInput {
+    base_currency: Option<String>,
+    month_start_day: Option<i64>,
+    recurring_tolerance_pct: Option<f64>,
+}
+
+async fn update_settings(State(state): State<Arc<AppState>>, Json(p): Json<SettingsInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    if let Some(c) = p.base_currency {
+        conn.execute("UPDATE user_settings SET base_currency = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [c.to_uppercase()])?;
+    }
+    if let Some(d) = p.month_start_day {
+        conn.execute("UPDATE user_settings SET month_start_day = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [d.clamp(1, 28)])?;
+    }
+    if let Some(t) = p.recurring_tolerance_pct {
+        conn.execute("UPDATE user_settings SET recurring_tolerance_pct = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = 1", [t.clamp(1.0, 50.0)])?;
+    }
+    Ok(Json(json!({ "saved": true })))
+}
+
+async fn list_credentials(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT provider, application_id, private_key_pem, public_key, secret_key, environment FROM integration_credentials",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            let provider: String = r.get(0)?;
+            let mask_col = |col: &str, val: Option<String>| -> (bool, String) {
+                match val.as_deref() {
+                    Some(s) if !s.is_empty() => {
+                        let aad = format!("integration_credentials:{col}:{provider}");
+                        match state.keyring.decrypt(s, &aad) {
+                            Ok(pt) => (!pt.is_empty(), mask_secret(&pt)),
+                            Err(_) => (true, "••••(locked)".into()),
+                        }
+                    }
+                    _ => (false, String::new()),
+                }
+            };
+            let (has_app, app_masked) = mask_col("application_id", r.get(1)?);
+            let (has_pem, _) = mask_col("private_key_pem", r.get(2)?);
+            let (has_pub, pub_masked) = mask_col("public_key", r.get(3)?);
+            let (has_sec, _) = mask_col("secret_key", r.get(4)?);
+            Ok(json!({
+                "provider": provider,
+                "has_application_id": has_app,
+                "application_id_masked": app_masked,
+                "has_private_key": has_pem,
+                "has_public_key": has_pub,
+                "public_key_masked": pub_masked,
+                "has_secret_key": has_sec,
+                "environment": r.get::<_, Option<String>>(5)?.unwrap_or_default(),
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct CredentialsInput {
+    application_id: Option<String>,
+    private_key_pem: Option<String>,
+    public_key: Option<String>,
+    secret_key: Option<String>,
+    environment: Option<String>,
+}
+
+async fn save_credentials(
+    State(state): State<Arc<AppState>>,
+    Path(provider): Path<String>,
+    Json(p): Json<CredentialsInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let enc = |col: &str, v: Option<&str>| -> AppResult<Option<String>> {
+        match v {
+            Some(s) if !s.trim().is_empty() => {
+                let aad = format!("integration_credentials:{col}:{provider}");
+                state.keyring.encrypt(s.trim(), &aad).map(Some).map_err(AppError::internal)
+            }
+            _ => Ok(None),
+        }
+    };
+    let app_id = enc("application_id", p.application_id.as_deref())?;
+    let pem = enc("private_key_pem", p.private_key_pem.as_deref())?;
+    let pub_k = enc("public_key", p.public_key.as_deref())?;
+    let sec_k = enc("secret_key", p.secret_key.as_deref())?;
+    conn.execute(
+        "INSERT INTO integration_credentials(provider, application_id, private_key_pem, public_key, secret_key, environment, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)
+         ON CONFLICT(provider) DO UPDATE SET
+           application_id = coalesce(excluded.application_id, integration_credentials.application_id),
+           private_key_pem = coalesce(excluded.private_key_pem, integration_credentials.private_key_pem),
+           public_key = coalesce(excluded.public_key, integration_credentials.public_key),
+           secret_key = coalesce(excluded.secret_key, integration_credentials.secret_key),
+           environment = coalesce(excluded.environment, integration_credentials.environment),
+           updated_at = CURRENT_TIMESTAMP",
+        params![provider, app_id, pem, pub_k, sec_k, p.environment],
+    )?;
+    Ok(Json(json!({ "saved": true, "provider": provider, "encrypted": "aes-256-gcm" })))
+}
+
+/* ================= CSV Import ================= */
+
+#[derive(Deserialize)]
+struct CsvPreviewInput { content: String, filename: Option<String> }
+
+async fn csv_preview(Json(p): Json<CsvPreviewInput>) -> AppResult<Json<Value>> {
+    let preview = preview_csv(&p.content, p.filename.as_deref().unwrap_or("import.csv"))?;
+    Ok(Json(serde_json::to_value(preview)?))
+}
+
+#[derive(Deserialize)]
+struct CsvCommitInput { account_name: String, content: String }
+
+async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let (imported, skipped) = commit_csv(&conn, &p.account_name, &p.content)?;
+    Ok(Json(json!({ "imported": imported, "skipped_duplicates": skipped })))
+}
+
+/* ================= Encrypted Backups (.fosbak) ================= */
+
+async fn backup_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let size = std::fs::metadata(&state.config.database_path).map(|m| m.len()).unwrap_or(0);
+    Ok(Json(json!({
+        "database_path": state.config.database_path.display().to_string(),
+        "database_bytes": size,
+        "format": "Encrypted .fosbak (Argon2id + AES-256-GCM)",
+    })))
+}
+
+#[derive(Deserialize)]
+struct BackupExportInput { passphrase: String }
+
+async fn backup_export(State(state): State<Arc<AppState>>, Json(p): Json<BackupExportInput>) -> AppResult<Json<EncryptedBackupEnvelope>> {
+    let env = export_encrypted_backup(&state.config.database_path, &p.passphrase)?;
+    Ok(Json(env))
+}
+
+#[derive(Deserialize)]
+struct BackupVerifyInput { envelope: EncryptedBackupEnvelope, passphrase: String }
+
+async fn backup_verify(Json(p): Json<BackupVerifyInput>) -> AppResult<Json<Value>> {
+    let (accts, txs, hash) = verify_encrypted_backup(&p.envelope, &p.passphrase)?;
+    Ok(Json(json!({ "valid": true, "account_count": accts, "transaction_count": txs, "sha256": hash })))
+}
+
+#[derive(Deserialize)]
+struct BackupRestoreInput { envelope: EncryptedBackupEnvelope, passphrase: String, confirm: String }
+
+async fn backup_restore(State(state): State<Arc<AppState>>, Json(p): Json<BackupRestoreInput>) -> AppResult<Json<Value>> {
+    let (accts, txs) = restore_encrypted_backup(&state.config.database_path, &p.envelope, &p.passphrase, &p.confirm)?;
+    Ok(Json(json!({ "restored": true, "account_count": accts, "transaction_count": txs })))
+}
+
+async fn list_access_log(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT id, visited_at, path, client_ip, user_agent FROM page_access_log ORDER BY id DESC LIMIT 50",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "visited_at": r.get::<_, String>(1)?,
+                "path": r.get::<_, String>(2)?,
+                "client_ip": r.get::<_, String>(3)?,
+                "user_agent": r.get::<_, String>(4)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}

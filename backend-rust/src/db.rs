@@ -1,0 +1,329 @@
+use crate::error::AppResult;
+use rusqlite::{params, Connection};
+use std::fs;
+use std::path::Path;
+
+pub const DEFAULT_CATEGORIES: &[(&str, &str, &str, i64, bool)] = &[
+    ("housing", "Housing", "#132b52", 10, false),
+    ("groceries", "Groceries", "#0e7c5a", 20, false),
+    ("dining", "Dining", "#b93242", 30, false),
+    ("transport", "Transport", "#1d4ed8", 40, false),
+    ("utilities", "Utilities", "#8a5a12", 50, false),
+    ("household", "Household", "#5b6b82", 60, false),
+    ("recurring", "Recurring", "#4338ca", 70, false),
+    ("health", "Health", "#0f766e", 80, false),
+    ("travel", "Travel", "#2563eb", 90, false),
+    ("income", "Income", "#15803d", 100, true),
+    ("transfer", "Transfer", "#64748b", 110, true),
+    ("other", "Uncategorized", "#94a3b8", 120, true),
+];
+
+pub fn open_connection(path: &Path) -> AppResult<Connection> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| crate::error::AppError::internal(format!("mkdir failed: {e}")))?;
+    }
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+pub fn initialize(path: &Path) -> AppResult<()> {
+    let conn = open_connection(path)?;
+    conn.execute_batch(
+        r#"
+        CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL DEFAULT 'manual',
+            external_id TEXT NOT NULL,
+            name TEXT NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            account_type TEXT NOT NULL DEFAULT 'current',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS categories (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            color TEXT NOT NULL DEFAULT '#64748b',
+            sort_order INTEGER NOT NULL DEFAULT 100,
+            monthly_budget REAL NOT NULL DEFAULT 0,
+            is_system INTEGER NOT NULL DEFAULT 0,
+            is_active INTEGER NOT NULL DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            date_from TEXT NOT NULL,
+            date_to TEXT NOT NULL,
+            color TEXT NOT NULL DEFAULT '#1d4ed8',
+            is_completed INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id TEXT NOT NULL REFERENCES accounts(id),
+            external_id TEXT NOT NULL,
+            booked_at TEXT NOT NULL,
+            merchant_name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            amount REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            base_amount REAL,
+            base_currency TEXT NOT NULL DEFAULT 'EUR',
+            category_id TEXT REFERENCES categories(id),
+            event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+            is_recurring INTEGER NOT NULL DEFAULT 0,
+            is_transfer INTEGER NOT NULL DEFAULT 0,
+            refund_of_transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(account_id, external_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_tx_booked_at ON transactions(booked_at);
+        CREATE INDEX IF NOT EXISTS idx_tx_category ON transactions(category_id);
+        CREATE INDEX IF NOT EXISTS idx_tx_event ON transactions(event_id);
+
+        -- P0: Split Transactions (exact sum verified atomically on write)
+        CREATE TABLE IF NOT EXISTS transaction_splits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            category_id TEXT NOT NULL REFERENCES categories(id),
+            event_id INTEGER REFERENCES events(id) ON DELETE SET NULL,
+            amount REAL NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- Generic user-defined rules (NO hardcoded personal/regional rules)
+        CREATE TABLE IF NOT EXISTS merchant_category_rules (
+            merchant_key TEXT PRIMARY KEY,
+            merchant_name TEXT NOT NULL,
+            category_id TEXT NOT NULL REFERENCES categories(id),
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS category_pattern_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pattern TEXT NOT NULL,
+            pattern_key TEXT NOT NULL UNIQUE,
+            is_regex INTEGER NOT NULL DEFAULT 0,
+            category_id TEXT NOT NULL REFERENCES categories(id),
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS user_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            base_currency TEXT NOT NULL DEFAULT 'EUR',
+            month_start_day INTEGER NOT NULL DEFAULT 1,
+            recurring_tolerance_pct REAL NOT NULL DEFAULT 10.0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- Encrypted credentials store (AES-256-GCM enc:v1:...)
+        CREATE TABLE IF NOT EXISTS integration_credentials (
+            provider TEXT PRIMARY KEY,
+            application_id TEXT,
+            private_key_pem TEXT,
+            public_key TEXT,
+            secret_key TEXT,
+            environment TEXT DEFAULT 'production',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS ai_provider_settings (
+            provider TEXT PRIMARY KEY,
+            model TEXT NOT NULL DEFAULT '',
+            api_key TEXT,
+            endpoint TEXT NOT NULL DEFAULT '',
+            is_enabled INTEGER NOT NULL DEFAULT 0,
+            advisor_enabled INTEGER NOT NULL DEFAULT 1,
+            category_enabled INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS fx_rates (
+            rate_date TEXT NOT NULL,
+            from_currency TEXT NOT NULL,
+            to_currency TEXT NOT NULL,
+            rate REAL NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual',
+            PRIMARY KEY(rate_date, from_currency, to_currency)
+        );
+
+        CREATE TABLE IF NOT EXISTS cash_balance_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id TEXT NOT NULL REFERENCES accounts(id),
+            account_name TEXT NOT NULL,
+            snapshot_date TEXT NOT NULL,
+            balance REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            provider TEXT NOT NULL DEFAULT 'manual_cash',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- P0: Full Holdings & Portfolio Positions (ETF / Stock / Crypto / Other)
+        CREATE TABLE IF NOT EXISTS portfolio_positions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL,
+            name TEXT NOT NULL,
+            asset_class TEXT NOT NULL DEFAULT 'Stock',
+            account_name TEXT NOT NULL DEFAULT 'Manual',
+            quantity REAL NOT NULL,
+            avg_cost REAL NOT NULL DEFAULT 0,
+            current_price REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- P0: Liabilities & Debt Tracking
+        CREATE TABLE IF NOT EXISTS liabilities (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            liability_type TEXT NOT NULL DEFAULT 'Loan',
+            balance REAL NOT NULL,
+            apr REAL NOT NULL DEFAULT 0,
+            monthly_payment REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- P0: Target Allocation & Rebalancing Drift
+        CREATE TABLE IF NOT EXISTS allocation_targets (
+            asset_class TEXT PRIMARY KEY,
+            target_pct REAL NOT NULL
+        );
+
+        -- Foundation for Yearly Tax Statement Pack (FIFO / dividends / withholding tax)
+        CREATE TABLE IF NOT EXISTS investment_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_date TEXT NOT NULL,
+            broker TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            quantity REAL NOT NULL DEFAULT 0,
+            unit_price REAL NOT NULL DEFAULT 0,
+            fee REAL NOT NULL DEFAULT 0,
+            withholding_tax REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            fx_rate_to_base REAL NOT NULL DEFAULT 1.0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS net_worth_history (
+            snapshot_date TEXT PRIMARY KEY,
+            cash_total REAL NOT NULL,
+            etf_total REAL NOT NULL,
+            stock_total REAL NOT NULL,
+            crypto_total REAL NOT NULL,
+            other_total REAL NOT NULL DEFAULT 0,
+            liability_total REAL NOT NULL DEFAULT 0,
+            net_worth REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'EUR'
+        );
+
+        CREATE TABLE IF NOT EXISTS page_access_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            visited_at TEXT NOT NULL,
+            path TEXT NOT NULL,
+            client_ip TEXT NOT NULL DEFAULT '',
+            user_agent TEXT NOT NULL DEFAULT ''
+        );
+
+        CREATE TABLE IF NOT EXISTS rejected_refund_pairs (
+            refund_id INTEGER NOT NULL,
+            purchase_id INTEGER NOT NULL,
+            PRIMARY KEY(refund_id, purchase_id)
+        );
+        "#,
+    )?;
+
+    // Seed clean user settings
+    conn.execute(
+        "INSERT OR IGNORE INTO user_settings(id, base_currency, month_start_day, recurring_tolerance_pct) VALUES (1, 'EUR', 1, 10.0)",
+        [],
+    )?;
+
+    // Seed neutral generic categories (NO personal categories like "tian"!)
+    for (id, name, color, order, is_sys) in DEFAULT_CATEGORIES {
+        conn.execute(
+            "INSERT OR IGNORE INTO categories(id, name, color, sort_order, is_system) VALUES (?, ?, ?, ?, ?)",
+            params![id, name, color, order, if *is_sys { 1 } else { 0 }],
+        )?;
+    }
+
+    // Seed default allocation targets
+    for (cls, pct) in [("Cash", 25.0), ("ETF", 45.0), ("Stock", 20.0), ("Crypto", 10.0)] {
+        conn.execute(
+            "INSERT OR IGNORE INTO allocation_targets(asset_class, target_pct) VALUES (?, ?)",
+            params![cls, pct],
+        )?;
+    }
+
+    // Seed default AI provider entries (disabled until configured)
+    for (provider, model, endpoint) in [
+        ("openai", "gpt-5.6-luna", "https://api.openai.com/v1"),
+        ("gemini", "gemini-3.5-flash", "https://generativelanguage.googleapis.com/v1beta"),
+        ("openrouter", "openai/gpt-5.2", "https://openrouter.ai/api/v1"),
+        ("deepseek", "deepseek-chat", "https://api.deepseek.com"),
+        ("local", "mlx-community/Qwen3.5-9B-MLX-4bit", "http://host.docker.internal:8080/v1"),
+    ] {
+        conn.execute(
+            "INSERT OR IGNORE INTO ai_provider_settings(provider, model, endpoint, is_enabled) VALUES (?, ?, ?, 0)",
+            params![provider, model, endpoint],
+        )?;
+    }
+
+    Ok(())
+}
+
+pub fn normalize_key(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+pub fn slugify(value: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in value.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Set restrictive permissions on SQLite database file (0600 on Unix).
+pub fn harden_db_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for ext in ["", "-wal", "-shm"] {
+            let p = if ext.is_empty() {
+                path.to_path_buf()
+            } else {
+                std::path::PathBuf::from(format!("{}{}", path.display(), ext))
+            };
+            if p.exists() {
+                let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+}
