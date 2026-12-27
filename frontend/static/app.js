@@ -247,6 +247,11 @@ function renderChrome() {
 
   document.getElementById("sidebar").innerHTML = `
     <div class="brand"><span class="brand-mark">€</span><span>Finance OS</span></div>
+    <div class="mobile-kpi-strip" aria-label="Key metrics">
+      <div><span class="anchor-lbl">Cashflow</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
+      <div><span class="anchor-lbl">Budget</span><strong class="num">${pct.toFixed(0)}%</strong></div>
+      <div><span class="anchor-lbl">Net worth</span><strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong></div>
+    </div>
     <div class="anchor-hero">
       <div>
         <div class="anchor-lbl">${esc(state.month)} net cashflow</div>
@@ -369,10 +374,10 @@ function renderDashboard() {
       </div>`;
 
   return `
-    <div class="grid-3" style="margin-bottom:18px">
-      <div class="card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows in ${esc(state.month)}</div></div>
-      <div class="card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
-      <div class="card"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor)}</div><div class="kpi-sub">${s.monthly_budget_cap > 0 ? `${Math.round((s.fixed_floor / s.monthly_budget_cap) * 100)}% of budget cap` : "Set category caps in Plan"}</div></div>
+    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+      <div class="card kpi-card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows in ${esc(state.month)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
+      <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor)}</div><div class="kpi-sub">${s.monthly_budget_cap > 0 ? `${Math.round((s.fixed_floor / s.monthly_budget_cap) * 100)}% of budget cap` : "Set category caps in Plan"}</div></div>
     </div>
 
     <div class="overview-grid">
@@ -404,15 +409,15 @@ function renderDashboard() {
 
         <div class="card">
           <h3>Recent activity <button class="text-link" data-nav="transactions" type="button">View all →</button></h3>
-          ${recent.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="r">Amount</th></tr></thead><tbody>
+          ${recent.length ? `<div class="table-wrap"><table class="mobile-tx-table"><thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th class="r">Amount</th></tr></thead><tbody>
             ${recent.map(tx => {
               const cat = catById(tx.category_id);
               const splitTag = tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : "";
               return `<tr class="clickable" data-open-tx="${tx.id}">
-                <td class="num tx-sub">${esc(tx.booked_at)}</td>
-                <td><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}${tx.is_recurring ? " · floor" : ""}</div></td>
-                <td>${splitTag || (tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : `<span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span>`)}</td>
-                <td class="r num ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
+                <td class="num tx-sub col-date">${esc(tx.booked_at)}</td>
+                <td class="col-main"><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}${tx.is_recurring ? " · floor" : ""}</div></td>
+                <td class="col-cat">${splitTag || (tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : `<span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span>`)}</td>
+                <td class="r num col-amt ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
               </tr>`;
             }).join("")}
           </tbody></table></div>` : `<p class="tx-sub">No transactions in ${esc(state.month)}.</p>`}
@@ -461,22 +466,22 @@ function renderTransactions() {
       <div class="tabs" style="margin:0">
         ${[["all", `All (${state.txData.transactions.length})`], ["uncat", "Uncategorized"], ["rec", "Recurring"], ["trip", "Trips"], ["split", "Splits"]].map(([id, lbl]) => `<button type="button" class="tab ${state.txFilter === id ? "active" : ""}" data-txf="${id}">${lbl}</button>`).join("")}
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div class="search-actions">
         <input class="input" id="tx-search" placeholder="Search merchant or note..." value="${esc(state.txSearch)}">
-        <button class="ctl primary" id="tx-add-inline" type="button">+ Add transaction</button>
+        <button class="ctl primary hide-mobile" id="tx-add-inline" type="button">+ Add transaction</button>
       </div>
     </div>
-    <div class="card" style="padding:8px 20px">
-      ${rows.length ? `<div class="table-wrap"><table>
+    <div class="card tx-list-card" style="padding:8px 20px">
+      ${rows.length ? `<div class="table-wrap"><table class="mobile-tx-table">
         <thead><tr><th>Date</th><th>Merchant</th><th>Category</th><th>Flags</th><th class="r">Amount</th></tr></thead>
         <tbody>${rows.map(tx => {
           const cat = catById(tx.category_id);
           return `<tr class="clickable" data-open-tx="${tx.id}">
-            <td class="num tx-sub">${esc(tx.booked_at)}</td>
-            <td><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}</div></td>
-            <td><span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span></td>
-            <td>${tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : tx.is_recurring ? `<span class="tag ok">Floor</span>` : tx.is_transfer ? `<span class="tag">Transfer</span>` : `<span class="tx-sub">—</span>`}</td>
-            <td class="r num ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
+            <td class="num tx-sub col-date">${esc(tx.booked_at)}</td>
+            <td class="col-main"><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}</div></td>
+            <td class="col-cat"><span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span></td>
+            <td class="col-flag">${tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : tx.is_recurring ? `<span class="tag ok">Floor</span>` : tx.is_transfer ? `<span class="tag">Transfer</span>` : `<span class="tx-sub">—</span>`}</td>
+            <td class="r num col-amt ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
           </tr>`;
         }).join("")}</tbody>
       </table></div>` : `<p class="tx-sub" style="padding:20px 0">No transactions found.</p>`}
@@ -514,10 +519,10 @@ function renderBudget() {
   const s = state.dashboard?.summary || {};
   const cats = (state.dashboard?.categories || []).filter(c => !c.is_system);
   return `
-    <div class="grid-3" style="margin-bottom:18px">
-      <div class="card"><div class="kpi-label">Total monthly cap</div><div class="kpi-val disp-num">${fmt(s.monthly_budget_cap || 0)}</div></div>
-      <div class="card"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor || 0)}</div></div>
-      <div class="card"><div class="kpi-label">Flexible headroom</div><div class="kpi-val disp-num">${fmt(Math.max(0, (s.monthly_budget_cap || 0) - (s.fixed_floor || 0)))}</div></div>
+    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+      <div class="card kpi-card"><div class="kpi-label">Total monthly cap</div><div class="kpi-val disp-num">${fmt(s.monthly_budget_cap || 0)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor || 0)}</div></div>
+      <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Flexible headroom</div><div class="kpi-val disp-num">${fmt(Math.max(0, (s.monthly_budget_cap || 0) - (s.fixed_floor || 0)))}</div></div>
     </div>
     <div class="card">
       <h3>Category limits <button class="ctl sm" data-nav="categorySettings" type="button">+ Add category</button></h3>
@@ -569,7 +574,7 @@ function renderTravel() {
             </span>
           </h3>
           <p class="tx-sub" style="margin:0 0 10px">Pre-trip bookings outside date window are fully allowed — marked as <code>outside dates</code> for clarity.</p>
-          ${txs.length ? txs.map(t => `<div class="list-row">
+          ${txs.length ? txs.map(t => `<div class="list-row trip-tx-row">
             <label class="switch" style="color:var(--ink)"><input type="checkbox" data-ev-cb="${t.id}" ${t.selected ? "checked" : ""}><span><strong>${esc(t.merchant_name)}</strong> <span class="tx-sub">· ${esc(t.booked_at)}${t.in_trip_dates ? "" : " · outside dates"}</span></span></label>
             <strong class="num">${fmt(t.amount, true, t.currency)}</strong>
           </div>`).join("") : `<p class="tx-sub">No expenses available to assign.</p>`}
@@ -643,11 +648,11 @@ function renderWealth() {
   const g = w.gross_assets || 1;
   const colors = { Cash: "var(--fixed)", ETF: "var(--accent)", Stock: "#3b82f6", Crypto: "var(--crypto)" };
   return `
-    <div class="grid-4" style="margin-bottom:18px">
-      <div class="card"><div class="kpi-label">Net worth (Assets − Debt)</div><div class="kpi-val disp-num">${fmt(w.net_worth)}</div><div class="kpi-sub">Base: ${esc(w.base_currency)}</div></div>
-      <div class="card"><div class="kpi-label">Gross assets</div><div class="kpi-val disp-num">${fmt(w.gross_assets)}</div><div class="kpi-sub">${w.cash_accounts.length} cash · ${w.positions.length} holdings</div></div>
-      <div class="card"><div class="kpi-label">Liabilities</div><div class="kpi-val disp-num neg">−${fmt(w.liability_total)}</div><div class="kpi-sub">${w.liabilities.length} tracked item(s)</div></div>
-      <div class="card"><div class="kpi-label">Unrealized P&amp;L</div><div class="kpi-val disp-num ${w.unrealized_pnl >= 0 ? "pos" : "neg"}">${fmt(w.unrealized_pnl, true)}</div><div class="kpi-sub">${w.unrealized_pnl_pct >= 0 ? "+" : ""}${w.unrealized_pnl_pct.toFixed(1)}% vs cost</div></div>
+    <div class="grid-4 kpi-grid" style="margin-bottom:18px">
+      <div class="card kpi-card"><div class="kpi-label">Net worth (Assets − Debt)</div><div class="kpi-val disp-num">${fmt(w.net_worth)}</div><div class="kpi-sub">Base: ${esc(w.base_currency)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Gross assets</div><div class="kpi-val disp-num">${fmt(w.gross_assets)}</div><div class="kpi-sub">${w.cash_accounts.length} cash · ${w.positions.length} holdings</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Liabilities</div><div class="kpi-val disp-num neg">−${fmt(w.liability_total)}</div><div class="kpi-sub">${w.liabilities.length} tracked item(s)</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Unrealized P&amp;L</div><div class="kpi-val disp-num ${w.unrealized_pnl >= 0 ? "pos" : "neg"}">${fmt(w.unrealized_pnl, true)}</div><div class="kpi-sub">${w.unrealized_pnl_pct >= 0 ? "+" : ""}${w.unrealized_pnl_pct.toFixed(1)}% vs cost</div></div>
     </div>
     <div class="card" style="margin-bottom:18px">
       <h3><span>Net worth by asset class &amp; liabilities</span>
@@ -713,18 +718,18 @@ function renderHoldings() {
         <button class="ctl primary" id="add-pos-btn" type="button">+ Add position</button>
       </div>
     </div>
-    <div class="card" style="padding:8px 20px">
-      ${list.length ? `<div class="table-wrap"><table>
+    <div class="card hold-list-card" style="padding:8px 20px">
+      ${list.length ? `<div class="table-wrap"><table class="mobile-hold-table">
         <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (EUR)</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
         <tbody>${list.map(p => `<tr>
-          <td><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
-          <td><span class="tag">${esc(p.asset_class)}</span><div class="tx-sub">${esc(p.account_name)}</div></td>
-          <td class="r num">${p.quantity}</td>
-          <td class="r num"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
-          <td class="r num"><strong>${fmt(p.value_base)}</strong></td>
-          <td class="r num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
-          <td class="r num" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
-          <td class="r"><button class="icon-btn" data-del-pos="${p.id}" type="button" style="font-size:16px">×</button></td>
+          <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
+          <td class="col-cls"><span class="tag">${esc(p.asset_class)}</span><div class="tx-sub">${esc(p.account_name)}</div></td>
+          <td class="r num col-qty">${p.quantity}</td>
+          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
+          <td class="r num col-val"><strong>${fmt(p.value_base)}</strong></td>
+          <td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
+          <td class="r num col-wt" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
+          <td class="r col-del"><button class="icon-btn" data-del-pos="${p.id}" type="button" aria-label="Remove ${esc(p.symbol)}" style="font-size:16px">×</button></td>
         </tr>`).join("")}</tbody>
       </table></div>` : `<p class="tx-sub" style="padding:20px 0">No holdings yet. Click "+ Add position" to track ETFs, stocks, or crypto.</p>`}
     </div>
@@ -765,11 +770,11 @@ function renderTaxStatements() {
   const t = state.tax;
   return `
     <div class="banner">${esc(t.disclaimer)}</div>
-    <div class="grid-4" style="margin-bottom:18px">
-      <div class="card"><div class="kpi-label">${t.year} Realized Gains</div><div class="kpi-val disp-num ${t.realized_gain_loss >= 0 ? "pos" : "neg"}">${fmt(t.realized_gain_loss, true)}</div><div class="kpi-sub">${esc(t.method)}</div></div>
-      <div class="card"><div class="kpi-label">Gross Dividends</div><div class="kpi-val disp-num">${fmt(t.gross_dividends)}</div></div>
-      <div class="card"><div class="kpi-label">Withholding Tax</div><div class="kpi-val disp-num">${fmt(t.withholding_tax)}</div></div>
-      <div class="card"><div class="kpi-label">Year-End Net Worth</div><div class="kpi-val disp-num">${fmt(t.year_end_net_worth)}</div><div class="kpi-sub">Gross ${fmt(t.year_end_gross_assets)} − Debt ${fmt(t.year_end_liabilities)}</div></div>
+    <div class="grid-4 kpi-grid" style="margin-bottom:18px">
+      <div class="card kpi-card"><div class="kpi-label">${t.year} Realized Gains</div><div class="kpi-val disp-num ${t.realized_gain_loss >= 0 ? "pos" : "neg"}">${fmt(t.realized_gain_loss, true)}</div><div class="kpi-sub">${esc(t.method)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Gross Dividends</div><div class="kpi-val disp-num">${fmt(t.gross_dividends)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Withholding Tax</div><div class="kpi-val disp-num">${fmt(t.withholding_tax)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Year-End Net Worth</div><div class="kpi-val disp-num">${fmt(t.year_end_net_worth)}</div><div class="kpi-sub">Gross ${fmt(t.year_end_gross_assets)} − Debt ${fmt(t.year_end_liabilities)}</div></div>
     </div>
     <div class="card">
       <h3>Investment Events &amp; Realized Sales <span style="display:flex;gap:8px"><input id="tax-year-input" class="input num" type="number" value="${t.year}" style="width:92px;min-width:0;height:30px"><button class="ctl sm primary" id="add-inv-ev-btn" type="button">+ Log trade / dividend</button></span></h3>
