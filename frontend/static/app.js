@@ -165,47 +165,351 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function renderLoginScreen(errMsg = "", mfaStep = false) {
-  document.getElementById("sidebar").innerHTML = `
-    <div class="brand" data-tauri-drag-region><span class="brand-mark">€</span><span>Finance OS</span></div>
-    <div class="anchor-foot" style="margin-top:auto">
-      <div class="anchor-lbl">Protected workspace</div>
-      <span class="enc-pill">Argon2id · TOTP MFA</span>
-    </div>`;
-  document.getElementById("topbar").innerHTML = `<div data-tauri-drag-region><h1>${mfaStep ? "Two-factor verification" : "Sign in"}</h1><p>${mfaStep ? "Enter the 6-digit code from your authenticator app or a recovery code" : "Enter your Finance OS credentials to unlock your ledger"}</p></div>`;
-  document.getElementById("ws-tabs").innerHTML = "";
-  document.getElementById("view").innerHTML = `
-    <div class="card connect-card">
-      <h2>${mfaStep ? "Verify identity" : "Welcome back"}</h2>
-      ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
-      ${mfaStep ? `
-        <form id="mfa-verify-form" class="stack" style="gap:12px">
-          <label class="field">Authenticator / recovery code
+let authSlideTimer = null;
+let authSlideIdx = 0;
+
+const AUTH_SLIDES = [
+  {
+    eyebrow: "01 · Local-First Vault",
+    title: "Your ledger stays strictly yours.",
+    desc: "Encrypted at rest with AES-256-GCM (AAD-bound) and Argon2id key derivation. Zero third-party cloud tracking.",
+    stat: "AES-256-GCM",
+    statLbl: "Hardware-local encryption · zero cloud lock-in",
+  },
+  {
+    eyebrow: "02 · Budget & Cashflow",
+    title: "Plan by your real payday cycle.",
+    desc: "Custom month start days, split transactions, isolated trip reports (PDF), and live fixed-vs-flexible budget rulers.",
+    stat: "Day 1–28",
+    statLbl: "Payday cycles, custom ranges & PDF reports",
+  },
+  {
+    eyebrow: "03 · Wealth & Sync",
+    title: "Mac & Android, synced privately.",
+    desc: "Stacked multi-asset trends with liabilities below €0, FIFO tax summary foundation, and private LAN / Tailscale sync.",
+    stat: "Tauri 2 + Rust",
+    statLbl: "Native macOS app & lightweight Android client",
+  },
+];
+
+function passwordScore(pw) {
+  let s = 0;
+  if (pw.length >= 8) s += 1;
+  if (pw.length >= 12) s += 1;
+  if (/[A-Z]/.test(pw) && /[a-z]/.test(pw)) s += 1;
+  if (/[0-9]/.test(pw) || /[^A-Za-z0-9]/.test(pw)) s += 1;
+  return Math.min(4, Math.max(pw.length ? 1 : 0, s));
+}
+
+function showWorkspaceShell() {
+  clearInterval(authSlideTimer);
+  authSlideTimer = null;
+  document.getElementById("auth-root").hidden = true;
+  document.getElementById("auth-root").innerHTML = "";
+  document.getElementById("app-shell").classList.remove("auth-mode");
+  document.getElementById("app-shell").hidden = false;
+}
+
+function authShowcaseHtml() {
+  return `
+    <section class="auth-showcase" data-tauri-drag-region aria-label="Finance OS highlights">
+      <div class="auth-orb a" aria-hidden="true"></div>
+      <div class="auth-orb b" aria-hidden="true"></div>
+      <svg class="auth-lines" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+        <defs>
+          <linearGradient id="flowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="#7cb3ff" stop-opacity="0"/>
+            <stop offset="50%" stop-color="#93c5fd" stop-opacity="1"/>
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        <line class="grid-line" x1="0" y1="180" x2="800" y2="180"/>
+        <line class="grid-line" x1="0" y1="360" x2="800" y2="360"/>
+        <line class="grid-line" x1="0" y1="540" x2="800" y2="540"/>
+        <line class="grid-line" x1="0" y1="720" x2="800" y2="720"/>
+        <line class="grid-line" x1="160" y1="0" x2="160" y2="900"/>
+        <line class="grid-line" x1="400" y1="0" x2="400" y2="900"/>
+        <line class="grid-line" x1="640" y1="0" x2="640" y2="900"/>
+        <path class="flow-line" d="M-40 620 C 160 560, 260 440, 440 430 S 660 280, 840 210"/>
+        <path class="flow-line slow" d="M-40 730 C 190 660, 320 590, 490 500 S 690 360, 850 310"/>
+        <path class="flow-line fast" d="M-40 420 C 150 340, 300 390, 460 260 S 670 150, 840 120"/>
+        <path class="flow-line slow" d="M-60 260 L 860 660"/>
+      </svg>
+
+      <div class="auth-top-brand" data-tauri-drag-region>
+        <div class="auth-brand-row"><span class="brand-mark">€</span><span>Finance OS</span></div>
+        <span class="auth-brand-pill">Encrypted · v0.2</span>
+      </div>
+
+      <div class="auth-slides-wrap">
+        <div class="auth-slides-track" id="auth-slides-track" style="transform:translateX(-${authSlideIdx * 100}%)">
+          ${AUTH_SLIDES.map(s => `
+            <article class="auth-slide">
+              <div class="auth-slide-eyebrow">${esc(s.eyebrow)}</div>
+              <h2>${esc(s.title)}</h2>
+              <p>${esc(s.desc)}</p>
+              <div class="auth-mini-visual">
+                <div><strong class="num">${esc(s.stat)}</strong><span>${esc(s.statLbl)}</span></div>
+              </div>
+            </article>
+          `).join("")}
+        </div>
+      </div>
+
+      <div style="display:grid;gap:18px">
+        <div class="auth-slide-nav" role="tablist" aria-label="Feature slides">
+          ${AUTH_SLIDES.map((_, i) => `<button type="button" class="auth-dot-btn ${i === authSlideIdx ? "active" : (i < authSlideIdx ? "done" : "")}" data-slide="${i}" aria-label="Slide ${i + 1}"><i></i></button>`).join("")}
+        </div>
+        <div class="auth-showcase-foot">
+          <span>Zero third-party telemetry</span>
+          <span>Mac · Android · Web</span>
+        </div>
+      </div>
+    </section>`;
+}
+
+function mountAuthShell(paneHtml, onMount) {
+  const root = document.getElementById("auth-root");
+  const shell = document.getElementById("app-shell");
+  shell.classList.add("auth-mode");
+  shell.hidden = true;
+  root.hidden = false;
+
+  // Keep left showcase mounted continuously so flowing lines & carousel never reset on step change!
+  const existingPane = root.querySelector(".auth-form-box");
+  if (existingPane) {
+    existingPane.innerHTML = paneHtml;
+    if (onMount) onMount(root);
+    return;
+  }
+
+  root.innerHTML = `<div class="auth-shell">${authShowcaseHtml()}<section class="auth-pane" data-tauri-drag-region><div class="auth-form-box">${paneHtml}</div></section></div>`;
+
+  const applySlide = idx => {
+    authSlideIdx = (idx + AUTH_SLIDES.length) % AUTH_SLIDES.length;
+    const track = document.getElementById("auth-slides-track");
+    if (track) track.style.transform = `translateX(-${authSlideIdx * 100}%)`;
+    root.querySelectorAll("[data-slide]").forEach((b, i) => {
+      b.classList.toggle("active", i === authSlideIdx);
+      b.classList.toggle("done", i < authSlideIdx);
+      const bar = b.querySelector("i");
+      if (bar && i === authSlideIdx) { bar.style.animation = "none"; void bar.offsetWidth; bar.style.animation = ""; }
+    });
+  };
+  root.querySelectorAll("[data-slide]").forEach(btn => {
+    btn.onclick = () => { applySlide(Number(btn.dataset.slide)); };
+  });
+  clearInterval(authSlideTimer);
+  authSlideTimer = setInterval(() => {
+    if (document.getElementById("auth-root").hidden) { clearInterval(authSlideTimer); return; }
+    applySlide(authSlideIdx + 1);
+  }, 4600);
+
+  if (onMount) onMount(root);
+}
+
+function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
+  // modes: "setup" | "login" | "mfa" | "setup-mfa" | "server"
+  const isSetup = mode === "setup" || mode === "setup-mfa";
+  const isServer = mode === "server";
+  const segPos = isServer ? "1" : "0";
+  const primaryTabLabel = state.authStatus?.auth_configured ? "Sign in" : "Create account";
+  const primaryMode = state.authStatus?.auth_configured ? "login" : "setup";
+
+  let stepHtml = "";
+  if (mode === "server") {
+    stepHtml = `
+      <div class="auth-step-slide">
+        <h1 class="auth-title">Connect server</h1>
+        <p class="auth-sub">Sync with your Mac or Docker Rust backend over LAN or Tailscale.</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="connect-server-form" class="stack" style="gap:14px">
+          <label class="auth-field">Server URL<input name="base" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required></label>
+          <label class="auth-field">API Token (optional)<input name="token" type="password" placeholder="FINANCE_API_TOKEN" value="${esc(getApiToken())}"></label>
+          <button class="ctl primary auth-submit" type="submit">Test &amp; connect</button>
+        </form>
+        ${getApiBase() ? `<div class="auth-footer-links"><button class="text-link" type="button" id="connect-clear-btn">Use local host</button><span>Encrypted connection</span></div>` : ""}
+      </div>`;
+  } else if (mode === "mfa") {
+    stepHtml = `
+      <div class="auth-step-slide">
+        <h1 class="auth-title">Two-factor check</h1>
+        <p class="auth-sub">Enter the 6-digit code from your authenticator app or a recovery code.</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="mfa-verify-form" class="stack" style="gap:14px">
+          <label class="auth-field">Authenticator / recovery code
             <input name="code" autocomplete="one-time-code" inputmode="text" placeholder="123456 or XXXX-XXXX" required autofocus>
           </label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="ctl primary" type="submit">Verify &amp; sign in</button>
-            <button class="ctl ghost" type="button" id="mfa-back-btn">Back</button>
-          </div>
+          <button class="ctl primary auth-submit" type="submit">Verify &amp; sign in</button>
         </form>
-      ` : `
-        <form id="login-form" class="stack" style="gap:12px">
-          <label class="field">Username<input name="username" autocomplete="username" required autofocus></label>
-          <label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <button class="ctl primary" type="submit">Sign in</button>
-            ${getApiBase() ? `<button class="ctl ghost" type="button" id="login-server-btn">Change server</button>` : ""}
-          </div>
+        <div class="auth-footer-links"><button class="text-link" type="button" id="mfa-back-btn">← Back to password</button><span>±30s clock tolerance</span></div>
+      </div>`;
+  } else if (mode === "setup-mfa") {
+    const enroll = extra.enroll;
+    const recovery = extra.recovery;
+    if (recovery) {
+      stepHtml = `
+        <div class="auth-step-slide">
+          <h1 class="auth-title">Save recovery codes</h1>
+          <p class="auth-sub">Store these single-use backup codes safely. They are shown only once.</p>
+          <div class="recovery-grid" style="margin-bottom:14px">${recovery.map(c => `<code>${esc(c)}</code>`).join("")}</div>
+          <button class="ctl primary auth-submit" type="button" id="setup-mfa-done">Enter Finance OS →</button>
+        </div>`;
+    } else {
+      stepHtml = `
+        <div class="auth-step-slide">
+          <h1 class="auth-title">Protect with 2FA</h1>
+          <p class="auth-sub">Scan this offline QR code with Google Authenticator, 1Password, or Authy.</p>
+          ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+          <div class="qr-box" style="margin-bottom:10px">${enroll.qr_svg}</div>
+          <div class="tx-sub" style="text-align:center;margin-bottom:12px">Key: <code class="mfa-secret">${esc(enroll.secret)}</code></div>
+          <form id="setup-mfa-confirm" class="stack" style="gap:12px">
+            <label class="auth-field">6-digit confirmation code<input name="code" inputmode="numeric" maxlength="6" placeholder="123456" required autofocus></label>
+            <button class="ctl primary auth-submit" type="submit">Activate 2FA</button>
+          </form>
+          <div class="auth-footer-links"><button class="text-link" type="button" id="setup-mfa-skip">Skip for now →</button><span>Can enable anytime in Settings</span></div>
+        </div>`;
+    }
+  } else if (isSetup) {
+    stepHtml = `
+      <div class="auth-step-slide">
+        <h1 class="auth-title">Set up your vault</h1>
+        <p class="auth-sub">Create a local Argon2id account to lock your ledger on this device and across sync.</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="auth-onb-setup" class="stack" style="gap:13px">
+          <label class="auth-field">Username<input name="username" autocomplete="username" placeholder="e.g. owner" minlength="2" required autofocus></label>
+          <label class="auth-field">Password (min 8 chars)
+            <input name="password" id="onb-pw" type="password" autocomplete="new-password" minlength="8" required>
+            <div class="pw-meter" id="onb-pw-meter" data-score="0"><i></i><i></i><i></i><i></i></div>
+          </label>
+          <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
-      `}
-    </div>`;
+        <div class="auth-footer-links">
+          <button class="text-link" type="button" id="skip-local-btn">Continue local only →</button>
+          <span>Argon2id · AES-256-GCM</span>
+        </div>
+      </div>`;
+  } else {
+    stepHtml = `
+      <div class="auth-step-slide">
+        <h1 class="auth-title">Welcome back</h1>
+        <p class="auth-sub">Sign in to unlock your encrypted personal finance workspace.</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="login-form" class="stack" style="gap:14px">
+          <label class="auth-field">Username<input name="username" autocomplete="username" required autofocus></label>
+          <label class="auth-field">Password<input name="password" type="password" autocomplete="current-password" required></label>
+          <button class="ctl primary auth-submit" type="submit">Sign in</button>
+        </form>
+        <div class="auth-footer-links">
+          <span>Protected by Argon2id</span>
+          <span>${esc(getApiBase() ? getApiBase().replace(/^https?:\/\//, "") : "Local vault")}</span>
+        </div>
+      </div>`;
+  }
 
-  if (mfaStep) {
-    document.getElementById("mfa-back-btn").onclick = () => {
-      state.mfaChallengeToken = "";
-      renderLoginScreen("", false);
+  const showSeg = mode !== "mfa" && mode !== "setup-mfa";
+  const paneHtml = `
+    ${showSeg ? `
+      <div class="auth-seg" data-pos="${segPos}" role="tablist">
+        <span class="auth-seg-indicator" aria-hidden="true"></span>
+        <button type="button" class="${!isServer ? "active" : ""}" data-auth-tab="${primaryMode}">${primaryTabLabel}</button>
+        <button type="button" class="${isServer ? "active" : ""}" data-auth-tab="server">Server URL</button>
+      </div>
+    ` : ""}
+    <div class="auth-step-viewport">${stepHtml}</div>
+  `;
+
+  const root = document.getElementById("auth-root");
+  const existingSeg = root.querySelector(".auth-seg");
+  const existingViewport = root.querySelector(".auth-step-viewport");
+  if (showSeg && existingSeg && existingViewport) {
+    existingSeg.dataset.pos = segPos;
+    existingSeg.querySelectorAll("[data-auth-tab]").forEach(btn => {
+      btn.classList.toggle("active", (btn.dataset.authTab === "server") === isServer);
+    });
+    existingViewport.innerHTML = stepHtml;
+    // Bind only right-pane events without resetting left showcase or seg pill!
+    root.querySelectorAll("[data-auth-tab]").forEach(btn => {
+      btn.onclick = () => renderAuthExperience(btn.dataset.authTab, "");
+    });
+    const fakePane = existingViewport;
+    bindAuthPaneEvents(fakePane, mode, extra);
+    return;
+  }
+
+  mountAuthShell(paneHtml, mountedRoot => {
+    mountedRoot.querySelectorAll("[data-auth-tab]").forEach(btn => {
+      btn.onclick = () => renderAuthExperience(btn.dataset.authTab, "");
+    });
+    bindAuthPaneEvents(mountedRoot, mode, extra);
+  });
+}
+
+function bindAuthPaneEvents(scope, mode, extra) {
+  {
+
+    const pwInp = document.getElementById("onb-pw");
+    const pwMeter = document.getElementById("onb-pw-meter");
+    if (pwInp && pwMeter) {
+      pwInp.oninput = () => { pwMeter.dataset.score = String(passwordScore(pwInp.value)); };
+    }
+
+    const skipLocal = document.getElementById("skip-local-btn");
+    if (skipLocal) skipLocal.onclick = async () => {
+      localStorage.setItem("finance_os_skip_setup", "1");
+      if (new URLSearchParams(location.search).get("login") === "1") {
+        history.replaceState(null, "", location.pathname);
+      }
+      showWorkspaceShell();
+      await loadAll();
     };
-    document.getElementById("mfa-verify-form").onsubmit = async e => {
+
+    const onbForm = document.getElementById("auth-onb-setup");
+    if (onbForm) onbForm.onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/auth/setup", {
+          method: "POST",
+          body: JSON.stringify({
+            username: e.target.username.value.trim(),
+            password: e.target.password.value,
+            device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+          }),
+        });
+        setSessionToken(res.session_token);
+        state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: res.username };
+        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
+        renderAuthExperience("setup-mfa", "", { enroll });
+      } catch (err) {
+        renderAuthExperience("setup", err.message);
+      }
+    };
+
+    const smSkip = document.getElementById("setup-mfa-skip");
+    if (smSkip) smSkip.onclick = async () => { showWorkspaceShell(); await loadAll(); };
+
+    const smConfirm = document.getElementById("setup-mfa-confirm");
+    if (smConfirm) smConfirm.onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/auth/mfa/confirm", {
+          method: "POST",
+          body: JSON.stringify({ code: e.target.code.value.trim() }),
+        });
+        renderAuthExperience("setup-mfa", "", { recovery: res.recovery_codes });
+      } catch (err) {
+        renderAuthExperience("setup-mfa", err.message, { enroll: extra.enroll });
+      }
+    };
+
+    const smDone = document.getElementById("setup-mfa-done");
+    if (smDone) smDone.onclick = async () => { showWorkspaceShell(); await loadAll(); };
+
+    const mfaBack = document.getElementById("mfa-back-btn");
+    if (mfaBack) mfaBack.onclick = () => { state.mfaChallengeToken = ""; renderAuthExperience("login", ""); };
+
+    const mfaForm = document.getElementById("mfa-verify-form");
+    if (mfaForm) mfaForm.onsubmit = async e => {
       e.preventDefault();
       try {
         const res = await api("/api/auth/login/mfa", {
@@ -218,16 +522,16 @@ function renderLoginScreen(errMsg = "", mfaStep = false) {
         });
         setSessionToken(res.session_token);
         state.mfaChallengeToken = "";
+        showWorkspaceShell();
         toast(`Signed in as ${res.username}`);
         await loadAll();
       } catch (err) {
-        renderLoginScreen(err.message, true);
+        renderAuthExperience("mfa", err.message);
       }
     };
-  } else {
-    const srvBtn = document.getElementById("login-server-btn");
-    if (srvBtn) srvBtn.onclick = () => renderServerConnectScreen();
-    document.getElementById("login-form").onsubmit = async e => {
+
+    const loginForm = document.getElementById("login-form");
+    if (loginForm) loginForm.onsubmit = async e => {
       e.preventDefault();
       try {
         const res = await api("/api/auth/login", {
@@ -240,68 +544,55 @@ function renderLoginScreen(errMsg = "", mfaStep = false) {
         });
         if (res.mfa_required) {
           state.mfaChallengeToken = res.challenge_token;
-          renderLoginScreen("", true);
+          renderAuthExperience("mfa", "");
           return;
         }
         setSessionToken(res.session_token);
+        showWorkspaceShell();
         toast(`Signed in as ${res.username}`);
         await loadAll();
       } catch (err) {
-        renderLoginScreen(err.message, false);
+        renderAuthExperience("login", err.message);
       }
+    };
+
+    const srvForm = document.getElementById("connect-server-form");
+    if (srvForm) srvForm.onsubmit = async e => {
+      e.preventDefault();
+      const base = e.target.base.value.trim().replace(/\/+$/, "");
+      const token = e.target.token.value.trim();
+      try {
+        const headers = token ? { Authorization: `Bearer ${token}` } : {};
+        const res = await fetch(`${base}/api/health`, { headers });
+        if (!res.ok) throw new Error(`Server responded HTTP ${res.status}`);
+        const h = await res.json();
+        if (h.status !== "ok") throw new Error("Endpoint is not a Finance OS server");
+        localStorage.setItem("finance_os_api_base", base);
+        if (token) localStorage.setItem("finance_os_api_token", token);
+        else localStorage.removeItem("finance_os_api_token");
+        showWorkspaceShell();
+        toast(`Connected (${h.key_fingerprint || "ok"})`);
+        await loadAll();
+      } catch (err) {
+        renderAuthExperience("server", err.message || "Could not reach server");
+      }
+    };
+
+    const clr = document.getElementById("connect-clear-btn");
+    if (clr) clr.onclick = () => {
+      localStorage.removeItem("finance_os_api_base");
+      localStorage.removeItem("finance_os_api_token");
+      renderAuthExperience("server", "");
     };
   }
 }
 
+function renderLoginScreen(errMsg = "", mfaStep = false) {
+  renderAuthExperience(mfaStep ? "mfa" : "login", errMsg);
+}
+
 function renderServerConnectScreen(errMsg = "") {
-  document.getElementById("sidebar").innerHTML = `
-    <div class="brand" data-tauri-drag-region><span class="brand-mark">€</span><span>Finance OS</span></div>
-    <div class="anchor-foot" style="margin-top:auto">
-      <div class="anchor-lbl">Encrypted remote sync</div>
-      <span class="enc-pill">AES-256-GCM · Tailscale / LAN</span>
-    </div>`;
-  document.getElementById("topbar").innerHTML = `<div data-tauri-drag-region><h1>Connect to Finance OS</h1><p>Link this device to your Mac or Docker Rust backend</p></div>`;
-  document.getElementById("ws-tabs").innerHTML = "";
-  document.getElementById("view").innerHTML = `
-    <div class="card connect-card">
-      <h2>Server connection</h2>
-      <p class="tx-sub" style="margin:0 0 14px">Enter the LAN or Tailscale URL of your Finance OS Rust backend (for example <code>http://192.168.1.50:17420</code> or <code>https://my-mac.tailnet.ts.net</code>).</p>
-      ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
-      <form id="connect-server-form" class="stack" style="gap:12px">
-        <label class="field">Server URL<input name="base" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required></label>
-        <label class="field">API Token (optional unless enabled on host)<input name="token" type="password" placeholder="Paste FINANCE_API_TOKEN" value="${esc(getApiToken())}"></label>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button class="ctl primary" type="submit">Test &amp; connect</button>
-          ${getApiBase() ? `<button class="ctl ghost" type="button" id="connect-clear-btn">Reset</button>` : ""}
-        </div>
-      </form>
-      <div class="tx-sub" style="margin-top:14px">Tip: keep data strictly private by running Tailscale on both your Mac and Android phone, and setting <code>FINANCE_API_TOKEN</code> on the host.</div>
-    </div>`;
-  document.getElementById("connect-server-form").onsubmit = async e => {
-    e.preventDefault();
-    const base = e.target.base.value.trim().replace(/\/+$/, "");
-    const token = e.target.token.value.trim();
-    try {
-      const headers = token ? { Authorization: `Bearer ${token}` } : {};
-      const res = await fetch(`${base}/api/health`, { headers });
-      if (!res.ok) throw new Error(`Server responded HTTP ${res.status}`);
-      const h = await res.json();
-      if (h.status !== "ok") throw new Error("Endpoint is not a Finance OS server");
-      localStorage.setItem("finance_os_api_base", base);
-      if (token) localStorage.setItem("finance_os_api_token", token);
-      else localStorage.removeItem("finance_os_api_token");
-      toast(`Connected (${h.key_fingerprint || "ok"})`);
-      await loadAll();
-    } catch (err) {
-      renderServerConnectScreen(err.message || "Could not reach server");
-    }
-  };
-  const clr = document.getElementById("connect-clear-btn");
-  if (clr) clr.onclick = () => {
-    localStorage.removeItem("finance_os_api_base");
-    localStorage.removeItem("finance_os_api_token");
-    renderServerConnectScreen();
-  };
+  renderAuthExperience("server", errMsg);
 }
 
 async function downloadAuthenticatedPdf(eventId) {
@@ -338,10 +629,17 @@ async function loadAll() {
   try {
     const authStatus = await api("/api/auth/status");
     state.authStatus = authStatus;
+    const forceLoginPreview = new URLSearchParams(location.search).get("login") === "1";
+    const skipSetup = localStorage.getItem("finance_os_skip_setup") === "1";
     if (authStatus.auth_configured && !authStatus.authenticated) {
-      renderLoginScreen("", false);
+      renderAuthExperience("login", "");
       return;
     }
+    if (!authStatus.auth_configured && (!skipSetup || forceLoginPreview)) {
+      renderAuthExperience("setup", "");
+      return;
+    }
+    showWorkspaceShell();
 
     const q = new URLSearchParams();
     const txq = new URLSearchParams();
