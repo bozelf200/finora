@@ -4151,16 +4151,12 @@ function showLockScreen(reason = "Locked") {
         </div>
       </div>
       <form class="lock-card" id="lock-unlock-form" autocomplete="off">
-        <span class="lock-pill">🔒 ${esc(reason)}</span>
-        <h2 class="lock-user">${esc(user)}</h2>
-        <p class="lock-sub">Enter your password to resume ${BRAND_NAME}</p>
         <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="Password" required autofocus>
-        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK 64-hex key" style="margin-top:8px" required>` : ""}
+        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK key" style="margin-top:8px" required>` : ""}
         <div class="lock-err" id="lock-err-el" role="alert"></div>
         <button class="lock-unlock-btn" type="submit">Unlock</button>
-        <div class="lock-footer">
-          <span>${esc(BRAND_NAME)}</span>
-          <button class="lock-link" type="button" id="lock-signout-btn">Sign out instead</button>
+        <div class="lock-footer" style="justify-content:center">
+          <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
         </div>
       </form>
     </div>
