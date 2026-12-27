@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-touchid-status"
+description = "Enables the touchid_status command without any pre-configured scope."
+commands.allow = ["touchid_status"]
+
+[[permission]]
+identifier = "deny-touchid-status"
+description = "Denies the touchid_status command without any pre-configured scope."
+commands.deny = ["touchid_status"]

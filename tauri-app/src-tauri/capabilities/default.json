@@ -3,8 +3,19 @@
   "identifier": "default",
   "description": "Default Finance OS desktop permissions",
   "windows": ["main"],
+  "remote": {
+    "urls": [
+      "http://127.0.0.1:17420/*",
+      "http://localhost:17420/*"
+    ]
+  },
   "permissions": [
     "core:default",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "allow-discover-lan-servers",
+    "allow-touchid-status",
+    "allow-touchid-save",
+    "allow-touchid-unlock",
+    "allow-touchid-delete"
   ]
 }

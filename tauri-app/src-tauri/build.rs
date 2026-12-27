@@ -33,5 +33,16 @@ fn main() {
             println!("cargo:rustc-link-lib=framework=Foundation");
         }
     }
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new().app_manifest(
+            tauri_build::AppManifest::new().commands(&[
+                "discover_lan_servers",
+                "touchid_status",
+                "touchid_save",
+                "touchid_unlock",
+                "touchid_delete",
+            ]),
+        ),
+    )
+    .expect("failed to run tauri-build");
 }
