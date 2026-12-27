@@ -22,6 +22,9 @@ const state = {
   splitMode: false,
   splitDraft: [],
   // Live API payloads
+  authStatus: { auth_configured: false, authenticated: true, username: null, mfa_enabled: false, recovery_codes_remaining: 0 },
+  authSessions: [],
+  mfaChallengeToken: "",
   health: null,
   security: null,
   dashboard: null,
@@ -133,6 +136,13 @@ function getApiBase() {
 function getApiToken() {
   return (localStorage.getItem("finance_os_api_token") || "").trim();
 }
+function getSessionToken() {
+  return (localStorage.getItem("finance_os_session_token") || "").trim();
+}
+function setSessionToken(tok) {
+  if (tok) localStorage.setItem("finance_os_session_token", tok);
+  else localStorage.removeItem("finance_os_session_token");
+}
 function isRemoteShellUnconfigured() {
   return (location.protocol === "tauri:" || location.hostname === "tauri.localhost") && !getApiBase();
 }
@@ -140,17 +150,107 @@ function isRemoteShellUnconfigured() {
 async function api(url, opts = {}) {
   const base = getApiBase();
   const token = getApiToken();
+  const sess = getSessionToken();
   const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`${base}${url}`, { ...opts, headers });
+  if (sess) headers["X-Session-Token"] = sess;
+  const res = await fetch(`${base}${url}`, { credentials: "include", ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
-    const err = new Error(data.error || "API token required");
+    const err = new Error(data.error || "Sign in required");
     err.status = 401;
     throw err;
   }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
+}
+
+function renderLoginScreen(errMsg = "", mfaStep = false) {
+  document.getElementById("sidebar").innerHTML = `
+    <div class="brand" data-tauri-drag-region><span class="brand-mark">€</span><span>Finance OS</span></div>
+    <div class="anchor-foot" style="margin-top:auto">
+      <div class="anchor-lbl">Protected workspace</div>
+      <span class="enc-pill">Argon2id · TOTP MFA</span>
+    </div>`;
+  document.getElementById("topbar").innerHTML = `<div data-tauri-drag-region><h1>${mfaStep ? "Two-factor verification" : "Sign in"}</h1><p>${mfaStep ? "Enter the 6-digit code from your authenticator app or a recovery code" : "Enter your Finance OS credentials to unlock your ledger"}</p></div>`;
+  document.getElementById("ws-tabs").innerHTML = "";
+  document.getElementById("view").innerHTML = `
+    <div class="card connect-card">
+      <h2>${mfaStep ? "Verify identity" : "Welcome back"}</h2>
+      ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+      ${mfaStep ? `
+        <form id="mfa-verify-form" class="stack" style="gap:12px">
+          <label class="field">Authenticator / recovery code
+            <input name="code" autocomplete="one-time-code" inputmode="text" placeholder="123456 or XXXX-XXXX" required autofocus>
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ctl primary" type="submit">Verify &amp; sign in</button>
+            <button class="ctl ghost" type="button" id="mfa-back-btn">Back</button>
+          </div>
+        </form>
+      ` : `
+        <form id="login-form" class="stack" style="gap:12px">
+          <label class="field">Username<input name="username" autocomplete="username" required autofocus></label>
+          <label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <button class="ctl primary" type="submit">Sign in</button>
+            ${getApiBase() ? `<button class="ctl ghost" type="button" id="login-server-btn">Change server</button>` : ""}
+          </div>
+        </form>
+      `}
+    </div>`;
+
+  if (mfaStep) {
+    document.getElementById("mfa-back-btn").onclick = () => {
+      state.mfaChallengeToken = "";
+      renderLoginScreen("", false);
+    };
+    document.getElementById("mfa-verify-form").onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/auth/login/mfa", {
+          method: "POST",
+          body: JSON.stringify({
+            challenge_token: state.mfaChallengeToken,
+            code: e.target.code.value.trim(),
+            device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+          }),
+        });
+        setSessionToken(res.session_token);
+        state.mfaChallengeToken = "";
+        toast(`Signed in as ${res.username}`);
+        await loadAll();
+      } catch (err) {
+        renderLoginScreen(err.message, true);
+      }
+    };
+  } else {
+    const srvBtn = document.getElementById("login-server-btn");
+    if (srvBtn) srvBtn.onclick = () => renderServerConnectScreen();
+    document.getElementById("login-form").onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const res = await api("/api/auth/login", {
+          method: "POST",
+          body: JSON.stringify({
+            username: e.target.username.value.trim(),
+            password: e.target.password.value,
+            device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+          }),
+        });
+        if (res.mfa_required) {
+          state.mfaChallengeToken = res.challenge_token;
+          renderLoginScreen("", true);
+          return;
+        }
+        setSessionToken(res.session_token);
+        toast(`Signed in as ${res.username}`);
+        await loadAll();
+      } catch (err) {
+        renderLoginScreen(err.message, false);
+      }
+    };
+  }
 }
 
 function renderServerConnectScreen(errMsg = "") {
@@ -208,8 +308,11 @@ async function downloadAuthenticatedPdf(eventId) {
   try {
     const base = getApiBase();
     const token = getApiToken();
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    const res = await fetch(`${base}/api/events/${eventId}/report.pdf`, { headers });
+    const sess = getSessionToken();
+    const headers = {};
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (sess) headers["X-Session-Token"] = sess;
+    const res = await fetch(`${base}/api/events/${eventId}/report.pdf`, { credentials: "include", headers });
     if (!res.ok) throw new Error(`PDF download failed (${res.status})`);
     const disp = res.headers.get("content-disposition") || "";
     const match = disp.match(/filename="([^"]+)"/i);
@@ -233,6 +336,13 @@ async function loadAll() {
     return;
   }
   try {
+    const authStatus = await api("/api/auth/status");
+    state.authStatus = authStatus;
+    if (authStatus.auth_configured && !authStatus.authenticated) {
+      renderLoginScreen("", false);
+      return;
+    }
+
     const q = new URLSearchParams();
     const txq = new URLSearchParams();
     if (state.dateMode === "custom" && (state.dateFrom || state.dateTo)) {
@@ -275,6 +385,11 @@ async function loadAll() {
       transfers, refunds, events, wealth, tax, aiStatus, settings,
       credentials, accountsList, backupStatus, accessLog, integrations,
     });
+    if (state.authStatus?.auth_configured && state.authStatus?.authenticated) {
+      state.authSessions = await api("/api/auth/sessions").catch(() => []);
+    } else {
+      state.authSessions = [];
+    }
 
     if (state.events.length && !state.events.some(e => e.id === state.selectedEventId)) {
       state.selectedEventId = state.events[0].id;
@@ -289,7 +404,16 @@ async function loadAll() {
     }
     render();
   } catch (err) {
-    if (err.status === 401 || isRemoteShellUnconfigured()) {
+    if (err.status === 401) {
+      if (state.authStatus?.auth_configured) {
+        setSessionToken("");
+        renderLoginScreen(err.message, false);
+      } else {
+        renderServerConnectScreen(err.message);
+      }
+      return;
+    }
+    if (isRemoteShellUnconfigured()) {
       renderServerConnectScreen(err.message);
       return;
     }
@@ -385,7 +509,7 @@ function renderChrome() {
       <strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong>
       <div class="anchor-foot-links">
         <button class="sidebar-link" id="open-features" type="button">What’s included</button>
-        <span class="enc-pill">AES-256-GCM</span>
+        ${state.authStatus?.auth_configured && state.authStatus?.authenticated ? `<button class="sidebar-link" id="sidebar-logout" type="button">Sign out</button>` : `<span class="enc-pill">AES-256-GCM</span>`}
       </div>
     </div>
   `;
@@ -1084,7 +1208,45 @@ function renderAiSettings() {
 
 function renderWorkspaceSettings() {
   const sec = state.security || {};
+  const auth = state.authStatus || {};
   return `
+    <div class="card" style="margin-bottom:18px">
+      <h3>Login &amp; Two-Factor Authentication (MFA)
+        <span class="tag ${auth.mfa_enabled ? "ok" : (auth.auth_configured ? "warn" : "")}">
+          ${auth.mfa_enabled ? "2FA Enabled" : (auth.auth_configured ? "2FA Off" : "Not configured")}
+        </span>
+      </h3>
+      ${!auth.auth_configured ? `
+        <p class="tx-sub" style="margin:0 0 10px">Create a local account to lock Finance OS with an <strong>Argon2id</strong> password and optional <strong>TOTP authenticator (MFA)</strong>.</p>
+        <form id="auth-setup-form" class="inline-form" style="margin-bottom:0">
+          <input name="username" placeholder="Username (e.g. admin)" minlength="2" required style="flex:1;min-width:140px">
+          <input name="password" type="password" placeholder="Password (min 8 chars)" minlength="8" required style="flex:1;min-width:170px">
+          <input name="confirm" type="password" placeholder="Confirm password" minlength="8" required style="flex:1;min-width:170px">
+          <button class="ctl sm primary" type="submit">Enable login</button>
+        </form>
+      ` : `
+        <div class="list-row">
+          <div>
+            <strong>${esc(auth.username || "user")}</strong>
+            <div class="tx-sub">${auth.mfa_enabled ? `TOTP active · ${auth.recovery_codes_remaining || 0} recovery code(s) left` : "Password only — enable an authenticator app for stronger protection"}</div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${auth.mfa_enabled
+              ? `<button class="ctl sm danger" id="btn-mfa-disable" type="button">Disable 2FA</button>`
+              : `<button class="ctl sm primary" id="btn-mfa-enroll" type="button">Enable 2FA / QR</button>`}
+            <button class="ctl sm" id="btn-change-pw" type="button">Change password</button>
+            <button class="ctl sm ghost" id="btn-logout" type="button">Sign out</button>
+          </div>
+        </div>
+        ${state.authSessions.length ? `<div style="margin-top:10px;border-top:1px solid var(--line-soft);padding-top:8px">
+          <div class="tx-sub" style="margin-bottom:4px"><strong>Active sessions (${state.authSessions.length})</strong></div>
+          ${state.authSessions.slice(0, 5).map(s => `<div class="list-row" style="padding:5px 0">
+            <span class="tx-sub"><code>${esc(s.id)}</code> · ${esc(s.label)} · seen ${esc(String(s.last_seen_at).slice(0, 16))}</span>
+            <button class="ctl sm ghost" data-revoke-sess="${esc(s.id)}" type="button">Revoke</button>
+          </div>`).join("")}
+        </div>` : ""}
+      `}
+    </div>
     <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Security &amp; encryption status</h3>
@@ -1281,6 +1443,13 @@ function openTxDrawer(id) {
 function bindEvents() {
   document.querySelectorAll("[data-nav]").forEach(b => { b.onclick = () => { state.page = b.dataset.nav; render(); }; });
   const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
+  const sl = document.getElementById("sidebar-logout");
+  if (sl) sl.onclick = async () => {
+    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setSessionToken("");
+    toast("Signed out");
+    await loadAll();
+  };
   const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
   const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; state.dateMode = "cycle"; loadAll(); };
   document.querySelectorAll("[data-dmode]").forEach(btn => {
@@ -1760,6 +1929,132 @@ function bindEvents() {
     await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: wsForm.elements.base.value, month_start_day: Number(wsForm.elements.start.value), recurring_tolerance_pct: Number(wsForm.elements.tol.value) }) });
     toast("Preferences saved"); await loadAll();
   };
+
+  const authSetup = document.getElementById("auth-setup-form");
+  if (authSetup) authSetup.onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    if (f.password.value !== f.confirm.value) { toast("Passwords do not match"); return; }
+    try {
+      const r = await api("/api/auth/setup", {
+        method: "POST",
+        body: JSON.stringify({
+          username: f.username.value.trim(),
+          password: f.password.value,
+          device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+        }),
+      });
+      setSessionToken(r.session_token);
+      toast(`Login enabled for ${r.username}`);
+      await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  const btnLogout = document.getElementById("btn-logout");
+  if (btnLogout) btnLogout.onclick = async () => {
+    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+    setSessionToken("");
+    toast("Signed out");
+    await loadAll();
+  };
+  const btnMfaEnroll = document.getElementById("btn-mfa-enroll");
+  if (btnMfaEnroll) btnMfaEnroll.onclick = async () => {
+    try {
+      const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
+      openActionDialog(
+        "Enable Two-Factor Authentication",
+        "Scan this offline QR code with Google Authenticator, 1Password, or Authy",
+        `<div class="stack" style="gap:12px">
+          <div class="qr-box">${enroll.qr_svg}</div>
+          <div class="tx-sub" style="text-align:center">Manual key: <code class="mfa-secret">${esc(enroll.secret)}</code></div>
+          <form id="f-mfa-confirm" class="stack" style="gap:10px">
+            <label class="field">Enter the 6-digit code to confirm
+              <input name="code" inputmode="numeric" maxlength="6" placeholder="123456" required autofocus>
+            </label>
+            <div style="display:flex;justify-content:flex-end;gap:8px">
+              <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+              <button class="ctl primary" type="submit">Activate 2FA</button>
+            </div>
+          </form>
+        </div>`,
+        () => {
+          document.getElementById("ad-cancel").onclick = closeActionDialog;
+          document.getElementById("f-mfa-confirm").onsubmit = async e => {
+            e.preventDefault();
+            try {
+              const res = await api("/api/auth/mfa/confirm", {
+                method: "POST",
+                body: JSON.stringify({ code: e.target.code.value.trim() }),
+              });
+              openActionDialog(
+                "Save your recovery codes",
+                "Each code can be used once if you lose your authenticator app.",
+                `<div class="stack" style="gap:12px">
+                  <div class="banner warn">These codes are shown <strong>only once</strong>. Store them in a password manager.</div>
+                  <div class="recovery-grid">${res.recovery_codes.map(c => `<code>${esc(c)}</code>`).join("")}</div>
+                  <div style="display:flex;justify-content:flex-end"><button class="ctl primary" type="button" id="rc-done">Done</button></div>
+                </div>`,
+                () => {
+                  document.getElementById("rc-done").onclick = async () => { closeActionDialog(); await loadAll(); };
+                },
+              );
+            } catch (err) { toast(err.message); }
+          };
+        },
+      );
+    } catch (err) { toast(err.message); }
+  };
+  const btnMfaDisable = document.getElementById("btn-mfa-disable");
+  if (btnMfaDisable) btnMfaDisable.onclick = () => openActionDialog(
+    "Disable Two-Factor Authentication",
+    "Confirm with your password and a valid authenticator or recovery code",
+    `<form id="f-mfa-disable" class="stack" style="gap:10px">
+      <label class="field">Current password<input name="password" type="password" required></label>
+      <label class="field">Authenticator / recovery code<input name="code" required></label>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("f-mfa-disable").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await api("/api/auth/mfa/disable", {
+            method: "POST",
+            body: JSON.stringify({ password: e.target.password.value, code: e.target.code.value.trim() }),
+          });
+          closeActionDialog(); toast("2FA disabled"); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  const btnChangePw = document.getElementById("btn-change-pw");
+  if (btnChangePw) btnChangePw.onclick = () => openActionDialog(
+    "Change password",
+    "Other active device sessions will be signed out automatically",
+    `<form id="f-change-pw" class="stack" style="gap:10px">
+      <label class="field">Current password<input name="cur" type="password" required></label>
+      <label class="field">New password (min 8 chars)<input name="next" type="password" minlength="8" required></label>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update password</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("f-change-pw").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await api("/api/auth/password", {
+            method: "POST",
+            body: JSON.stringify({ current_password: e.target.cur.value, new_password: e.target.next.value }),
+          });
+          closeActionDialog(); toast("Password updated"); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  document.querySelectorAll("[data-revoke-sess]").forEach(btn => {
+    btn.onclick = async () => {
+      await api(`/api/auth/sessions/${encodeURIComponent(btn.dataset.revokeSess)}`, { method: "DELETE" });
+      toast("Session revoked"); await loadAll();
+    };
+  });
 
   const wsConn = document.getElementById("ws-conn-form");
   if (wsConn) wsConn.onsubmit = async e => {

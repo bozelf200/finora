@@ -1,4 +1,11 @@
 use crate::ai::{aggregated_summary, list_ai_providers, save_ai_provider};
+use crate::auth::{
+    build_otpauth_uri, check_lockout, clear_failed_attempts, consume_challenge_user,
+    create_mfa_challenge, create_session, delete_challenge, generate_totp_secret, hash_password,
+    list_user_sessions, record_failed_attempt, remaining_recovery_codes, render_qr_svg,
+    replace_recovery_codes, revoke_other_sessions, revoke_session, user_count, validate_session,
+    verify_mfa_or_recovery, verify_password, verify_totp_code, SESSION_COOKIE_NAME,
+};
 use crate::backups::{export_encrypted_backup, restore_encrypted_backup, verify_encrypted_backup};
 use crate::config::AppConfig;
 use crate::crypto::{constant_time_eq, mask_secret, EncryptedBackupEnvelope, Keyring};
@@ -122,9 +129,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/backups/export", post(backup_export))
         .route("/backups/verify", post(backup_verify))
         .route("/backups/restore", post(backup_restore))
-        // Access Audit Log
+        // Access Audit Log & Auth / MFA
         .route("/access-log", get(list_access_log))
         .route("/sync-info", get(get_sync_info))
+        .route("/auth/status", get(auth_status))
+        .route("/auth/setup", post(auth_setup))
+        .route("/auth/login", post(auth_login))
+        .route("/auth/login/mfa", post(auth_login_mfa))
+        .route("/auth/logout", post(auth_logout))
+        .route("/auth/mfa/enroll", post(auth_mfa_enroll))
+        .route("/auth/mfa/confirm", post(auth_mfa_confirm))
+        .route("/auth/mfa/disable", post(auth_mfa_disable))
+        .route("/auth/password", post(auth_change_password))
+        .route("/auth/sessions", get(auth_sessions))
+        .route("/auth/sessions/:prefix", delete(auth_revoke_session))
         .route_layer(middleware::from_fn_with_state(state.clone(), optional_auth_middleware));
 
     Router::new()
@@ -176,12 +194,13 @@ async fn security_headers_middleware(
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("Authorization, Content-Type"),
+                HeaderValue::from_static("Authorization, Content-Type, X-Session-Token"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
                 HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
             );
+            headers.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
             headers.insert(header::VARY, HeaderValue::from_static("Origin"));
         }
         return res;
@@ -205,12 +224,13 @@ async fn security_headers_middleware(
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                HeaderValue::from_static("Authorization, Content-Type"),
+                HeaderValue::from_static("Authorization, Content-Type, X-Session-Token"),
             );
             headers.insert(
                 header::ACCESS_CONTROL_ALLOW_METHODS,
                 HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
             );
+            headers.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
             headers.insert(header::VARY, HeaderValue::from_static("Origin"));
         }
     }
@@ -227,14 +247,63 @@ async fn get_sync_info(State(state): State<Arc<AppState>>) -> Json<Value> {
     }))
 }
 
+fn extract_session_token(req: &Request) -> Option<String> {
+    if let Some(tok) = req
+        .headers()
+        .get("x-session-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return Some(tok.to_string());
+    }
+    let cookie_hdr = req.headers().get(header::COOKIE)?.to_str().ok()?;
+    for part in cookie_hdr.split(';') {
+        let mut kv = part.trim().splitn(2, '=');
+        if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
+            if k == SESSION_COOKIE_NAME && !v.trim().is_empty() {
+                return Some(v.trim().to_string());
+            }
+        }
+    }
+    None
+}
+
+fn build_session_cookie(token: &str, max_age: i64) -> HeaderValue {
+    let val = format!(
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+    );
+    HeaderValue::from_str(&val).unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+fn is_public_api_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/health"
+            | "/api/auth/status"
+            | "/api/auth/setup"
+            | "/api/auth/login"
+            | "/api/auth/login/mfa"
+            | "/api/auth/logout"
+            | "/health"
+            | "/auth/status"
+            | "/auth/setup"
+            | "/auth/login"
+            | "/auth/login/mfa"
+            | "/auth/logout"
+    )
+}
+
 async fn optional_auth_middleware(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
 ) -> Response {
-    if req.uri().path() == "/api/health" {
+    if is_public_api_path(req.uri().path()) {
         return next.run(req).await;
     }
+
+    // 1. Bearer API token always grants access when configured and matched.
     if let Some(expected) = &state.config.api_token {
         let supplied = req
             .headers()
@@ -242,11 +311,385 @@ async fn optional_auth_middleware(
             .and_then(|v| v.to_str().ok())
             .and_then(|s| s.strip_prefix("Bearer "))
             .unwrap_or("");
-        if !constant_time_eq(supplied, expected) {
-            return AppError::unauthorized("Valid Bearer token required").into_response();
+        if !supplied.is_empty() && constant_time_eq(supplied, expected) {
+            return next.run(req).await;
         }
     }
+
+    // 2. If user accounts are configured, require a valid login session.
+    let has_users = state.conn().map(|c| user_count(&c) > 0).unwrap_or(false);
+    if has_users {
+        if let Some(tok) = extract_session_token(&req) {
+            if let Ok(conn) = state.conn() {
+                if validate_session(&conn, &tok).is_some() {
+                    return next.run(req).await;
+                }
+            }
+        }
+        return AppError::unauthorized("Sign in required").into_response();
+    }
+
+    // 3. Otherwise fall back to optional FINANCE_API_TOKEN lock.
+    if state.config.api_token.is_some() {
+        return AppError::unauthorized("Valid Bearer token required").into_response();
+    }
     next.run(req).await
+}
+
+/* ================= Auth & TOTP MFA Handlers ================= */
+
+fn current_authenticated_user(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+) -> AppResult<(crate::auth::AuthUser, Option<String>)> {
+    let conn = state.conn()?;
+    let tok = headers
+        .get("x-session-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            let hdr = headers.get(header::COOKIE)?.to_str().ok()?;
+            for part in hdr.split(';') {
+                let mut kv = part.trim().splitn(2, '=');
+                if let (Some(k), Some(v)) = (kv.next(), kv.next()) {
+                    if k == SESSION_COOKIE_NAME && !v.trim().is_empty() {
+                        return Some(v.trim().to_string());
+                    }
+                }
+            }
+            None
+        });
+    if let Some(raw) = tok {
+        if let Some(user) = validate_session(&conn, &raw) {
+            return Ok((user, Some(raw)));
+        }
+    }
+    if let Some(expected) = &state.config.api_token {
+        let supplied = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Bearer "))
+            .unwrap_or("");
+        if !supplied.is_empty() && constant_time_eq(supplied, expected) {
+            let row = conn
+                .query_row(
+                    "SELECT id, username, mfa_enabled FROM users ORDER BY id ASC LIMIT 1",
+                    [],
+                    |r| {
+                        Ok(crate::auth::AuthUser {
+                            id: r.get(0)?,
+                            username: r.get(1)?,
+                            mfa_enabled: r.get::<_, i64>(2)? != 0,
+                        })
+                    },
+                )
+                .map_err(|_| AppError::bad_request("No user account configured yet"))?;
+            return Ok((row, None));
+        }
+    }
+    Err(AppError::unauthorized("Valid login session required"))
+}
+
+fn session_json_response(username: &str, mfa_enabled: bool, token: String) -> Response {
+    let mut res = Json(json!({
+        "authenticated": true,
+        "username": username,
+        "mfa_enabled": mfa_enabled,
+        "session_token": token,
+    }))
+    .into_response();
+    res.headers_mut()
+        .insert(header::SET_COOKIE, build_session_cookie(&token, 14 * 86400));
+    res
+}
+
+async fn auth_status(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let configured = user_count(&conn) > 0;
+    if !configured {
+        return Ok(Json(json!({
+            "auth_configured": false,
+            "authenticated": true,
+            "username": Value::Null,
+            "mfa_enabled": false,
+            "recovery_codes_remaining": 0,
+            "api_token_lock": state.config.api_token.is_some(),
+        })));
+    }
+    match current_authenticated_user(&state, &headers) {
+        Ok((u, _)) => Ok(Json(json!({
+            "auth_configured": true,
+            "authenticated": true,
+            "username": u.username,
+            "mfa_enabled": u.mfa_enabled,
+            "recovery_codes_remaining": remaining_recovery_codes(&conn, u.id),
+            "api_token_lock": state.config.api_token.is_some(),
+        }))),
+        Err(_) => Ok(Json(json!({
+            "auth_configured": true,
+            "authenticated": false,
+            "username": Value::Null,
+            "mfa_enabled": false,
+            "recovery_codes_remaining": 0,
+            "api_token_lock": state.config.api_token.is_some(),
+        }))),
+    }
+}
+
+#[derive(Deserialize)]
+struct AuthCredsInput {
+    username: String,
+    password: String,
+    device_label: Option<String>,
+}
+
+async fn auth_setup(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<AuthCredsInput>,
+) -> AppResult<Response> {
+    let username = p.username.trim().to_lowercase();
+    if username.len() < 2 || username.len() > 48 {
+        return Err(AppError::bad_request("Username must be 2–48 characters"));
+    }
+    let conn = state.conn()?;
+    if user_count(&conn) > 0 {
+        return Err(AppError::bad_request("Login is already configured"));
+    }
+    let hash = hash_password(&p.password)?;
+    conn.execute(
+        "INSERT INTO users(username, password_hash, mfa_enabled) VALUES (?1, ?2, 0)",
+        params![username, hash],
+    )?;
+    let uid = conn.last_insert_rowid();
+    let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("primary"))?;
+    Ok(session_json_response(&username, false, token))
+}
+
+async fn auth_login(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<AuthCredsInput>,
+) -> AppResult<Response> {
+    let username = p.username.trim().to_lowercase();
+    let conn = state.conn()?;
+    let (uid, db_user, hash, mfa_enabled): (i64, String, String, i64) = conn
+        .query_row(
+            "SELECT id, username, password_hash, mfa_enabled FROM users WHERE lower(username) = ?1",
+            [&username],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|_| AppError::unauthorized("Invalid username or password"))?;
+    check_lockout(&conn, uid)?;
+    if !verify_password(&p.password, &hash) {
+        record_failed_attempt(&conn, uid);
+        return Err(AppError::unauthorized("Invalid username or password"));
+    }
+    clear_failed_attempts(&conn, uid);
+    if mfa_enabled != 0 {
+        let challenge = create_mfa_challenge(&conn, uid)?;
+        return Ok(Json(json!({
+            "authenticated": false,
+            "mfa_required": true,
+            "challenge_token": challenge,
+        }))
+        .into_response());
+    }
+    let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("device"))?;
+    Ok(session_json_response(&db_user, false, token))
+}
+
+#[derive(Deserialize)]
+struct MfaLoginInput {
+    challenge_token: String,
+    code: String,
+    device_label: Option<String>,
+}
+
+async fn auth_login_mfa(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<MfaLoginInput>,
+) -> AppResult<Response> {
+    let conn = state.conn()?;
+    let uid = consume_challenge_user(&conn, p.challenge_token.trim())?;
+    check_lockout(&conn, uid)?;
+    let ok = verify_mfa_or_recovery(&conn, &state.keyring, uid, &p.code)?;
+    if !ok {
+        record_failed_attempt(&conn, uid);
+        return Err(AppError::unauthorized("Invalid authenticator or recovery code"));
+    }
+    clear_failed_attempts(&conn, uid);
+    delete_challenge(&conn, p.challenge_token.trim());
+    let username: String =
+        conn.query_row("SELECT username FROM users WHERE id = ?1", [uid], |r| r.get(0))?;
+    let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("device"))?;
+    Ok(session_json_response(&username, true, token))
+}
+
+async fn auth_logout(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+) -> Response {
+    if let Some(tok) = extract_session_token(&req) {
+        if let Ok(conn) = state.conn() {
+            revoke_session(&conn, &tok);
+        }
+    }
+    let mut res = Json(json!({ "logged_out": true })).into_response();
+    res.headers_mut()
+        .insert(header::SET_COOKIE, build_session_cookie("", 0));
+    res
+}
+
+async fn auth_mfa_enroll(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let secret = generate_totp_secret();
+    let aad = format!("users:mfa_pending_secret:{}", user.id);
+    let enc = state
+        .keyring
+        .encrypt(&secret, &aad)
+        .map_err(AppError::internal)?;
+    let conn = state.conn()?;
+    conn.execute(
+        "UPDATE users SET mfa_pending_secret_enc = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+        params![enc, user.id],
+    )?;
+    let uri = build_otpauth_uri(&user.username, &secret);
+    let qr_svg = render_qr_svg(&uri)?;
+    Ok(Json(json!({
+        "secret": secret,
+        "otpauth_uri": uri,
+        "qr_svg": qr_svg,
+    })))
+}
+
+#[derive(Deserialize)]
+struct CodeInput {
+    code: String,
+}
+
+async fn auth_mfa_confirm(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<CodeInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let conn = state.conn()?;
+    let pending_enc: String = conn
+        .query_row(
+            "SELECT mfa_pending_secret_enc FROM users WHERE id = ?1",
+            [user.id],
+            |r| r.get(0),
+        )
+        .map_err(|_| AppError::bad_request("Start MFA enrollment first"))?;
+    let secret = state
+        .keyring
+        .decrypt(&pending_enc, &format!("users:mfa_pending_secret:{}", user.id))
+        .map_err(|_| AppError::internal("Failed decrypting pending MFA secret"))?;
+    if !verify_totp_code(&secret, &p.code, chrono::Utc::now().timestamp()) {
+        return Err(AppError::bad_request("Code does not match. Check your authenticator clock and retry."));
+    }
+    let final_enc = state
+        .keyring
+        .encrypt(&secret, &format!("users:mfa_secret:{}", user.id))
+        .map_err(AppError::internal)?;
+    conn.execute(
+        "UPDATE users SET mfa_enabled = 1, mfa_secret_enc = ?1, mfa_pending_secret_enc = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+        params![final_enc, user.id],
+    )?;
+    let recovery_codes = replace_recovery_codes(&conn, user.id)?;
+    Ok(Json(json!({
+        "mfa_enabled": true,
+        "recovery_codes": recovery_codes,
+    })))
+}
+
+#[derive(Deserialize)]
+struct DisableMfaInput {
+    password: String,
+    code: String,
+}
+
+async fn auth_mfa_disable(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<DisableMfaInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let conn = state.conn()?;
+    let hash: String =
+        conn.query_row("SELECT password_hash FROM users WHERE id = ?1", [user.id], |r| r.get(0))?;
+    if !verify_password(&p.password, &hash) {
+        return Err(AppError::unauthorized("Current password is incorrect"));
+    }
+    if !verify_mfa_or_recovery(&conn, &state.keyring, user.id, &p.code)? {
+        return Err(AppError::unauthorized("Invalid authenticator or recovery code"));
+    }
+    conn.execute(
+        "UPDATE users SET mfa_enabled = 0, mfa_secret_enc = NULL, mfa_pending_secret_enc = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+        [user.id],
+    )?;
+    conn.execute("DELETE FROM mfa_recovery_codes WHERE user_id = ?1", [user.id])?;
+    Ok(Json(json!({ "mfa_enabled": false })))
+}
+
+#[derive(Deserialize)]
+struct ChangePasswordInput {
+    current_password: String,
+    new_password: String,
+}
+
+async fn auth_change_password(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<ChangePasswordInput>,
+) -> AppResult<Json<Value>> {
+    let (user, current_tok) = current_authenticated_user(&state, &headers)?;
+    let conn = state.conn()?;
+    let hash: String =
+        conn.query_row("SELECT password_hash FROM users WHERE id = ?1", [user.id], |r| r.get(0))?;
+    if !verify_password(&p.current_password, &hash) {
+        return Err(AppError::unauthorized("Current password is incorrect"));
+    }
+    let new_hash = hash_password(&p.new_password)?;
+    conn.execute(
+        "UPDATE users SET password_hash = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+        params![new_hash, user.id],
+    )?;
+    revoke_other_sessions(&conn, user.id, current_tok.as_deref());
+    Ok(Json(json!({ "password_updated": true })))
+}
+
+async fn auth_sessions(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Vec<Value>>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let conn = state.conn()?;
+    Ok(Json(list_user_sessions(&conn, user.id)?))
+}
+
+async fn auth_revoke_session(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Path(prefix): Path<String>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    if prefix.len() < 8 {
+        return Err(AppError::bad_request("Invalid session id"));
+    }
+    let conn = state.conn()?;
+    let pattern = format!("{prefix}%");
+    conn.execute(
+        "DELETE FROM auth_sessions WHERE user_id = ?1 AND token_hash LIKE ?2",
+        params![user.id, pattern],
+    )?;
+    Ok(Json(json!({ "revoked": prefix })))
 }
 
 async fn serve_static(State(state): State<Arc<AppState>>, req: Request) -> Response {

@@ -1,4 +1,8 @@
 use finance_os_server::{
+    auth::{
+        create_session, hash_password, replace_recovery_codes, revoke_session, totp_at,
+        validate_session, verify_mfa_or_recovery, verify_password,
+    },
     backups,
     config::AppConfig,
     crypto::{Keyring, ENC_PREFIX},
@@ -229,4 +233,51 @@ fn cycle_dates_respect_month_start_day_and_rollovers() {
         resolve_cycle_dates("2026-03", 31).unwrap(),
         ("2026-02-28".into(), "2026-03-27".into())
     );
+}
+
+#[test]
+fn auth_sessions_mfa_secret_encryption_and_recovery_codes() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("auth.sqlite");
+    let key_path = dir.path().join(".master.key");
+    db::initialize(&db_path).unwrap();
+    let kr = Keyring::load_or_init(None, None, &key_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    // Create user with Argon2id hash
+    let hash = hash_password("MyStrongPass#2026").unwrap();
+    assert!(!hash.contains("MyStrongPass#2026"));
+    assert!(verify_password("MyStrongPass#2026", &hash));
+    conn.execute(
+        "INSERT INTO users(username, password_hash, mfa_enabled) VALUES ('owner', ?1, 0)",
+        params![hash],
+    )
+    .unwrap();
+    let uid = conn.last_insert_rowid();
+
+    // Session token stored hashed & revocable
+    let tok = create_session(&conn, uid, "macOS app").unwrap();
+    let stored_hash: String = conn.query_row("SELECT token_hash FROM auth_sessions LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert_ne!(stored_hash, tok);
+    assert_eq!(validate_session(&conn, &tok).unwrap().username, "owner");
+    revoke_session(&conn, &tok);
+    assert!(validate_session(&conn, &tok).is_none());
+
+    // Encrypt TOTP secret at rest & verify TOTP + single-use recovery code
+    let secret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+    let enc = kr.encrypt(secret, &format!("users:mfa_secret:{uid}")).unwrap();
+    conn.execute(
+        "UPDATE users SET mfa_enabled = 1, mfa_secret_enc = ?1 WHERE id = ?2",
+        params![enc, uid],
+    )
+    .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let live_code = totp_at(secret, now).unwrap();
+    assert!(verify_mfa_or_recovery(&conn, &kr, uid, &live_code).unwrap());
+
+    let recovery = replace_recovery_codes(&conn, uid).unwrap();
+    assert_eq!(recovery.len(), 8);
+    // First use succeeds, second use fails (single-use!)
+    assert!(verify_mfa_or_recovery(&conn, &kr, uid, &recovery[0]).unwrap());
+    assert!(!verify_mfa_or_recovery(&conn, &kr, uid, &recovery[0]).unwrap());
 }

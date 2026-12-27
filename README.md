@@ -15,6 +15,7 @@ Your ledger stays on your machine. Sensitive credentials and API keys are encryp
   - `FINANCE_MASTER_KEY` or `FINANCE_PASSPHRASE` (Argon2id) or auto-generated `0600` key file at `data/.master.key`.
   - Passphrase-encrypted `.fosbak` SQLite backups with SHA-256 & schema verification before atomic restore.
   - Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, optional constant-time Bearer token auth (`FINANCE_API_TOKEN`), and `127.0.0.1` default binding.
+  - **Login & TOTP MFA (optional):** Argon2id password hashing, SHA-256-hashed session tokens (`HttpOnly; SameSite=Lax` cookie + `X-Session-Token` for mobile/Tauri), RFC 6238 6-digit TOTP with AES-256-GCM-encrypted secret at rest, **offline SVG QR code** (zero external CDN), 8 single-use recovery codes (SHA-256 hashed), brute-force lockout, and active session management.
 - **Idempotent CSV import:** preview and SHA-256 deduplicated import.
 - **Direct connectors & background scheduler:** pure-Rust Enable Banking RS256 OAuth + initial 90-day sync + custom backfill `date_from`, eToro read-only portfolio sync, per-integration auto-sync scheduler (`ecb_fx`, `enablebanking`, `etoro`), unified **Sync all**, and account rename / archive / single-account sync.
 - **Trip PDF reports:** dependency-free Cobalt-styled `GET /api/events/:id/report.pdf` summary export.
