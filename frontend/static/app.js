@@ -382,10 +382,13 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
             <input name="password" id="onb-pw" type="password" autocomplete="new-password" minlength="8" required>
             <div class="pw-meter" id="onb-pw-meter" data-score="0"><i></i><i></i><i></i><i></i></div>
           </label>
+          <label class="auth-field">Confirm password
+            <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
+          </label>
           <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
         <div class="auth-footer-links">
-          <button class="text-link" type="button" id="skip-local-btn">Continue local only →</button>
+          <span>Account required to unlock ledger</span>
           <span>Argon2id · AES-256-GCM</span>
         </div>
       </div>`;
@@ -454,19 +457,13 @@ function bindAuthPaneEvents(scope, mode, extra) {
       pwInp.oninput = () => { pwMeter.dataset.score = String(passwordScore(pwInp.value)); };
     }
 
-    const skipLocal = document.getElementById("skip-local-btn");
-    if (skipLocal) skipLocal.onclick = async () => {
-      localStorage.setItem("finance_os_skip_setup", "1");
-      if (new URLSearchParams(location.search).get("login") === "1") {
-        history.replaceState(null, "", location.pathname);
-      }
-      showWorkspaceShell();
-      await loadAll();
-    };
-
     const onbForm = document.getElementById("auth-onb-setup");
     if (onbForm) onbForm.onsubmit = async e => {
       e.preventDefault();
+      if (e.target.password.value !== e.target.confirm.value) {
+        renderAuthExperience("setup", "Passwords do not match");
+        return;
+      }
       try {
         const res = await api("/api/auth/setup", {
           method: "POST",
@@ -627,15 +624,14 @@ async function loadAll() {
     return;
   }
   try {
+    localStorage.removeItem("finance_os_skip_setup");
     const authStatus = await api("/api/auth/status");
     state.authStatus = authStatus;
-    const forceLoginPreview = new URLSearchParams(location.search).get("login") === "1";
-    const skipSetup = localStorage.getItem("finance_os_skip_setup") === "1";
     if (authStatus.auth_configured && !authStatus.authenticated) {
       renderAuthExperience("login", "");
       return;
     }
-    if (!authStatus.auth_configured && (!skipSetup || forceLoginPreview)) {
+    if (!authStatus.auth_configured) {
       renderAuthExperience("setup", "");
       return;
     }
