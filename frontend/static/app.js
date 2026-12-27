@@ -2029,9 +2029,12 @@ function renderWorkspaceSettings() {
         </div>` : ""}
       `}
     </div>
-    <div class="card" style="margin-bottom:18px">
+    ${(() => {
+      const kekMode = state.vaultStatus?.kek_mode || auth.kek_mode || "managed";
+      const canLock = kekMode === "password" || kekMode === "byok";
+      return `<div class="card" style="margin-bottom:18px">
       <h3>Vault isolation &amp; BYOK encryption
-        <span class="tag ok">${esc((state.vaultStatus?.kek_mode || auth.kek_mode || "managed").toUpperCase())}</span>
+        <span class="tag ${canLock ? "ok" : ""}">${esc(kekMode.toUpperCase())}</span>
       </h3>
       <div class="list-row">
         <span>Isolated SQLite vault</span>
@@ -2042,17 +2045,24 @@ function renderWorkspaceSettings() {
         <code>${esc(state.vaultStatus?.dek_fingerprint || sec.key_fingerprint || "—")}</code>
       </div>
       <div class="list-row" style="gap:10px;flex-wrap:wrap">
-        <label class="tx-sub" style="display:flex;align-items:center;gap:8px">Auto-lock after idle
-          <select class="mini-select" id="vault-autolock-sel">
+        <label class="tx-sub" style="display:flex;align-items:center;gap:8px;opacity:${canLock ? 1 : 0.6}">Auto-lock after idle
+          <select class="mini-select" id="vault-autolock-sel" ${canLock ? "" : "disabled"}>
             ${[[0, "Off"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [60, "60 min"]].map(([v, lbl]) => `<option value="${v}" ${(state.vaultStatus?.auto_lock_minutes || 0) === v ? "selected" : ""}>${lbl}</option>`).join("")}
           </select>
         </label>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           ${auth.auth_configured ? `<button class="ctl sm" id="btn-rotate-kek" type="button">Rotate / change key mode</button>` : ""}
-          ${auth.auth_configured ? `<button class="ctl sm danger" id="btn-lock-vault" type="button">Lock vault now</button>` : ""}
+          ${auth.auth_configured && canLock ? `<button class="ctl sm danger" id="btn-lock-vault" type="button">Lock vault now</button>` : ""}
         </div>
       </div>
-    </div>
+      <div class="tx-sub" style="margin-top:8px">
+        ${canLock
+          ? `<strong>Lock vault</strong> clears your unlocked DEK from RAM while keeping your login session active — all API calls pause until you re-enter your ${kekMode === "byok" ? "BYOK 256-bit key" : "password"}.`
+          : `<strong>Managed mode:</strong> the host <code>.master.key</code> auto-unlocks your DEK on every request, so <em>Lock vault</em> and idle auto-lock are unavailable. Click <strong>Rotate / change key mode</strong> to switch to <strong>Password</strong> or <strong>BYOK</strong> for real locking.`
+        }
+      </div>
+    </div>`;
+    })()}
     <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Security &amp; encryption status</h3>

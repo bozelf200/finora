@@ -1018,6 +1018,14 @@ async fn vault_lock(
     headers: axum::http::HeaderMap,
 ) -> AppResult<Json<Value>> {
     let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    if let Some(meta) = load_vault_meta(&auth_conn, user.id) {
+        if meta.kek_mode == "managed" {
+            return Err(AppError::bad_request(
+                "Vault locking requires Password or BYOK mode. Switch key mode to lock your vault.",
+            ));
+        }
+    }
     state.vault_cache.evict(user.id);
     Ok(Json(json!({ "locked": true })))
 }
