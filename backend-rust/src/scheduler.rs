@@ -120,14 +120,7 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
     if let Some(lookback_days) = eb_due {
         let eb_creds_and_accts = open_connection(&state.config.database_path).ok().and_then(|conn| {
             let creds = load_enable_banking_creds(&conn, &state.keyring).ok()?;
-            let mut stmt = conn
-                .prepare("SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1")
-                .ok()?;
-            let accts: Vec<(String, String, String)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-                .ok()?
-                .flatten()
-                .collect();
+            let accts = crate::integrations::active_eb_sync_targets(&conn);
             if accts.is_empty() { None } else { Some((creds, accts)) }
         });
         if let Some((creds, accts)) = eb_creds_and_accts {

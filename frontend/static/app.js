@@ -24,6 +24,9 @@ const state = {
   // Live API payloads
   authStatus: { auth_configured: false, authenticated: true, username: null, mfa_enabled: false, recovery_codes_remaining: 0 },
   authSessions: [],
+  pendingBankAccounts: { pending: [], local_accounts: [] },
+  discoveredServers: [],
+  scanningLan: false,
   mfaChallengeToken: "",
   health: null,
   security: null,
@@ -318,17 +321,31 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
 
   let stepHtml = "";
   if (mode === "server") {
+    const foundList = state.discoveredServers || [];
     stepHtml = `
       <div class="auth-step-slide">
         <h1 class="auth-title">Connect server</h1>
-        <p class="auth-sub">Sync with your Mac or Docker Rust backend over LAN or Tailscale.</p>
+        <p class="auth-sub">Auto-discover a Finance OS host on your Wi-Fi, or paste a LAN / Tailscale URL.</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px">
+          <button class="ctl sm" type="button" id="lan-scan-btn" ${state.scanningLan ? "disabled" : ""}>${state.scanningLan ? "Scanning LAN…" : "Scan LAN (mDNS)"}</button>
+          <span class="tx-sub">${foundList.length ? `${foundList.length} host(s) found` : "Finds _financeos._tcp.local."}</span>
+        </div>
+        ${foundList.length ? `<div class="stack" style="gap:6px;margin-bottom:14px">
+          ${foundList.map((s, i) => `<button type="button" class="event-card" data-pick-srv="${i}" style="padding:10px 12px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+              <strong>${esc(s.instance_name || s.host)}</strong>
+              <span class="tag ${s.auth_required ? "ok" : ""}">${s.auth_required ? "Locked" : "Open"}</span>
+            </div>
+            <div class="tx-sub num">${esc(s.url)} · fp <code>${esc(s.key_fingerprint || "—")}</code></div>
+          </button>`).join("")}
+        </div>` : ""}
         <form id="connect-server-form" class="stack" style="gap:14px">
-          <label class="auth-field">Server URL<input name="base" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required></label>
+          <label class="auth-field">Server URL<input name="base" id="connect-base-input" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required></label>
           <label class="auth-field">API Token (optional)<input name="token" type="password" placeholder="FINANCE_API_TOKEN" value="${esc(getApiToken())}"></label>
           <button class="ctl primary auth-submit" type="submit">Test &amp; connect</button>
         </form>
-        ${getApiBase() ? `<div class="auth-footer-links"><button class="text-link" type="button" id="connect-clear-btn">Use local host</button><span>Encrypted connection</span></div>` : ""}
+        ${getApiBase() ? `<div class="auth-footer-links"><button class="text-link" type="button" id="connect-clear-btn">Use local host</button><span>Verify fp before trusting</span></div>` : `<div class="auth-footer-links"><span>Verify key fingerprint before trusting</span></div>`}
       </div>`;
   } else if (mode === "mfa") {
     stepHtml = `
@@ -553,6 +570,36 @@ function bindAuthPaneEvents(scope, mode, extra) {
       }
     };
 
+    const lanScan = document.getElementById("lan-scan-btn");
+    if (lanScan) lanScan.onclick = async () => {
+      state.scanningLan = true;
+      renderAuthExperience("server", "");
+      try {
+        let servers = [];
+        if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === "function") {
+          servers = await window.__TAURI_INTERNALS__.invoke("discover_lan_servers");
+        } else {
+          servers = await api("/api/discovery/servers");
+        }
+        state.discoveredServers = Array.isArray(servers) ? servers : [];
+        state.scanningLan = false;
+        renderAuthExperience("server", state.discoveredServers.length ? "" : "No Finance OS hosts found on this LAN. Make sure the Mac/Docker host runs with FINANCE_BIND_HOST=0.0.0.0.");
+      } catch (err) {
+        state.scanningLan = false;
+        renderAuthExperience("server", err.message || "LAN scan failed");
+      }
+    };
+    scope.querySelectorAll("[data-pick-srv]").forEach(btn => {
+      btn.onclick = () => {
+        const s = state.discoveredServers[Number(btn.dataset.pickSrv)];
+        const inp = document.getElementById("connect-base-input");
+        if (s && inp) {
+          inp.value = s.url;
+          toast(`Selected ${s.url} (fp ${s.key_fingerprint || "—"})`);
+        }
+      };
+    });
+
     const srvForm = document.getElementById("connect-server-form");
     if (srvForm) srvForm.onsubmit = async e => {
       e.preventDefault();
@@ -652,7 +699,7 @@ async function loadAll() {
     const [
       health, security, dashboard, txData, categories, rules,
       transfers, refunds, events, wealth, tax, aiStatus, settings,
-      credentials, accountsList, backupStatus, accessLog, integrations,
+      credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
       api("/api/security/status"),
@@ -672,13 +719,18 @@ async function loadAll() {
       api("/api/backups/status"),
       api("/api/access-log"),
       api("/api/integrations/status"),
+      api("/api/integrations/enable-banking/pending-accounts").catch(() => ({ pending: [], local_accounts: [] })),
     ]);
 
     Object.assign(state, {
       health, security, dashboard, txData, categories, rules,
       transfers, refunds, events, wealth, tax, aiStatus, settings,
-      credentials, accountsList, backupStatus, accessLog, integrations,
+      credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
     });
+    if (new URLSearchParams(location.search).get("cb") === "review_accounts") {
+      state.page = "accounts";
+      history.replaceState(null, "", location.pathname);
+    }
     if (state.authStatus?.auth_configured && state.authStatus?.authenticated) {
       state.authSessions = await api("/api/auth/sessions").catch(() => []);
     } else {
@@ -1350,7 +1402,29 @@ function renderAccounts() {
   const eb = state.integrations?.enable_banking || {};
   const et = state.integrations?.etoro || {};
   const runs = state.integrations?.recent_syncs || [];
+  const pendingAccts = state.pendingBankAccounts?.pending || [];
+  const localAccts = state.pendingBankAccounts?.local_accounts || [];
   return `
+    ${pendingAccts.length ? `<div class="card" style="margin-bottom:18px;border-color:#bfd4fa;background:var(--trip-soft)">
+      <h3>Confirm bank account mapping (${pendingAccts.length}) <span class="sub">Cross-source deduplication enabled</span></h3>
+      <p class="tx-sub" style="margin:0 0 10px">Match each discovered bank account to an existing local account (prevents duplicate CSV + bank rows), create a new account, or skip syncing it.</p>
+      <form id="eb-mapping-form" class="stack" style="gap:10px">
+        ${pendingAccts.map(p => `<div class="list-row" style="gap:10px;align-items:center;flex-wrap:wrap">
+          <div style="flex:1;min-width:200px">
+            <strong>${esc(p.aspsp_name || "Bank")} · ${esc(p.account_name)}</strong>
+            <div class="tx-sub">${esc(p.currency)} ${p.iban_masked ? `· ${esc(p.iban_masked)}` : ""} ${p.match_reason ? `· <span class="tag ok">Suggested: ${esc(p.match_reason)}</span>` : ""}</div>
+          </div>
+          <select class="select" data-map-uid="${esc(p.external_uid)}" style="min-width:240px">
+            ${localAccts.map(la => `<option value="link:${esc(la.id)}" ${p.suggested_account_id === la.id ? "selected" : ""}>Link to existing: ${esc(la.name)} (${esc(la.currency)})</option>`).join("")}
+            <option value="create" ${p.suggested_account_id ? "" : "selected"}>Create new account: ${esc(p.account_name)}</option>
+            <option value="skip">Skip (do not sync)</option>
+          </select>
+        </div>`).join("")}
+        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+          <button class="ctl sm primary" type="submit">Confirm mapping &amp; sync 90d</button>
+        </div>
+      </form>
+    </div>` : ""}
     <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Enable Banking (RS256 · AES-256-GCM) <span class="tag ${eb.configured ? "ok" : ""}">${eb.configured ? "Configured" : "Not set"}</span></h3>
@@ -1578,11 +1652,12 @@ function renderWorkspaceSettings() {
       </div>
     </div>
     <div class="card">
-      <h3>Server connection &amp; sync <span class="sub">LAN / Tailscale · Android &amp; remote clients</span></h3>
-      <form id="ws-conn-form" class="inline-form" style="margin-bottom:8px">
+      <h3>Server connection &amp; phone pairing <span class="sub">LAN / Tailscale · Android &amp; remote clients</span></h3>
+      <form id="ws-conn-form" class="inline-form" style="margin-bottom:10px">
         <input name="base" type="url" placeholder="Same origin (local host)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
         <input name="token" type="password" placeholder="Bearer token (optional)" value="${esc(getApiToken())}" style="flex:1;min-width:170px">
         <button class="ctl sm primary" type="submit">Save &amp; reconnect</button>
+        <button class="ctl sm" id="ws-pair-qr-btn" type="button">Pair Phone QR</button>
         <button class="ctl sm ghost" id="ws-conn-clear" type="button">Use local</button>
       </form>
       <div class="tx-sub">Current endpoint: <code>${esc(getApiBase() || location.origin)}</code> · Shortcuts on Mac app: <code>⌘1–⌘5</code> workspaces, <code>⌘N</code> add tx, <code>⌘R</code> sync all.</div>
@@ -2043,6 +2118,29 @@ function bindEvents() {
   });
 
   /* Direct Integrations: Enable Banking & eToro */
+  const ebMapForm = document.getElementById("eb-mapping-form");
+  if (ebMapForm) ebMapForm.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const mappings = Array.from(ebMapForm.querySelectorAll("[data-map-uid]")).map(sel => {
+        const val = sel.value;
+        if (val.startsWith("link:")) {
+          return { external_uid: sel.dataset.mapUid, action: "link", target_account_id: val.slice(5) };
+        }
+        if (val === "skip") {
+          return { external_uid: sel.dataset.mapUid, action: "skip" };
+        }
+        return { external_uid: sel.dataset.mapUid, action: "create" };
+      });
+      const r = await api("/api/integrations/enable-banking/confirm-mapping", {
+        method: "POST",
+        body: JSON.stringify({ mappings, date_from: state.ebBackfillDate || null }),
+      });
+      toast(`Mapped ${r.confirmed_accounts} acct(s): +${r.inserted} tx (${r.skipped_duplicates} dups skipped)`);
+      await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+
   const ebf = document.getElementById("eb-cred-form");
   if (ebf) ebf.onsubmit = async e => {
     e.preventDefault();
@@ -2362,6 +2460,26 @@ function bindEvents() {
     toast("Connection updated");
     await loadAll();
   };
+  const wsPairBtn = document.getElementById("ws-pair-qr-btn");
+  if (wsPairBtn) wsPairBtn.onclick = async () => {
+    try {
+      const p = await api("/api/sync/pairing-qr");
+      openActionDialog(
+        "Pair Android phone",
+        "Scan this offline QR code to fill the LAN URL and verify the host fingerprint",
+        `<div class="stack" style="gap:12px">
+          ${!p.remote_exposed ? `<div class="banner warn">This host currently binds to <code>127.0.0.1</code> (local only). To allow phone sync over LAN/Tailscale, run:<br><code style="font-size:11.5px;word-break:break-all">${esc(p.host_cmd)}</code></div>` : `<div class="banner">Reachable on LAN/Tailscale · mDNS broadcasting <code>_financeos._tcp.local.</code></div>`}
+          <div class="qr-box">${p.qr_svg}</div>
+          <div class="list-row" style="padding:4px 0"><span class="tx-sub">LAN URL</span><code>${esc(p.url)}</code></div>
+          <div class="list-row" style="padding:4px 0"><span class="tx-sub">Key fingerprint</span><code>${esc(p.key_fingerprint)}</code></div>
+          <div class="list-row" style="padding:4px 0"><span class="tx-sub">Auth</span><span class="tag ${p.auth_configured || p.api_token_required ? "ok" : "warn"}">${p.auth_configured ? "Login enabled" : (p.api_token_required ? "Token enabled" : "Set up login first")}</span></div>
+          <div style="display:flex;justify-content:flex-end"><button class="ctl primary" type="button" id="ad-cancel">Close</button></div>
+        </div>`,
+        () => { document.getElementById("ad-cancel").onclick = closeActionDialog; },
+      );
+    } catch (err) { toast(err.message); }
+  };
+
   const wsClear = document.getElementById("ws-conn-clear");
   if (wsClear) wsClear.onclick = async () => {
     localStorage.removeItem("finance_os_api_base");

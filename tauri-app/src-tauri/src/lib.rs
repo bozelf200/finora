@@ -1,3 +1,85 @@
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+struct DiscoveredLanServer {
+    instance_name: String,
+    host: String,
+    ip: String,
+    port: u16,
+    url: String,
+    key_fingerprint: String,
+    auth_required: bool,
+    version: String,
+}
+
+/// Scans the local Wi-Fi/LAN for Finance OS servers announcing `_financeos._tcp.local.`.
+#[tauri::command]
+async fn discover_lan_servers() -> Result<Vec<DiscoveredLanServer>, String> {
+    let out = tauri::async_runtime::spawn_blocking(|| {
+        use mdns_sd::{ServiceDaemon, ServiceEvent};
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        const SVC: &str = "_financeos._tcp.local.";
+        let Ok(daemon) = ServiceDaemon::new() else {
+            return Vec::new();
+        };
+        let Ok(rx) = daemon.browse(SVC) else {
+            return Vec::new();
+        };
+        let deadline = Instant::now() + Duration::from_millis(2400);
+        let mut found: HashMap<String, DiscoveredLanServer> = HashMap::new();
+        while Instant::now() < deadline {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(wait) {
+                Ok(ServiceEvent::ServiceResolved(info)) => {
+                    let ip = info
+                        .get_addresses_v4()
+                        .iter()
+                        .next()
+                        .map(|a| a.to_string())
+                        .or_else(|| info.get_addresses().iter().next().map(|a| a.to_string()))
+                        .unwrap_or_default();
+                    if ip.is_empty() {
+                        continue;
+                    }
+                    let port = info.get_port();
+                    let props = info.get_properties();
+                    let fp = props.get_property_val_str("fp").unwrap_or("").to_string();
+                    let ver = props.get_property_val_str("ver").unwrap_or("").to_string();
+                    let auth = props.get_property_val_str("auth") == Some("1");
+                    found.insert(
+                        format!("{ip}:{port}"),
+                        DiscoveredLanServer {
+                            instance_name: info
+                                .get_fullname()
+                                .split('.')
+                                .next()
+                                .unwrap_or("Finance OS")
+                                .to_string(),
+                            host: info.get_hostname().trim_end_matches('.').to_string(),
+                            url: format!("http://{ip}:{port}"),
+                            ip,
+                            port,
+                            key_fingerprint: fp,
+                            auth_required: auth,
+                            version: ver,
+                        },
+                    );
+                }
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        let _ = daemon.stop_browse(SVC);
+        let _ = daemon.shutdown();
+        found.into_values().collect()
+    })
+    .await
+    .map_err(|e| format!("LAN scan task failed: {e}"))?;
+    Ok(out)
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
     use finance_os_server::{config::AppConfig, run_server};
@@ -7,7 +89,6 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
     use tauri::Manager;
 
     let mut config = AppConfig::from_env();
-    // Use persistent macOS/desktop app data dir when FINANCE_DB_PATH is not overridden.
     if std::env::var_os("FINANCE_DB_PATH").is_none() {
         let data_dir: PathBuf = app
             .path()
@@ -17,11 +98,9 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
         config.database_path = data_dir.join("finance-os.sqlite");
         config.master_key_file = data_dir.join(".master.key");
     }
-    // Use dedicated desktop port by default (avoids colliding with dev port 3000).
     if std::env::var_os("FINANCE_PORT").is_none() {
         config.port = 17420;
     }
-    // Resolve bundled static directory when running from .app or dev checkout.
     if std::env::var_os("FINANCE_FRONTEND_DIST").is_none() {
         let dev_dist = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../frontend/static");
         if dev_dist.exists() {
@@ -29,14 +108,14 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
         }
     }
 
-    let url = format!("http://{}:{}/?mac=1", if config.bind_host == "0.0.0.0" { "127.0.0.1" } else { &config.bind_host }, config.port);
-    let addr = format!(
-        "{}:{}",
-        if config.bind_host == "0.0.0.0" { "127.0.0.1" } else { &config.bind_host },
-        config.port
-    );
+    let local_host = if config.bind_host == "0.0.0.0" {
+        "127.0.0.1"
+    } else {
+        config.bind_host.as_str()
+    };
+    let url = format!("http://{}:{}/?mac=1", local_host, config.port);
+    let addr = format!("{}:{}", local_host, config.port);
 
-    // Spawn embedded Axum + SQLite + Tokio scheduler thread.
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -49,7 +128,6 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
         });
     });
 
-    // Wait briefly until the embedded server is listening so the WebView loads cleanly.
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline {
         if TcpStream::connect(&addr).is_ok() {
@@ -63,6 +141,7 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![discover_lan_servers])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

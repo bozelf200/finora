@@ -309,6 +309,33 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             code_hash TEXT NOT NULL,
             used_at TEXT
         );
+
+        -- Enable Banking account mapping confirmation & cross-source linking
+        CREATE TABLE IF NOT EXISTS account_external_links (
+            provider TEXT NOT NULL,
+            external_uid TEXT NOT NULL,
+            account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            aspsp_name TEXT NOT NULL DEFAULT '',
+            iban_masked TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 1,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY(provider, external_uid)
+        );
+
+        CREATE TABLE IF NOT EXISTS pending_bank_accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL DEFAULT 'enablebanking',
+            session_id TEXT NOT NULL,
+            external_uid TEXT NOT NULL UNIQUE,
+            aspsp_name TEXT NOT NULL DEFAULT '',
+            account_name TEXT NOT NULL DEFAULT '',
+            iban_masked TEXT NOT NULL DEFAULT '',
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            suggested_account_id TEXT,
+            match_reason TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'pending',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         "#,
     )?;
 

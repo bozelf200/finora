@@ -13,9 +13,10 @@ use crate::csv_import::{commit_csv, preview_csv};
 use crate::db::{normalize_key, open_connection, slugify};
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
-    eb_exchange_code, eb_fetch_balances, eb_fetch_transactions, eb_list_aspsps, eb_start_auth,
-    fetch_etoro_portfolio, integration_overview, load_enable_banking_creds, load_etoro_creds,
-    replace_etoro_positions, store_eb_balance, store_eb_session, store_eb_transactions,
+    active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
+    eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio, integration_overview,
+    load_enable_banking_creds, load_etoro_creds, replace_etoro_positions, store_eb_balance,
+    store_eb_session_pending, store_eb_transactions,
 };
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
@@ -123,6 +124,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/enable-banking/aspsps", get(eb_aspsps))
         .route("/integrations/enable-banking/authorize", post(eb_authorize))
         .route("/integrations/enable-banking/sync", post(eb_sync))
+        .route("/integrations/enable-banking/pending-accounts", get(eb_pending_accounts))
+        .route("/integrations/enable-banking/confirm-mapping", post(eb_confirm_mapping))
         .route("/integrations/etoro/sync", post(etoro_sync))
         // Passphrase-encrypted SQLite Backups (.fosbak)
         .route("/backups/status", get(backup_status))
@@ -132,6 +135,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Access Audit Log & Auth / MFA
         .route("/access-log", get(list_access_log))
         .route("/sync-info", get(get_sync_info))
+        .route("/sync/pairing-qr", get(get_pairing_qr))
+        .route("/discovery/servers", get(discover_lan_servers_api))
         .route("/auth/status", get(auth_status))
         .route("/auth/setup", post(auth_setup))
         .route("/auth/login", post(auth_login))
@@ -245,6 +250,32 @@ async fn get_sync_info(State(state): State<Arc<AppState>>) -> Json<Value> {
         "auth_enabled": state.config.api_token.is_some(),
         "allowed_origins": state.config.allowed_origins,
     }))
+}
+
+async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let lan_ip = crate::discovery::detect_lan_ipv4().unwrap_or_else(|| "127.0.0.1".into());
+    let url = format!("http://{lan_ip}:{}", state.config.port);
+    let qr_svg = render_qr_svg(&url)?;
+    let remote_exposed = !state.config.is_loopback_bind();
+    Ok(Json(json!({
+        "url": url,
+        "lan_ip": lan_ip,
+        "port": state.config.port,
+        "key_fingerprint": state.keyring.key_fingerprint,
+        "remote_exposed": remote_exposed,
+        "auth_configured": user_count(&conn) > 0,
+        "api_token_required": state.config.api_token.is_some(),
+        "qr_svg": qr_svg,
+        "host_cmd": format!("FINANCE_BIND_HOST=0.0.0.0 FINANCE_PORT={} FINANCE_API_TOKEN=\"<random-token>\" make rust-run", state.config.port),
+    })))
+}
+
+async fn discover_lan_servers_api() -> AppResult<Json<Vec<crate::discovery::DiscoveredServer>>> {
+    let found = tokio::task::spawn_blocking(|| crate::discovery::browse_lan_servers(2000))
+        .await
+        .map_err(|e| AppError::internal(format!("mDNS scan failed: {e}")))?;
+    Ok(Json(found))
 }
 
 fn extract_session_token(req: &Request) -> Option<String> {
@@ -1602,15 +1633,26 @@ async fn sync_single_account(
 ) -> AppResult<Json<Value>> {
     let (provider, uid, name, creds) = {
         let conn = state.conn()?;
-        let (provider, uid, name): (String, String, String) = conn
+        // Resolve mapped Enable Banking UID first, falling back to legacy account row.
+        let linked: Option<(String, String)> = conn
             .query_row(
+                "SELECT l.external_uid, a.name FROM account_external_links l JOIN accounts a ON a.id = l.account_id WHERE l.provider = 'enablebanking' AND l.account_id = ?1 AND l.is_active = 1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .ok();
+        let (provider, uid, name) = if let Some((ext_uid, nm)) = linked {
+            ("enablebanking".to_string(), ext_uid, nm)
+        } else {
+            conn.query_row(
                 "SELECT provider, external_id, name FROM accounts WHERE id = ?1",
                 [&id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
-            .map_err(|_| AppError::not_found("Account not found"))?;
+            .map_err(|_| AppError::not_found("Account not found"))?
+        };
         if provider != "enablebanking" {
-            return Err(AppError::bad_request("Single-account sync is only supported for Enable Banking accounts"));
+            return Err(AppError::bad_request("Single-account sync is only supported for linked Enable Banking accounts"));
         }
         let creds = load_enable_banking_creds(&conn, &state.keyring)?;
         (provider, uid, name, creds)
@@ -2291,14 +2333,7 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
                 |r| r.get(0),
             )
             .unwrap_or(90);
-        let mut stmt = conn
-            .prepare("SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1")
-            .ok()?;
-        let accts: Vec<(String, String, String)> = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .ok()?
-            .flatten()
-            .collect();
+        let accts = active_eb_sync_targets(&conn);
         if accts.is_empty() {
             None
         } else {
@@ -2435,67 +2470,188 @@ async fn eb_oauth_callback(
         Ok(s) => s,
         Err(_) => return axum::response::Redirect::temporary("/?cb=exchange_failed").into_response(),
     };
+    let mut pending_added = 0usize;
     if let Ok(conn) = state.conn() {
-        if let Ok((_sid, count)) = store_eb_session(&conn, &state.keyring, &session) {
+        if let Ok((_sid, linked, pending)) = store_eb_session_pending(&conn, &state.keyring, &session) {
+            pending_added = pending;
             let _ = conn.execute(
-                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, 'Bank authorized')",
-                params![count as i64],
+                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, ?2)",
+                params![
+                    (linked + pending) as i64,
+                    format!("{linked} linked, {pending} awaiting account mapping")
+                ],
             );
         }
     }
-    // Auto-run initial 90-day sync for newly authorized accounts (best-effort)
-    let initial_accounts: Vec<(String, String, String)> = session
-        .get("accounts")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|acc| {
-                    let uid = acc.get("uid")?.as_str()?;
-                    if uid.is_empty() {
-                        return None;
-                    }
-                    let name = acc
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.trim().is_empty())
-                        .or_else(|| acc.get("product").and_then(|v| v.as_str()))
-                        .unwrap_or("Bank Account")
-                        .to_string();
-                    Some((format!("eb-{uid}"), uid.to_string(), name))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    if !initial_accounts.is_empty() {
-        let date_from = (chrono::Utc::now() - chrono::Duration::days(90))
-            .format("%Y-%m-%d")
-            .to_string();
-        let mut ins_total = 0usize;
-        for (aid, uid, name) in initial_accounts {
-            match eb_fetch_transactions(&creds, &uid, Some(&date_from)).await {
-                Ok(txs) => {
-                    let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
-                    if let Ok(conn) = state.conn() {
-                        if let Ok((ins, _)) = store_eb_transactions(&conn, &aid, &txs) {
-                            ins_total += ins;
-                        }
-                        if let Err(e) = store_eb_balance(&conn, &aid, &name, &bals) {
-                            eprintln!("[oauth-callback] balance store failed for {name}: {}", e.message);
-                        }
-                    }
+    if pending_added > 0 {
+        return axum::response::Redirect::temporary("/?cb=review_accounts").into_response();
+    }
+    axum::response::Redirect::temporary("/?cb=connected").into_response()
+}
+
+async fn eb_pending_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT external_uid, aspsp_name, account_name, iban_masked, currency, suggested_account_id, match_reason
+         FROM pending_bank_accounts WHERE status = 'pending' ORDER BY id ASC",
+    )?;
+    let pending: Vec<Value> = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "external_uid": r.get::<_, String>(0)?,
+                "aspsp_name": r.get::<_, String>(1)?,
+                "account_name": r.get::<_, String>(2)?,
+                "iban_masked": r.get::<_, String>(3)?,
+                "currency": r.get::<_, String>(4)?,
+                "suggested_account_id": r.get::<_, Option<String>>(5)?,
+                "match_reason": r.get::<_, String>(6)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut astmt = conn.prepare(
+        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' ORDER BY name ASC",
+    )?;
+    let local_accounts: Vec<Value> = astmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "currency": r.get::<_, String>(2)?,
+                "provider": r.get::<_, String>(3)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(json!({ "pending": pending, "local_accounts": local_accounts })))
+}
+
+#[derive(Deserialize)]
+struct AccountMappingChoice {
+    external_uid: String,
+    action: String, // "link" | "create" | "skip"
+    target_account_id: Option<String>,
+    new_name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ConfirmMappingInput {
+    mappings: Vec<AccountMappingChoice>,
+    date_from: Option<String>,
+}
+
+async fn eb_confirm_mapping(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<ConfirmMappingInput>,
+) -> AppResult<Json<Value>> {
+    let mut to_sync: Vec<(String, String, String)> = Vec::new();
+    let mut skipped_accounts = 0usize;
+    {
+        let conn = state.conn()?;
+        for m in &p.mappings {
+            let row: Option<(String, String, String, String)> = conn
+                .query_row(
+                    "SELECT aspsp_name, account_name, iban_masked, currency FROM pending_bank_accounts WHERE external_uid = ?1",
+                    [&m.external_uid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .ok();
+            let Some((aspsp, acc_name, iban_masked, currency)) = row else {
+                continue;
+            };
+            match m.action.as_str() {
+                "skip" => {
+                    conn.execute(
+                        "UPDATE pending_bank_accounts SET status = 'skipped' WHERE external_uid = ?1",
+                        [&m.external_uid],
+                    )?;
+                    skipped_accounts += 1;
                 }
-                Err(e) => eprintln!("[oauth-callback] initial tx sync failed for {name}: {}", e.message),
+                "link" => {
+                    let target_id = m
+                        .target_account_id
+                        .as_deref()
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| AppError::bad_request("target_account_id is required when linking"))?;
+                    let target_name: String = conn
+                        .query_row("SELECT name FROM accounts WHERE id = ?1", [target_id], |r| r.get(0))
+                        .map_err(|_| AppError::not_found("Target local account not found"))?;
+                    conn.execute(
+                        "INSERT OR REPLACE INTO account_external_links(provider, external_uid, account_id, aspsp_name, iban_masked, is_active, updated_at)
+                         VALUES ('enablebanking', ?1, ?2, ?3, ?4, 1, CURRENT_TIMESTAMP)",
+                        params![m.external_uid, target_id, aspsp, iban_masked],
+                    )?;
+                    conn.execute(
+                        "UPDATE pending_bank_accounts SET status = 'linked' WHERE external_uid = ?1",
+                        [&m.external_uid],
+                    )?;
+                    to_sync.push((target_id.to_string(), m.external_uid.clone(), target_name));
+                }
+                "create" => {
+                    let new_id = format!("eb-{}", m.external_uid);
+                    let display = m
+                        .new_name
+                        .as_deref()
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(if acc_name.is_empty() { aspsp.as_str() } else { acc_name.as_str() });
+                    conn.execute(
+                        "INSERT INTO accounts(id, provider, external_id, name, currency, account_type, is_active)
+                         VALUES (?1, 'enablebanking', ?2, ?3, ?4, 'current', 1)
+                         ON CONFLICT(id) DO UPDATE SET name = excluded.name, currency = excluded.currency, is_active = 1",
+                        params![new_id, m.external_uid, display, currency],
+                    )?;
+                    conn.execute(
+                        "INSERT OR REPLACE INTO account_external_links(provider, external_uid, account_id, aspsp_name, iban_masked, is_active, updated_at)
+                         VALUES ('enablebanking', ?1, ?2, ?3, ?4, 1, CURRENT_TIMESTAMP)",
+                        params![m.external_uid, new_id, aspsp, iban_masked],
+                    )?;
+                    conn.execute(
+                        "UPDATE pending_bank_accounts SET status = 'created' WHERE external_uid = ?1",
+                        [&m.external_uid],
+                    )?;
+                    to_sync.push((new_id, m.external_uid.clone(), display.to_string()));
+                }
+                _ => return Err(AppError::bad_request("action must be link, create, or skip")),
+            }
+        }
+    }
+
+    let mut inserted_total = 0usize;
+    let mut skipped_dups = 0usize;
+    if !to_sync.is_empty() {
+        let creds = {
+            let conn = state.conn()?;
+            load_enable_banking_creds(&conn, &state.keyring)?
+        };
+        let date_from = p
+            .date_from
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).format("%Y-%m-%d").to_string());
+        for (aid, uid, name) in &to_sync {
+            if let Ok(txs) = eb_fetch_transactions(&creds, uid, Some(&date_from)).await {
+                let bals = eb_fetch_balances(&creds, uid).await.unwrap_or_default();
+                if let Ok(conn) = state.conn() {
+                    if let Ok((ins, sk)) = store_eb_transactions(&conn, aid, &txs) {
+                        inserted_total += ins;
+                        skipped_dups += sk;
+                    }
+                    let _ = store_eb_balance(&conn, aid, name, &bals);
+                }
             }
         }
         if let Ok(conn) = state.conn() {
             let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
             let _ = conn.execute(
-                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, 'Initial 90d sync after OAuth')",
-                params![ins_total as i64],
+                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, ?2)",
+                params![inserted_total as i64, format!("Confirmed {} accounts ({skipped_dups} cross-source dups skipped)", to_sync.len())],
             );
         }
     }
-    axum::response::Redirect::temporary("/?cb=connected").into_response()
+    Ok(Json(json!({
+        "confirmed_accounts": to_sync.len(),
+        "skipped_accounts": skipped_accounts,
+        "inserted": inserted_total,
+        "skipped_duplicates": skipped_dups,
+    })))
 }
 
 #[derive(Deserialize, Default)]
@@ -2513,13 +2669,7 @@ async fn eb_sync(
     };
     let accounts: Vec<(String, String, String)> = {
         let conn = state.conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1",
-        )?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<Vec<_>, _>>()?;
-        rows
+        active_eb_sync_targets(&conn)
     };
     if accounts.is_empty() {
         return Err(AppError::bad_request("No connected Enable Banking accounts yet. Authorize a bank first."));

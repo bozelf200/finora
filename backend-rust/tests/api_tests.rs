@@ -7,6 +7,7 @@ use finance_os_server::{
     config::AppConfig,
     crypto::{Keyring, ENC_PREFIX},
     db,
+    integrations::{has_cross_source_duplicate, store_eb_session_pending},
     rules::{is_statistically_recurring, match_category},
     routes::resolve_cycle_dates,
     scheduler::list_integration_settings,
@@ -280,4 +281,67 @@ fn auth_sessions_mfa_secret_encryption_and_recovery_codes() {
     // First use succeeds, second use fails (single-use!)
     assert!(verify_mfa_or_recovery(&conn, &kr, uid, &recovery[0]).unwrap());
     assert!(!verify_mfa_or_recovery(&conn, &kr, uid, &recovery[0]).unwrap());
+}
+
+#[test]
+fn enable_banking_pending_mapping_and_cross_source_dedup() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("mapping.sqlite");
+    let key_path = dir.path().join(".master.key");
+    db::initialize(&db_path).unwrap();
+    let kr = Keyring::load_or_init(None, None, &key_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    // Seed an existing CSV/manual account with a booked transaction
+    conn.execute(
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('manual-main', 'manual', 'manual-main', 'Main Checking', 'EUR')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency)
+         VALUES ('manual-main', 'csv-1', '2026-12-14', 'Supermarket 1482', '', -114.50, 'EUR')",
+        [],
+    )
+    .unwrap();
+
+    // OAuth callback payload queues account for confirmation instead of duplicating accounts silently
+    let session = serde_json::json!({
+        "session_id": "sess-test-1",
+        "aspsp": { "name": "ING", "country": "NL" },
+        "accounts": [
+            { "uid": "uid-ing-1", "name": "Main Checking", "currency": "EUR", "account_id": { "iban": "NL91ABNA0417164300" } }
+        ]
+    });
+    let (_sid, linked, pending) = store_eb_session_pending(&conn, &kr, &session).unwrap();
+    assert_eq!(linked, 0);
+    assert_eq!(pending, 1);
+
+    let (suggested, iban_masked): (Option<String>, String) = conn
+        .query_row(
+            "SELECT suggested_account_id, iban_masked FROM pending_bank_accounts WHERE external_uid = 'uid-ing-1'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(suggested.as_deref(), Some("manual-main"));
+    assert_eq!(iban_masked, "••••4300");
+
+    // Cross-source deduplication catches matching CSV transaction!
+    assert!(has_cross_source_duplicate(
+        &conn,
+        "manual-main",
+        "2026-12-14",
+        -114.50,
+        "EUR",
+        "SUPERMARKET 1482 NL"
+    ));
+    assert!(!has_cross_source_duplicate(
+        &conn,
+        "manual-main",
+        "2026-12-14",
+        -25.00,
+        "EUR",
+        "Other Shop"
+    ));
 }

@@ -243,7 +243,62 @@ pub async fn eb_fetch_balances(creds: &EnableBankingCreds, account_uid: &str) ->
     Ok(body.get("balances").and_then(|v| v.as_array()).cloned().unwrap_or_default())
 }
 
-pub fn store_eb_session(conn: &Connection, keyring: &Keyring, session: &Value) -> AppResult<(String, usize)> {
+fn mask_iban(acc: &Value) -> String {
+    let raw = acc
+        .get("account_id")
+        .and_then(|v| v.get("iban"))
+        .or_else(|| acc.get("iban"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let clean: String = raw.chars().filter(|c| !c.is_whitespace()).collect();
+    if clean.len() >= 4 {
+        format!("••••{}", &clean[clean.len() - 4..])
+    } else {
+        String::new()
+    }
+}
+
+fn suggest_local_account(conn: &Connection, bank_name: &str, account_name: &str, currency: &str) -> (Option<String>, String) {
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' ORDER BY CASE WHEN provider = 'manual' THEN 0 ELSE 1 END, name ASC",
+    ) else {
+        return (None, String::new());
+    };
+    let rows: Vec<(String, String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .ok()
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default();
+    let target = format!("{bank_name} {account_name}").to_lowercase();
+    let mut best: Option<(i32, String, String)> = None;
+    for (id, name, cur, prov) in rows {
+        let mut score = 0;
+        let mut reasons: Vec<&str> = Vec::new();
+        if cur.eq_ignore_ascii_case(currency) {
+            score += 2;
+            reasons.push("same currency");
+        }
+        let n_low = name.to_lowercase();
+        if !n_low.is_empty() && (target.contains(&n_low) || n_low.contains(&account_name.to_lowercase())) {
+            score += 3;
+            reasons.push("name match");
+        }
+        if prov == "manual" {
+            score += 1;
+        }
+        if score >= 3 && best.as_ref().map(|b| score > b.0).unwrap_or(true) {
+            best = Some((score, id, reasons.join(" + ")));
+        }
+    }
+    match best {
+        Some((_, id, reason)) => (Some(id), reason),
+        None => (None, String::new()),
+    }
+}
+
+/// Saves the encrypted Enable Banking session and queues newly discovered accounts for user mapping confirmation.
+/// Already-linked `external_uid` values are preserved without creating duplicates.
+pub fn store_eb_session_pending(conn: &Connection, keyring: &Keyring, session: &Value) -> AppResult<(String, usize, usize)> {
     let session_id = session
         .get("session_id")
         .and_then(|v| v.as_str())
@@ -254,6 +309,9 @@ pub fn store_eb_session(conn: &Connection, keyring: &Keyring, session: &Value) -
     let accounts = session.get("accounts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
 
     let mut acct_refs = Vec::new();
+    let mut already_linked = 0usize;
+    let mut pending_added = 0usize;
+
     for acc in &accounts {
         let uid = acc.get("uid").and_then(|v| v.as_str()).unwrap_or("");
         if uid.is_empty() {
@@ -266,14 +324,51 @@ pub fn store_eb_session(conn: &Connection, keyring: &Keyring, session: &Value) -
             .or_else(|| acc.get("product").and_then(|v| v.as_str()))
             .unwrap_or(aspsp_name);
         let currency = acc.get("currency").and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
-        let acct_id = format!("eb-{uid}");
+        let iban_masked = mask_iban(acc);
+        acct_refs.push(json!({ "uid": uid, "name": name, "currency": currency, "iban_masked": iban_masked }));
+
+        let linked: Option<String> = conn
+            .query_row(
+                "SELECT account_id FROM account_external_links WHERE provider = 'enablebanking' AND external_uid = ?1",
+                [uid],
+                |r| r.get(0),
+            )
+            .ok();
+        if linked.is_some() {
+            already_linked += 1;
+            continue;
+        }
+        // Check legacy accounts created before mapping table existed.
+        let legacy_id = format!("eb-{uid}");
+        let has_legacy: i64 = conn
+            .query_row("SELECT COUNT(*) FROM accounts WHERE id = ?1", [&legacy_id], |r| r.get(0))
+            .unwrap_or(0);
+        if has_legacy > 0 {
+            conn.execute(
+                "INSERT OR IGNORE INTO account_external_links(provider, external_uid, account_id, aspsp_name, iban_masked, is_active)
+                 VALUES ('enablebanking', ?1, ?2, ?3, ?4, 1)",
+                params![uid, legacy_id, aspsp_name, iban_masked],
+            )?;
+            already_linked += 1;
+            continue;
+        }
+
+        let (suggested_id, reason) = suggest_local_account(conn, aspsp_name, name, &currency);
         conn.execute(
-            "INSERT INTO accounts(id, provider, external_id, name, currency, account_type)
-             VALUES (?1, 'enablebanking', ?2, ?3, ?4, 'current')
-             ON CONFLICT(id) DO UPDATE SET name=excluded.name, currency=excluded.currency, is_active=1",
-            params![acct_id, uid, name, currency],
+            "INSERT INTO pending_bank_accounts(provider, session_id, external_uid, aspsp_name, account_name, iban_masked, currency, suggested_account_id, match_reason, status)
+             VALUES ('enablebanking', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending')
+             ON CONFLICT(external_uid) DO UPDATE SET
+               session_id = excluded.session_id,
+               aspsp_name = excluded.aspsp_name,
+               account_name = excluded.account_name,
+               iban_masked = excluded.iban_masked,
+               currency = excluded.currency,
+               suggested_account_id = excluded.suggested_account_id,
+               match_reason = excluded.match_reason,
+               status = 'pending'",
+            params![session_id, uid, aspsp_name, name, iban_masked, currency, suggested_id, reason],
         )?;
-        acct_refs.push(json!({ "id": acct_id, "uid": uid, "name": name, "currency": currency }));
+        pending_added += 1;
     }
 
     let enc_accounts = keyring
@@ -284,7 +379,83 @@ pub fn store_eb_session(conn: &Connection, keyring: &Keyring, session: &Value) -
          VALUES (?1, 'enablebanking', 'active', ?2, ?3, ?4, CURRENT_TIMESTAMP)",
         params![session_id, aspsp_name, aspsp_country, enc_accounts],
     )?;
-    Ok((session_id.to_string(), acct_refs.len()))
+    Ok((session_id.to_string(), already_linked, pending_added))
+}
+
+/// Returns active `(local_account_id, external_uid, display_name)` targets for Enable Banking sync.
+pub fn active_eb_sync_targets(conn: &Connection) -> Vec<(String, String, String)> {
+    let mut targets: Vec<(String, String, String)> = conn
+        .prepare(
+            "SELECT l.account_id, l.external_uid, a.name
+             FROM account_external_links l
+             JOIN accounts a ON a.id = l.account_id
+             WHERE l.provider = 'enablebanking' AND l.is_active = 1 AND a.is_active = 1",
+        )
+        .ok()
+        .and_then(|mut stmt| {
+            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .ok()
+                .map(|rows| rows.flatten().collect())
+        })
+        .unwrap_or_default();
+    if targets.is_empty() {
+        // Fallback for any legacy pre-link Enable Banking accounts.
+        targets = conn
+            .prepare("SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1")
+            .ok()
+            .and_then(|mut stmt| {
+                stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .ok()
+                    .map(|rows| rows.flatten().collect())
+            })
+            .unwrap_or_default();
+    }
+    targets
+}
+
+pub fn store_eb_session(conn: &Connection, keyring: &Keyring, session: &Value) -> AppResult<(String, usize)> {
+    let (sid, linked, pending) = store_eb_session_pending(conn, keyring, session)?;
+    Ok((sid, linked + pending))
+}
+
+fn normalized_merchant(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// Checks if a transaction from another source (e.g. CSV) already matches date, amount, currency, and merchant.
+pub fn has_cross_source_duplicate(
+    conn: &Connection,
+    account_id: &str,
+    booked_at: &str,
+    amount: f64,
+    currency: &str,
+    merchant: &str,
+) -> bool {
+    let norm_new = normalized_merchant(merchant);
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT merchant_name FROM transactions
+         WHERE account_id = ?1 AND booked_at = ?2 AND currency = ?3 AND abs(amount - ?4) < 0.005",
+    ) else {
+        return false;
+    };
+    let existing: Vec<String> = stmt
+        .query_map(params![account_id, booked_at, currency, amount], |r| r.get(0))
+        .ok()
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default();
+    for ex in existing {
+        let norm_ex = normalized_merchant(&ex);
+        if norm_new.is_empty() || norm_ex.is_empty() || norm_ex == norm_new || norm_ex.contains(&norm_new) || norm_new.contains(&norm_ex) {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn store_eb_transactions(conn: &Connection, account_id: &str, rows: &[Value]) -> AppResult<(usize, usize)> {
@@ -331,6 +502,19 @@ pub fn store_eb_transactions(conn: &Connection, account_id: &str, rows: &[Value]
             .filter(|s| !s.is_empty())
             .or_else(|| row.get("note").and_then(|v| v.as_str()).map(|s| s.to_string()))
             .unwrap_or_default();
+
+        // Cross-source deduplication (prevents duplicate rows when linking an existing CSV/manual account)
+        let exact_exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM transactions WHERE account_id = ?1 AND external_id = ?2",
+                params![account_id, external_id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if exact_exists > 0 || has_cross_source_duplicate(conn, account_id, booked_at, amount, &currency, merchant) {
+            skipped += 1;
+            continue;
+        }
 
         // NO hardcoded rules: purely user-defined match_category!
         let cat = match_category(conn, merchant, &description)?.unwrap_or_else(|| "other".into());

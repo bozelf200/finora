@@ -5,6 +5,7 @@ pub mod config;
 pub mod crypto;
 pub mod csv_import;
 pub mod db;
+pub mod discovery;
 pub mod error;
 pub mod integrations;
 pub mod routes;
@@ -45,6 +46,22 @@ pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
         keyring.key_fingerprint,
         config.api_token.is_some()
     );
+
+    let has_auth = config.api_token.is_some()
+        || db::open_connection(&config.database_path)
+            .map(|c| auth::user_count(&c) > 0)
+            .unwrap_or(false);
+    // Keep mDNS advertiser handle alive for server lifetime (only advertise when reachable or opted-in).
+    let _mdns = if !config.is_loopback_bind() || std::env::var("FINANCE_MDNS_FORCE").ok().as_deref() == Some("1") {
+        discovery::start_mdns_advertiser(
+            config.port,
+            &keyring.key_fingerprint,
+            has_auth,
+            &config.bind_host,
+        )
+    } else {
+        None
+    };
 
     let state = Arc::new(routes::AppState { config, keyring });
     scheduler::spawn_scheduler(state.clone());
