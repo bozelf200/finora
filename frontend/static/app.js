@@ -73,7 +73,14 @@ const WORKSPACE_TABS = {
   activity: [["transactions", "Transactions"], ["analytics", "Charts"], ["review", "Needs review"]],
   plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
   wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["taxStatements", "Tax & Statements"]],
-  settings: [["accounts", "Connections & imports"], ["categorySettings", "Categories & rules"], ["aiSettings", "AI models"], ["settings", "Security & workspace"]],
+  settings: [
+    ["general", "General"],
+    ["accounts", "Connections"],
+    ["categorySettings", "Categories"],
+    ["aiSettings", "AI"],
+    ["devices", "Devices"],
+    ["settings", "Security"],
+  ],
 };
 
 const PAGE_META = {
@@ -89,10 +96,12 @@ const PAGE_META = {
   holdings: ["Wealth", "ETF, stock, and crypto positions with live FX P&L"],
   wealthAccounts: ["Wealth", "Cash snapshots, liabilities/debt, and ECB FX rates"],
   taxStatements: ["Wealth", "FIFO realized gains, dividends, withholding tax & year-end snapshot"],
-  accounts: ["Settings", "Enable Banking RS256, eToro read-only sync & idempotent CSV import"],
-  categorySettings: ["Settings", "Create/edit categories and user-defined classification rules"],
-  aiSettings: ["Settings", "Encrypted provider keys and aggregated-only context"],
-  settings: ["Settings", "AES-256-GCM status, encrypted backups (.fosbak), and audit log"],
+  general: ["Settings", "Currency, monthly cycle, and everyday preferences"],
+  accounts: ["Settings", "Connect banks, brokers, or import CSV statements"],
+  categorySettings: ["Settings", "Organize categories and automatic labeling rules"],
+  aiSettings: ["Settings", "Choose an AI provider for spending summaries"],
+  devices: ["Settings", "Connect your phone or tablet to sync with this computer"],
+  settings: ["Settings", "Sign-in protection, backups, and advanced security"],
 };
 
 const CAPABILITIES = [
@@ -120,7 +129,7 @@ function workspaceOf(p) {
   if (["transactions", "analytics", "review"].includes(p)) return "activity";
   if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "taxStatements"].includes(p)) return "wealth";
-  if (["accounts", "categorySettings", "aiSettings", "settings"].includes(p)) return "settings";
+  if (["general", "accounts", "categorySettings", "aiSettings", "devices", "settings"].includes(p)) return "settings";
   return null;
 }
 
@@ -949,7 +958,7 @@ function renderChrome() {
     { id: "transactions", match: ["transactions", "analytics", "review"], label: "Activity", badge: uncat || "" },
     { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: "Plan" },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: "Wealth" },
-    { id: "settings", match: ["accounts", "categorySettings", "aiSettings", "settings"], label: "Settings" },
+    { id: "general", match: ["general", "accounts", "categorySettings", "aiSettings", "devices", "settings"], label: "Settings" },
   ];
 
   document.getElementById("sidebar").innerHTML = `
@@ -985,6 +994,7 @@ function renderChrome() {
   `;
 
   const [h1, sub] = PAGE_META[state.page];
+  const isSettingsPage = ws === "settings";
   const showFilters = ["dashboard", "transactions", "review", "budget", "subscriptions"].includes(state.page);
   const accounts = state.dashboard?.accounts || [];
   const period = state.dashboard?.period || {};
@@ -1017,9 +1027,11 @@ function renderChrome() {
           <input class="month-input date-input" id="range-to" type="date" value="${esc(state.dateTo)}" aria-label="End date">
         `}
       ` : ""}
+      ${isSettingsPage ? "" : `
       <button class="ctl" id="btn-sync-all" type="button" ${state.syncingAll ? "disabled" : ""}>${state.syncingAll ? "Syncing…" : "Sync all"}</button>
       <button class="ctl" id="btn-ai" type="button">AI summary</button>
       <button class="ctl primary" id="btn-quick-add" type="button">+ Add transaction</button>
+      `}
     </div>
     ${showFilters && state.dateMode === "custom" ? `
       <div class="range-presets" aria-label="Quick date ranges">
@@ -1040,6 +1052,10 @@ function renderChrome() {
         ${id === "review" && uncat ? `<span class="ws-count">${uncat}</span>` : ""}
         ${id === "holdings" && state.wealth ? `<span class="ws-count blue">${state.wealth.positions.length}</span>` : ""}
       </button>`).join("")}</nav>`;
+    const activeTab = tabsEl.querySelector(".ws-tab.active");
+    if (activeTab && typeof activeTab.scrollIntoView === "function") {
+      activeTab.scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
+    }
   } else {
     tabsEl.innerHTML = "";
   }
@@ -1988,181 +2004,239 @@ function renderAiSettings() {
   `;
 }
 
+function renderGeneralSettings() {
+  return `
+    <div class="settings-col">
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2>Everyday preferences</h2>
+          <p class="tx-sub">These defaults apply across your Overview, Budgets, and Charts.</p>
+        </div>
+        <form id="ws-settings-form" class="stack" style="gap:16px">
+          <label class="field">Main currency
+            <input name="base" maxlength="3" value="${esc(state.settings.base_currency)}" style="max-width:160px;text-transform:uppercase">
+            <small class="tx-sub">Used for totals and multi-currency conversion (for example EUR, USD, or GBP).</small>
+          </label>
+          <label class="field">Monthly cycle start day
+            <input name="start" type="number" min="1" max="28" value="${state.settings.month_start_day}" style="max-width:160px">
+            <small class="tx-sub">Pick 1 for calendar months, or set your payday (for example 25) so budgets reset when salary arrives.</small>
+          </label>
+          <label class="field">Recurring bill matching tolerance (%)
+            <input name="tol" type="number" min="1" max="50" step="0.5" value="${state.settings.recurring_tolerance_pct}" style="max-width:160px">
+            <small class="tx-sub">Allows slightly variable bills (like electricity) to still count as recurring. 10% works well for most people.</small>
+          </label>
+          <div>
+            <button class="ctl primary" type="submit">Save preferences</button>
+          </div>
+        </form>
+      </div>
+      <div class="settings-tip">
+        <strong>New here?</strong> Next, go to <button class="text-link" type="button" data-nav="accounts">Connections →</button> to import a CSV or link your bank, then visit <button class="text-link" type="button" data-nav="settings">Security →</button> to turn on 2-step login and save a backup.
+      </div>
+    </div>
+  `;
+}
+
+function renderDevicesSettings() {
+  const ns = state.networkStatus;
+  const active = Boolean(ns?.lan_running);
+  return `
+    <div class="settings-col">
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2>Connect your phone or tablet
+            ${ns ? `<span class="tag ${active ? (ns.tls_enabled ? "ok" : "warn") : ""}">${active ? (ns.tls_enabled ? "Ready to pair (HTTPS)" : "Open (HTTP)") : "Off (this computer only)"}</span>` : ""}
+          </h2>
+          <p class="tx-sub">Your data stays on this computer. Turn on sharing below only when you want the Finora mobile app to sync with it.</p>
+        </div>
+
+        <div class="guide-steps" aria-label="How device pairing works">
+          <div class="guide-step"><span>1</span><div><strong>Turn on phone access</strong><div class="tx-sub">Requires an account login first.</div></div></div>
+          <div class="guide-step"><span>2</span><div><strong>Join same Wi-Fi</strong><div class="tx-sub">Or use Tailscale away from home.</div></div></div>
+          <div class="guide-step"><span>3</span><div><strong>Scan QR code</strong><div class="tx-sub">Opens directly in the phone app.</div></div></div>
+        </div>
+
+        ${ns ? `<form id="lan-settings-form" class="stack" style="gap:14px;margin-top:16px">
+          <label class="switch"><input type="checkbox" name="lan_enabled" ${ns.lan_enabled ? "checked" : ""}> Allow phones &amp; tablets on my Wi-Fi to connect</label>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
+            <label class="switch"><input type="checkbox" name="tls_enabled" ${ns.tls_enabled ? "checked" : ""}> Encrypt connection (HTTPS · recommended)</label>
+            <label class="tx-sub" style="display:flex;align-items:center;gap:6px">Port
+              <input class="input" name="port" type="number" min="1024" max="65535" value="${ns.port}" style="width:94px">
+            </label>
+          </div>
+          ${ns.lan_enabled && !ns.tls_enabled ? `<div class="banner warn">Unencrypted HTTP should only be used inside Tailscale, WireGuard, or a trusted home proxy — never on public Wi-Fi.</div>` : ""}
+          ${!ns.auth_configured ? `<div class="banner warn">Create an account in <button class="text-link" type="button" data-nav="settings">Security</button> first before opening phone access.</div>` : ""}
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+            <button class="ctl ${active ? "" : "primary"}" type="submit">${ns.lan_enabled ? "Save changes" : "Turn on & save"}</button>
+            <button class="ctl ${active ? "primary" : ""}" id="ws-pair-qr-btn" type="button">Show pairing QR</button>
+          </div>
+          ${active ? `<div class="settings-kv">
+            <span class="tx-sub">Address on your Wi-Fi</span><code>${esc(ns.url)}</code>
+          </div>` : ""}
+        </form>` : `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
+          <button class="ctl primary" id="ws-pair-qr-btn" type="button">Show pairing QR</button>
+        </div>`}
+      </div>
+
+      <details class="settings-adv">
+        <summary>Advanced: connect this app to a different host</summary>
+        <div class="settings-adv-body">
+          <p class="tx-sub" style="margin:0 0 10px">Only needed on the mobile app or when connecting to a Finora instance running on another computer or NAS.</p>
+          <form id="ws-conn-form" class="inline-form" style="margin-bottom:8px">
+            <input name="base" type="url" placeholder="Same origin (this device)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
+            <input name="token" type="password" placeholder="Optional API token" value="${esc(getApiToken())}" style="flex:1;min-width:160px">
+            <button class="ctl sm" type="submit">Connect</button>
+            <button class="ctl sm ghost" id="ws-conn-clear" type="button">Use local</button>
+          </form>
+          ${ns?.tls_cert_fingerprint ? `<div class="tx-sub" style="margin-top:6px">TLS certificate fingerprint: <code style="font-size:11.5px;word-break:break-all">${esc(ns.tls_cert_fingerprint)}</code></div>` : ""}
+          <div class="tx-sub" style="margin-top:6px">Active endpoint: <code>${esc(getApiBase() || location.origin)}</code> · Mac shortcuts: <code>⌘1–⌘5</code> switch tabs, <code>⌘N</code> add transaction, <code>⌘R</code> sync.</div>
+        </div>
+      </details>
+    </div>
+  `;
+}
+
 function renderWorkspaceSettings() {
   const sec = state.security || {};
   const auth = state.authStatus || {};
+  const kekMode = state.vaultStatus?.kek_mode || auth.kek_mode || "managed";
+  const canLock = kekMode === "password" || kekMode === "byok";
+  const hasPubKey = Boolean(state.backupStatus?.backup_public_key);
+  const bakFp = state.backupStatus?.backup_key_fingerprint || "";
   return `
-    <div class="card" style="margin-bottom:18px">
-      <h3>Login &amp; Two-Factor Authentication (MFA)
-        <span class="tag ${auth.mfa_enabled ? "ok" : (auth.auth_configured ? "warn" : "")}">
-          ${auth.mfa_enabled ? "2FA Enabled" : (auth.auth_configured ? "2FA Off" : "Not configured")}
-        </span>
-      </h3>
-      ${!auth.auth_configured ? `
-        <p class="tx-sub" style="margin:0 0 10px">Create a local account to lock Finora with an <strong>Argon2id</strong> password and optional <strong>TOTP authenticator (MFA)</strong>.</p>
-        <form id="auth-setup-form" class="inline-form" style="margin-bottom:0">
-          <input name="username" placeholder="Username (e.g. admin)" minlength="2" required style="flex:1;min-width:140px">
-          <input name="password" type="password" placeholder="Password (min 8 chars)" minlength="8" required style="flex:1;min-width:170px">
-          <input name="confirm" type="password" placeholder="Confirm password" minlength="8" required style="flex:1;min-width:170px">
-          <button class="ctl sm primary" type="submit">Enable login</button>
-        </form>
-      ` : `
-        <div class="list-row">
-          <div>
-            <strong>${esc(auth.username || "user")}</strong>
-            <div class="tx-sub">${auth.mfa_enabled ? `TOTP active · ${auth.recovery_codes_remaining || 0} recovery code(s) left` : "Password only — enable an authenticator app for stronger protection"}</div>
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            ${auth.mfa_enabled
-              ? `<button class="ctl sm danger" id="btn-mfa-disable" type="button">Disable 2FA</button>`
-              : `<button class="ctl sm primary" id="btn-mfa-enroll" type="button">Enable 2FA / QR</button>`}
-            <button class="ctl sm" id="btn-change-pw" type="button">Change password</button>
-            <button class="ctl sm ghost" id="btn-logout" type="button">Sign out</button>
-          </div>
+    <div class="settings-col">
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2>Sign-in &amp; 2-step verification
+            <span class="tag ${auth.mfa_enabled ? "ok" : (auth.auth_configured ? "warn" : "")}">
+              ${auth.mfa_enabled ? "2FA on" : (auth.auth_configured ? "2FA off" : "Not set up")}
+            </span>
+          </h2>
+          <p class="tx-sub">Protect your account with a password and an optional 6-digit phone authenticator app.</p>
         </div>
-        ${state.authSessions.length ? `<div style="margin-top:10px;border-top:1px solid var(--line-soft);padding-top:8px">
-          <div class="tx-sub" style="margin-bottom:4px"><strong>Active sessions (${state.authSessions.length})</strong></div>
-          ${state.authSessions.slice(0, 5).map(s => `<div class="list-row" style="padding:5px 0">
-            <span class="tx-sub"><code>${esc(s.id)}</code> · ${esc(s.label)} · seen ${esc(String(s.last_seen_at).slice(0, 16))}</span>
-            <button class="ctl sm ghost" data-revoke-sess="${esc(s.id)}" type="button">Revoke</button>
-          </div>`).join("")}
-        </div>` : ""}
-      `}
-    </div>
-    ${(() => {
-      const kekMode = state.vaultStatus?.kek_mode || auth.kek_mode || "managed";
-      const canLock = kekMode === "password" || kekMode === "byok";
-      return `<div class="card" style="margin-bottom:18px">
-      <h3>Vault isolation &amp; BYOK encryption
-        <span class="tag ${canLock ? "ok" : ""}">${esc(kekMode.toUpperCase())}</span>
-      </h3>
-      <div class="list-row">
-        <span>Isolated SQLite vault</span>
-        <strong class="num"><code>${esc(state.vaultStatus?.vault_file || "finance-os.sqlite")}</code> · ${((state.vaultStatus?.vault_bytes || 0) / 1024).toFixed(0)} KB</strong>
+        ${!auth.auth_configured ? `
+          <form id="auth-setup-form" class="inline-form" style="margin-bottom:0">
+            <input name="username" placeholder="Choose username" minlength="2" required style="flex:1;min-width:140px">
+            <input name="password" type="password" placeholder="Password (min 8 chars)" minlength="8" required style="flex:1;min-width:170px">
+            <input name="confirm" type="password" placeholder="Confirm password" minlength="8" required style="flex:1;min-width:170px">
+            <button class="ctl sm primary" type="submit">Create account</button>
+          </form>
+        ` : `
+          <div class="list-row" style="gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>${esc(auth.username || "user")}</strong>
+              <div class="tx-sub">${auth.mfa_enabled ? `Protected by 2-step verification · ${auth.recovery_codes_remaining || 0} recovery code(s) left` : "Recommended: add an authenticator app (Google Authenticator, 1Password, or Authy)."}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              ${auth.mfa_enabled
+                ? `<button class="ctl sm danger" id="btn-mfa-disable" type="button">Turn off 2FA</button>`
+                : `<button class="ctl sm primary" id="btn-mfa-enroll" type="button">Set up 2FA</button>`}
+              <button class="ctl sm" id="btn-change-pw" type="button">Change password</button>
+            </div>
+          </div>
+          ${state.authSessions.length ? `<div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:10px">
+            <div class="tx-sub" style="margin-bottom:4px"><strong>Signed-in devices (${state.authSessions.length})</strong></div>
+            ${state.authSessions.slice(0, 5).map(s => `<div class="list-row" style="padding:6px 0;gap:10px;align-items:center">
+              <span class="tx-sub" style="min-width:0">${esc(s.label)} · ${esc(String(s.last_seen_at).slice(0, 16))}</span>
+              <button class="ctl sm ghost" data-revoke-sess="${esc(s.id)}" type="button" style="flex:0 0 auto;white-space:nowrap">Remove</button>
+            </div>`).join("")}
+          </div>` : ""}
+        `}
       </div>
-      <div class="list-row">
-        <span>DEK fingerprint</span>
-        <code>${esc(state.vaultStatus?.dek_fingerprint || sec.key_fingerprint || "—")}</code>
-      </div>
-      <div class="list-row" style="gap:10px;flex-wrap:wrap">
-        <label class="tx-sub" style="display:flex;align-items:center;gap:8px;opacity:${canLock ? 1 : 0.6}">Auto-lock after idle
-          <select class="mini-select" id="vault-autolock-sel" ${canLock ? "" : "disabled"}>
-            ${[[0, "Off"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [60, "60 min"]].map(([v, lbl]) => `<option value="${v}" ${(state.vaultStatus?.auto_lock_minutes || 0) === v ? "selected" : ""}>${lbl}</option>`).join("")}
-          </select>
-        </label>
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
-          ${auth.auth_configured ? `<button class="ctl sm" id="btn-rotate-kek" type="button">Rotate / change key mode</button>` : ""}
-          ${auth.auth_configured && canLock ? `<button class="ctl sm danger" id="btn-lock-vault" type="button">Lock vault now</button>` : ""}
+
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2>Backups &amp; recovery</h2>
+          <p class="tx-sub">Save an encrypted copy of your ledger so you never lose data if you lose or replace this device.</p>
         </div>
-      </div>
-      <div class="tx-sub" style="margin-top:8px">
-        ${canLock
-          ? `<strong>Lock vault</strong> clears your unlocked DEK from RAM while keeping your login session active — all API calls pause until you re-enter your ${kekMode === "byok" ? "BYOK 256-bit key" : "password"}.`
-          : `<strong>Managed mode:</strong> the host <code>.master.key</code> auto-unlocks your DEK on every request, so <em>Lock vault</em> and idle auto-lock are unavailable. Click <strong>Rotate / change key mode</strong> to switch to <strong>Password</strong> or <strong>BYOK</strong> for real locking.`
-        }
-      </div>
-    </div>`;
-    })()}
-    <div class="grid-2" style="margin-bottom:18px">
-      <div class="card">
-        <h3>Security &amp; encryption status</h3>
-        <div class="list-row"><span>Cipher</span><strong class="num">${esc(sec.cipher)}</strong></div>
-        <div class="list-row"><span>Backup KDF</span><strong class="num">${esc(sec.backup_kdf)}</strong></div>
-        <div class="list-row"><span>Key source / fingerprint</span><strong class="num">${esc(sec.key_source)} · <code>${esc(sec.key_fingerprint)}</code></strong></div>
-        <div class="list-row"><span>Encrypted rows (creds / AI)</span><strong class="num">${sec.encrypted_credential_rows || 0} / ${sec.encrypted_ai_key_rows || 0}</strong></div>
-        <div class="list-row"><span>Hardcoded special rules</span><span class="tag ok">Disabled</span></div>
-      </div>
-      <div class="card">
-        <h3>Workspace preferences</h3>
-        <form id="ws-settings-form" class="stack" style="gap:10px">
-          <label class="field">Base currency<input name="base" maxlength="3" value="${esc(state.settings.base_currency)}"></label>
-          <label class="field">Month start day<input name="start" type="number" min="1" max="28" value="${state.settings.month_start_day}"></label>
-          <label class="field">Recurring tolerance (%)<input name="tol" type="number" min="1" max="50" step="0.5" value="${state.settings.recurring_tolerance_pct}"></label>
-          <button class="ctl sm primary" type="submit">Save preferences</button>
-        </form>
-      </div>
-    </div>
-    <div class="grid-2" style="margin-bottom:18px">
-      <div class="card">
-        <h3>Encrypted backup (.fosbak)</h3>
-        <div class="seg" style="margin-bottom:10px">
-          <button type="button" class="${state.backupExportMode === "public_key" ? "active" : ""}" data-bakmode="public_key">X25519 Public Key (v2)</button>
-          <button type="button" class="${state.backupExportMode === "passphrase" ? "active" : ""}" data-bakmode="passphrase">Passphrase (v1)</button>
+        <div style="margin-bottom:14px">
+          <span class="seg-toggle" role="group" aria-label="Backup method">
+            <button type="button" class="${state.backupExportMode === "public_key" ? "active" : ""}" data-bakmode="public_key">Recovery key (recommended)</button>
+            <button type="button" class="${state.backupExportMode === "passphrase" ? "active" : ""}" data-bakmode="passphrase">Password backup</button>
+          </span>
         </div>
         ${state.backupExportMode === "public_key" ? `
-          <p class="tx-sub" style="margin:0 0 8px">Encrypts with your <strong>public key</strong> (embedded in the <code>.fosbak</code> header). Restoring only needs the <code>.fosbak</code> file + your <strong>private key</strong>.</p>
-          <div class="list-row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
-            <span class="tx-sub">Active key fingerprint</span>
-            <code>${esc(state.backupStatus?.backup_key_fingerprint || "Not configured")}</code>
-          </div>
-          <div class="stack" style="gap:8px">
-            <input class="input" id="bak-pubkey" placeholder="finora-pub:<64 hex chars>" value="${esc(state.backupStatus?.backup_public_key || "")}">
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="ctl sm" id="bak-gen-kp-btn" type="button">Generate keypair</button>
-              <button class="ctl sm" id="bak-save-pub-btn" type="button">Save public key</button>
-              <button class="ctl sm primary" id="bak-export-btn" type="button">Export v2 .fosbak</button>
+          ${!hasPubKey ? `
+            <div class="guide-box">
+              <strong>Step 1 — Create your personal recovery key</strong>
+              <p class="tx-sub" style="margin:4px 0 10px">You will receive a secret key to save in 1Password, iCloud Keychain, or print out. Finora only keeps the lock side to seal backups — nobody else can open them.</p>
+              <button class="ctl sm primary" id="bak-gen-kp-btn" type="button">Create recovery key</button>
             </div>
-          </div>
+          ` : `
+            <div class="list-row" style="gap:10px;flex-wrap:wrap;margin-bottom:8px">
+              <div>
+                <strong>Recovery key ready <span class="tag ok" style="margin-left:6px">${esc(bakFp)}</span></strong>
+                <div class="tx-sub">Only your saved secret key can decrypt and restore downloaded backups.</div>
+              </div>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="ctl sm primary" id="bak-export-btn" type="button">Download backup</button>
+                <button class="ctl sm ghost" id="bak-gen-kp-btn" type="button">Replace key</button>
+              </div>
+            </div>
+          `}
         ` : `
-          <p class="tx-sub" style="margin:0 0 10px">Symmetric backup encrypted with Argon2id + AES-256-GCM using a passphrase.</p>
-          <div class="stack" style="gap:8px">
-            <input class="input" id="bak-pass" type="password" placeholder="Backup passphrase (min 8 chars)">
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="ctl sm primary" id="bak-export-btn" type="button">Export v1 .fosbak</button>
-            </div>
+          <p class="tx-sub" style="margin:0 0 10px">Protect your backup file with a memorable passphrase (at least 8 characters). Remember it — it cannot be reset.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <input class="input" id="bak-pass" type="password" placeholder="Choose backup passphrase" style="flex:1;min-width:200px">
+            <button class="ctl sm primary" id="bak-export-btn" type="button">Download backup</button>
           </div>
         `}
-        <div style="border-top:1px solid var(--line-soft);margin-top:12px;padding-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span class="tx-sub">Restore:</span>
-          <input type="file" id="bak-file" accept=".fosbak,.json" style="font-size:12px">
+        <div style="border-top:1px solid var(--line-soft);margin-top:14px;padding-top:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <span class="tx-sub">Already have a <code>.fosbak</code> backup file?</span>
+          <label class="ctl sm" for="bak-file" style="cursor:pointer">Restore from file…
+            <input type="file" id="bak-file" accept=".fosbak,.json" hidden>
+          </label>
         </div>
-        ${state.backupStatus?.dek_fingerprint ? `<div class="tx-sub" style="margin-top:8px">Note: restoring to another machine keeps all ledger data; encrypted API tokens require vault DEK <code>${esc(state.backupStatus.dek_fingerprint)}</code>.</div>` : ""}
       </div>
-      <div class="card">
-        <h3>Recent access log</h3>
-        ${state.accessLog.slice(0, 6).map(a => `<div class="list-row"><span class="tx-sub">${esc(a.visited_at.slice(0, 19).replace("T", " "))}</span><span class="tx-sub">${esc(a.path)}</span></div>`).join("") || `<p class="tx-sub">No entries yet.</p>`}
-      </div>
-    </div>
-    <div class="card">
-      <h3>
-        <span>Server connection &amp; phone pairing</span>
-        ${state.networkStatus ? (
-          state.networkStatus.lan_running
-            ? `<span class="tag ${state.networkStatus.tls_enabled ? "ok" : "warn"}">${state.networkStatus.tls_enabled ? "LAN HTTPS active" : "LAN HTTP (Tailscale only)"}</span>`
-            : `<span class="tag">Local only (127.0.0.1)</span>`
-        ) : `<span class="sub">LAN / Tailscale · Android &amp; remote clients</span>`}
-      </h3>
-      ${state.networkStatus ? `<div style="border-bottom:1px solid var(--line-soft);padding-bottom:14px;margin-bottom:14px">
-        <p class="tx-sub" style="margin:0 0 10px">The Mac app always keeps its own UI on loopback (<code>127.0.0.1:${state.networkStatus.local_port}</code>). Turn on the separate LAN listener only when pairing a phone. Account login is required before any LAN port opens.</p>
-        <form id="lan-settings-form" class="stack" style="gap:10px">
-          <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">
-            <label class="switch"><input type="checkbox" name="lan_enabled" ${state.networkStatus.lan_enabled ? "checked" : ""}> Allow LAN sync port</label>
-            <label class="switch"><input type="checkbox" name="tls_enabled" ${state.networkStatus.tls_enabled ? "checked" : ""}> Enable TLS / HTTPS (P-256 self-signed)</label>
-            <label class="tx-sub" style="display:flex;align-items:center;gap:6px">Port
-              <input class="input" name="port" type="number" min="1024" max="65535" value="${state.networkStatus.port}" style="width:94px">
-            </label>
-            <button class="ctl sm primary" type="submit">Save &amp; apply</button>
+
+      <details class="settings-adv">
+        <summary>Advanced security &amp; encryption <span class="tx-sub">(BYOK, vault lock, technical details)</span></summary>
+        <div class="settings-adv-body stack" style="gap:16px">
+          <div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
+              <strong>Custom key &amp; vault locking</strong>
+              <span class="tag ${canLock ? "ok" : ""}">${esc(kekMode.toUpperCase())}</span>
+            </div>
+            <p class="tx-sub" style="margin:0 0 10px">
+              ${canLock
+                ? `Your vault key stays unlocked in memory only. <strong>Lock vault</strong> clears it right away while keeping your sign-in session open.`
+                : `<strong>Standard mode (recommended for most people):</strong> this computer stores the encryption key securely so you only need your login password. Switch to <strong>Password</strong> or <strong>BYOK</strong> if you want manual locking or to manage your own 256-bit key.`
+              }
+            </p>
+            <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
+              <label class="tx-sub" style="display:flex;align-items:center;gap:8px">Auto-lock after idle
+                <select class="mini-select" id="vault-autolock-sel" ${canLock ? "" : "disabled"}>
+                  ${[[0, "Off"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [60, "60 min"]].map(([v, lbl]) => `<option value="${v}" ${(state.vaultStatus?.auto_lock_minutes || 0) === v ? "selected" : ""}>${lbl}</option>`).join("")}
+                </select>
+              </label>
+              ${auth.auth_configured ? `<button class="ctl sm" id="btn-rotate-kek" type="button">Change key mode</button>` : ""}
+              ${auth.auth_configured && canLock ? `<button class="ctl sm danger" id="btn-lock-vault" type="button">Lock vault now</button>` : ""}
+            </div>
           </div>
-          ${state.networkStatus.lan_running ? `<div class="list-row" style="padding:4px 0">
-            <span class="tx-sub">Active LAN endpoint</span>
-            <code>${esc(state.networkStatus.url)}</code>
-          </div>` : ""}
-          ${state.networkStatus.tls_cert_fingerprint ? `<div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap">
-            <span class="tx-sub">TLS cert SHA-256</span>
-            <code style="font-size:11.5px;word-break:break-all">${esc(state.networkStatus.tls_cert_fingerprint)}</code>
-          </div>` : ""}
-          ${state.networkStatus.lan_enabled && !state.networkStatus.tls_enabled ? `<div class="banner warn">Plain HTTP is enabled on the LAN port. Only use this behind Tailscale, WireGuard, or a TLS reverse proxy — never on public Wi-Fi.</div>` : ""}
-          ${!state.networkStatus.auth_configured ? `<div class="banner warn">Create an account above before enabling LAN sync (unauthenticated LAN exposure is blocked).</div>` : ""}
-        </form>
-      </div>` : ""}
-      <form id="ws-conn-form" class="inline-form" style="margin-bottom:10px">
-        <input name="base" type="url" placeholder="Same origin (local host)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
-        <input name="token" type="password" placeholder="Bearer token (optional)" value="${esc(getApiToken())}" style="flex:1;min-width:170px">
-        <button class="ctl sm primary" type="submit">Save &amp; reconnect</button>
-        <button class="ctl sm" id="ws-pair-qr-btn" type="button">Pair Phone QR</button>
-        <button class="ctl sm ghost" id="ws-conn-clear" type="button">Use local</button>
-      </form>
-      <div class="tx-sub">Current endpoint: <code>${esc(getApiBase() || location.origin)}</code> · Shortcuts on Mac app: <code>⌘1–⌘5</code> workspaces, <code>⌘N</code> add tx, <code>⌘R</code> sync all.</div>
+
+          <div style="border-top:1px solid var(--line-soft);padding-top:12px">
+            <strong style="display:block;margin-bottom:6px">Paste an existing backup public key</strong>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <input class="input" id="bak-pubkey" placeholder="finora-pub:<64 hex chars>" value="${esc(state.backupStatus?.backup_public_key || "")}" style="flex:1;min-width:200px">
+              <button class="ctl sm" id="bak-save-pub-btn" type="button">Save key</button>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--line-soft);padding-top:12px">
+            <strong style="display:block;margin-bottom:6px">Encryption details</strong>
+            <div class="list-row"><span>Vault file</span><strong class="num"><code>${esc(state.vaultStatus?.vault_file || "finance-os.sqlite")}</code> · ${((state.vaultStatus?.vault_bytes || 0) / 1024).toFixed(0)} KB</strong></div>
+            <div class="list-row"><span>Field cipher</span><strong class="num">${esc(sec.cipher)}</strong></div>
+            <div class="list-row"><span>Backup format</span><strong class="num">${esc(sec.backup_kdf)}</strong></div>
+            <div class="list-row"><span>DEK fingerprint</span><code>${esc(state.vaultStatus?.dek_fingerprint || sec.key_fingerprint || "—")}</code></div>
+            <div class="list-row"><span>Encrypted secrets (banks / AI)</span><strong class="num">${sec.encrypted_credential_rows || 0} / ${sec.encrypted_ai_key_rows || 0}</strong></div>
+          </div>
+
+          <div style="border-top:1px solid var(--line-soft);padding-top:12px">
+            <strong style="display:block;margin-bottom:6px">Recent access log</strong>
+            ${state.accessLog.slice(0, 6).map(a => `<div class="list-row" style="padding:4px 0"><span class="tx-sub">${esc(a.visited_at.slice(0, 19).replace("T", " "))}</span><span class="tx-sub">${esc(a.path)}</span></div>`).join("") || `<p class="tx-sub">No entries yet.</p>`}
+          </div>
+        </div>
+      </details>
     </div>
   `;
 }
@@ -2184,9 +2258,11 @@ function render() {
     holdings: renderHoldings,
     wealthAccounts: renderWealthAccounts,
     taxStatements: renderTaxStatements,
+    general: renderGeneralSettings,
     accounts: renderAccounts,
     categorySettings: renderCategorySettings,
     aiSettings: renderAiSettings,
+    devices: renderDevicesSettings,
     settings: renderWorkspaceSettings,
   };
   document.getElementById("view").innerHTML = map[state.page]();

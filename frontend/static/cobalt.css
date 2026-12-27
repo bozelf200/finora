@@ -1034,3 +1034,113 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   }
   .chart-tooltip { display: none; }
 }
+
+/* ================= Clean Guided Settings Layout ================= */
+.settings-col {
+  max-width: 780px;
+  display: grid;
+  gap: 16px;
+}
+.settings-sheet {
+  background: var(--card);
+  border-radius: var(--radius-lg);
+  padding: 22px 24px;
+  box-shadow: 0 1px 2px rgba(15, 28, 46, 0.04);
+}
+.settings-head {
+  margin-bottom: 16px;
+}
+.settings-head h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+  font-weight: 650;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.settings-head p {
+  margin: 0;
+}
+.settings-tip {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 13px 16px;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.guide-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+}
+.guide-step {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font-size: 13px;
+}
+.guide-step > span {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--cobalt);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  margin-top: 1px;
+}
+.guide-box {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 14px 16px;
+}
+.settings-kv {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface);
+  padding: 9px 12px;
+  border-radius: var(--radius);
+  flex-wrap: wrap;
+}
+.settings-adv {
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 0;
+  overflow: hidden;
+}
+.settings-adv > summary {
+  cursor: pointer;
+  padding: 14px 18px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.settings-adv > summary::-webkit-details-marker { display: none; }
+.settings-adv > summary::before {
+  content: "▸";
+  font-size: 12px;
+  color: var(--ink-2);
+  transition: transform 150ms ease;
+}
+.settings-adv[open] > summary::before { transform: rotate(90deg); }
+.settings-adv-body {
+  padding: 0 18px 18px;
+}
+@media (max-width: 640px) {
+  .settings-sheet { padding: 16px; }
+  .guide-steps { grid-template-columns: 1fr; gap: 12px; }
+}
