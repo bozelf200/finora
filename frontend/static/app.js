@@ -2126,6 +2126,7 @@ function renderAccounts() {
 function renderCategorySettings() {
   const mRules = state.rules.merchant_rules || [];
   const pRules = state.rules.pattern_rules || [];
+  const totalRules = mRules.length + pRules.length;
   return `
     <div class="settings-col">
       <div class="settings-sheet">
@@ -2149,32 +2150,26 @@ function renderCategorySettings() {
         </table></div>
       </div>
 
-      <details class="settings-adv" ${mRules.length ? "open" : ""}>
-        <summary>Merchant rules (exact) <span class="tx-sub">(${mRules.length})</span></summary>
+      <details class="settings-adv" ${totalRules ? "open" : ""}>
+        <summary>Auto-categorize rules <span class="tx-sub">(${totalRules})</span></summary>
         <div class="settings-adv-body">
-          <p class="tx-sub" style="margin:0 0 10px">Always assign an exact merchant name to a specific category automatically.</p>
-          <form class="inline-form" id="mrule-form">
-            <input id="mr-name" placeholder="Exact merchant name" required style="flex:1;min-width:140px">
-            <select id="mr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
-            <button class="ctl sm primary" type="submit">+ Add rule</button>
-          </form>
-          ${mRules.map(r => `<div class="list-row"><div><strong>${esc(r.merchant_name)}</strong> → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-mrule="${encodeURIComponent(r.merchant_key)}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub" style="margin:0">No exact merchant rules yet.</p>`}
-        </div>
-      </details>
-
-      <details class="settings-adv" ${pRules.length ? "open" : ""}>
-        <summary>Pattern rules (keywords / regex) <span class="tx-sub">(${pRules.length})</span></summary>
-        <div class="settings-adv-body">
-          <p class="tx-sub" style="margin:0 0 10px">Match transactions containing a keyword or regular expression (e.g. <code>uber|bolt</code>).</p>
-          <form class="inline-form" id="prule-form">
-            <input id="pr-pat" placeholder="Keyword or regex (e.g. uber|bolt)" required style="flex:1;min-width:140px">
-            <label class="switch"><input id="pr-re" type="checkbox"> Regex</label>
-            <select id="pr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
-            <button class="ctl sm" id="pr-preview-btn" type="button">Preview</button>
-            <button class="ctl sm primary" type="submit">+ Add rule</button>
-          </form>
-          ${state.patternPreviewCount !== null ? `<div class="tx-sub" style="margin-bottom:8px">Preview hit count: <strong>${state.patternPreviewCount}</strong> existing transaction(s)</div>` : ""}
-          ${pRules.map(r => `<div class="list-row"><div><code>${esc(r.pattern)}</code> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-prule="${r.id}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub" style="margin:0">No pattern rules yet.</p>`}
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+            <p class="tx-sub" style="margin:0;flex:1;min-width:200px">Automatically sort transactions into categories by word or store name — no coding needed.</p>
+            <button class="ctl sm primary" type="button" id="btn-add-rule" style="flex:0 0 auto">+ Add rule</button>
+          </div>
+          ${totalRules ? `
+            ${mRules.map(r => `<div class="list-row" style="gap:10px">
+              <span class="tx-sub" style="color:var(--ink)">When store is <strong>“${esc(r.merchant_name)}”</strong> → <span class="tag">${esc(catById(r.category_id).name)}</span></span>
+              <button class="icon-btn" data-del-mrule="${encodeURIComponent(r.merchant_key)}" type="button" aria-label="Delete rule" style="font-size:16px">×</button>
+            </div>`).join("")}
+            ${pRules.map(r => `<div class="list-row" style="gap:10px">
+              <span class="tx-sub" style="color:var(--ink)">When text contains <strong>“${esc(r.pattern)}”</strong> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag">${esc(catById(r.category_id).name)}</span></span>
+              <button class="icon-btn" data-del-prule="${r.id}" type="button" aria-label="Delete rule" style="font-size:16px">×</button>
+            </div>`).join("")}
+          ` : `<div class="guide-box" style="background:var(--card)">
+            <strong>No rules yet</strong>
+            <p class="tx-sub" style="margin:3px 0 0">Example: <em>When text contains “Uber” → Transport</em>, or <em>When store is “Albert Heijn” → Groceries</em>.</p>
+          </div>`}
         </div>
       </details>
     </div>
@@ -3500,27 +3495,74 @@ function bindEvents() {
     } catch (err) { toast(err.message); }
   };
   document.querySelectorAll("[data-del-cat]").forEach(b => { b.onclick = async () => { await api(`/api/categories/${encodeURIComponent(b.dataset.delCat)}`, { method: "DELETE" }); toast("Category deleted"); await loadAll(); }; });
-  const mrForm = document.getElementById("mrule-form");
-  if (mrForm) mrForm.onsubmit = async e => {
-    e.preventDefault();
-    await api("/api/rules/merchant", { method: "POST", body: JSON.stringify({ merchant_name: document.getElementById("mr-name").value, category_id: document.getElementById("mr-cat").value }) });
-    toast("Merchant rule saved"); await loadAll();
-  };
-  document.querySelectorAll("[data-del-mrule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/merchant/${b.dataset.delMrule}`, { method: "DELETE" }); await loadAll(); }; });
-  const prPrev = document.getElementById("pr-preview-btn");
-  if (prPrev) prPrev.onclick = async () => {
-    const r = await api("/api/rules/pattern/preview", { method: "POST", body: JSON.stringify({ pattern: document.getElementById("pr-pat").value, is_regex: document.getElementById("pr-re").checked }) });
-    state.patternPreviewCount = r.match_count; render();
-  };
-  const prForm = document.getElementById("prule-form");
-  if (prForm) prForm.onsubmit = async e => {
-    e.preventDefault();
-    try {
-      await api("/api/rules/pattern", { method: "POST", body: JSON.stringify({ pattern: document.getElementById("pr-pat").value, is_regex: document.getElementById("pr-re").checked, category_id: document.getElementById("pr-cat").value }) });
-      state.patternPreviewCount = null; toast("Pattern rule added"); await loadAll();
-    } catch (err) { toast(err.message); }
-  };
-  document.querySelectorAll("[data-del-prule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/pattern/${b.dataset.delPrule}`, { method: "DELETE" }); await loadAll(); }; });
+  const addRuleBtn = document.getElementById("btn-add-rule");
+  if (addRuleBtn) addRuleBtn.onclick = () => openActionDialog(
+    "Add auto-categorize rule",
+    "Sort future transactions into a category automatically",
+    `<form id="m-rule-form" class="stack" style="gap:12px">
+      <label class="field">Match rule
+        <select name="kind" id="m-rule-kind">
+          <option value="contains">Transaction text contains word (recommended)</option>
+          <option value="exact">Store name is exactly</option>
+        </select>
+      </label>
+      <label class="field">Word or store name
+        <input name="text" id="m-rule-text" required placeholder="e.g. Uber or Albert Heijn" autofocus>
+      </label>
+      <label class="field">Put into category
+        <select name="cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+      </label>
+      <details class="auth-adv" id="m-rule-adv">
+        <summary>Advanced: regular expression (regex)</summary>
+        <label class="switch" style="margin-top:8px"><input type="checkbox" name="is_regex" id="m-rule-regex"> Match using regex (for power users, e.g. <code>uber|bolt</code>)</label>
+      </details>
+      <div id="m-rule-preview" class="tx-sub"></div>
+      <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap">
+        <button class="ctl sm" type="button" id="m-rule-check">Check matches</button>
+        <div style="display:flex;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl primary" type="submit">Save rule</button>
+        </div>
+      </div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      const kindEl = document.getElementById("m-rule-kind");
+      const advEl = document.getElementById("m-rule-adv");
+      const reEl = document.getElementById("m-rule-regex");
+      const checkBtn = document.getElementById("m-rule-check");
+      const prevEl = document.getElementById("m-rule-preview");
+      kindEl.onchange = () => {
+        const isExact = kindEl.value === "exact";
+        advEl.style.display = isExact ? "none" : "";
+        checkBtn.style.display = isExact ? "none" : "";
+        if (isExact) { reEl.checked = false; prevEl.textContent = ""; }
+      };
+      checkBtn.onclick = async () => {
+        const text = document.getElementById("m-rule-text").value.trim();
+        if (!text) return toast("Enter a word first");
+        try {
+          const r = await api("/api/rules/pattern/preview", { method: "POST", body: JSON.stringify({ pattern: text, is_regex: reEl.checked }) });
+          prevEl.innerHTML = `Matches <strong>${r.match_count}</strong> existing transaction(s).`;
+        } catch (err) { toast(err.message); }
+      };
+      document.getElementById("m-rule-form").onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target;
+        const text = f.text.value.trim();
+        try {
+          if (f.kind.value === "exact") {
+            await api("/api/rules/merchant", { method: "POST", body: JSON.stringify({ merchant_name: text, category_id: f.cat.value }) });
+          } else {
+            await api("/api/rules/pattern", { method: "POST", body: JSON.stringify({ pattern: text, is_regex: Boolean(reEl.checked), category_id: f.cat.value }) });
+          }
+          closeActionDialog(); toast("Rule saved"); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  document.querySelectorAll("[data-del-mrule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/merchant/${b.dataset.delMrule}`, { method: "DELETE" }); toast("Rule deleted"); await loadAll(); }; });
+  document.querySelectorAll("[data-del-prule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/pattern/${b.dataset.delPrule}`, { method: "DELETE" }); toast("Rule deleted"); await loadAll(); }; });
 
   /* AI Settings & Workspace */
   document.querySelectorAll(".ai-prov-form").forEach(form => {
