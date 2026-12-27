@@ -336,6 +336,47 @@ function mountAuthShell(paneHtml, onMount) {
   if (onMount) onMount(root);
 }
 
+function downloadRecoveryCodesTxt(codes, username) {
+  const user = username || state.authStatus?.username || "user";
+  const body = [
+    `Finora (财序 · Finora) — Two-Factor Recovery Codes`,
+    `Account: ${user}`,
+    `Generated: ${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`,
+    ``,
+    `Each code can be used ONCE if you lose access to your authenticator app.`,
+    `Store this file somewhere safe (password manager or printed copy).`,
+    ``,
+    ...codes.map((c, i) => `${i + 1}. ${c}`),
+    ``,
+  ].join("\n");
+  const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `finora-recovery-codes-${user}.txt`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+async function copyTextSafe(text) {
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* fall through */ }
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
 function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
   // modes: "setup" | "login" | "mfa" | "setup-mfa" | "server"
   const isSetup = mode === "setup" || mode === "setup-mfa";
@@ -399,7 +440,11 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
         <div class="auth-step-slide">
           <h1 class="auth-title">Save recovery codes</h1>
           <p class="auth-sub">Store these single-use backup codes safely. They are shown only once.</p>
-          <div class="recovery-grid" style="margin-bottom:14px">${recovery.map(c => `<code>${esc(c)}</code>`).join("")}</div>
+          <div class="recovery-grid" style="margin-bottom:12px">${recovery.map(c => `<code>${esc(c)}</code>`).join("")}</div>
+          <div style="display:flex;gap:8px;margin-bottom:12px">
+            <button class="ctl sm" type="button" id="setup-rc-copy" style="flex:1">Copy codes</button>
+            <button class="ctl sm" type="button" id="setup-rc-dl" style="flex:1">Download .txt</button>
+          </div>
           <button class="ctl primary auth-submit" type="button" id="setup-mfa-done">Enter Finora →</button>
         </div>`;
     } else {
@@ -617,6 +662,16 @@ function bindAuthPaneEvents(scope, mode, extra) {
       }
     };
 
+    const setupRcCopy = document.getElementById("setup-rc-copy");
+    if (setupRcCopy && extra.recovery) setupRcCopy.onclick = async () => {
+      const ok = await copyTextSafe(extra.recovery.join("\n"));
+      setupRcCopy.textContent = ok ? "Copied ✓" : "Select & copy";
+    };
+    const setupRcDl = document.getElementById("setup-rc-dl");
+    if (setupRcDl && extra.recovery) setupRcDl.onclick = () => {
+      downloadRecoveryCodesTxt(extra.recovery);
+      setupRcDl.textContent = "Downloaded ✓";
+    };
     const smDone = document.getElementById("setup-mfa-done");
     if (smDone) smDone.onclick = async () => { showWorkspaceShell(); await loadAll(); };
 
@@ -986,13 +1041,22 @@ function computeTodos() {
     });
   }
 
-  const txDone = (s.transaction_count || 0) > 0 || (state.accountsList?.length || 0) > 0;
+  const eb = state.integrations?.enable_banking || {};
+  const et = state.integrations?.etoro || {};
+  const connDone = Boolean(
+    eb.configured
+    || (eb.active_sessions || 0) > 0
+    || et.configured
+    || (s.transaction_count || 0) > 0
+    || (state.accountsList?.length || 0) > 0
+    || (state.dashboard?.accounts?.length || 0) > 0
+  );
   const prefsDone = localStorage.getItem("finora_prefs_reviewed") === "1" || (state.settings?.month_start_day || 1) !== 1;
   const mfaDone = Boolean(state.authStatus?.mfa_enabled);
   const backupDone = Boolean(state.backupStatus?.backup_public_key);
   const setupItems = [
     { done: prefsDone, title: "Confirm currency & payday", sub: `${state.settings?.base_currency || "EUR"} · cycle day ${state.settings?.month_start_day || 1}`, nav: "general", cta: "Open" },
-    { done: txDone, title: "Add or import transactions", sub: "Upload a CSV statement or link a bank", nav: "accounts", cta: "Add" },
+    { done: connDone, title: "Connect a bank or add transactions", sub: eb.configured ? "Enable Banking connected" : "Link Enable Banking, eToro, or add manually", nav: "accounts", cta: "Connect" },
     { done: mfaDone, title: "Turn on 2-step login (2FA)", sub: "Adds a 6-digit phone authenticator check", nav: "settings", cta: "Set up" },
     { done: backupDone, title: "Save a backup recovery key", sub: "Protect against losing this computer", nav: "settings", cta: "Create" },
   ];
@@ -1192,10 +1256,10 @@ function renderDashboard() {
     return `
       <div class="card onboarding">
         <h2>Welcome to ${BRAND_NAME}</h2>
-        <p>Start by adding a transaction, importing a CSV export from your bank, or recording your current cash and investments.</p>
+        <p>Start by connecting your bank, adding a transaction, or recording your current cash and investments.</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
           <button class="ctl primary" id="onb-add-tx" type="button">+ Add transaction</button>
-          <button class="ctl" data-nav="accounts" type="button">Import CSV</button>
+          <button class="ctl" data-nav="accounts" type="button">Connect bank</button>
           <button class="ctl" data-nav="wealthAccounts" type="button">Add cash / debt</button>
           <button class="ctl" data-nav="holdings" type="button">Add holding</button>
         </div>
@@ -1684,7 +1748,7 @@ function renderAnalytics() {
       <p>Import a CSV statement, connect your bank, or add a transaction to unlock monthly trend, category donut, daily pace, weekday rhythm, and merchant charts.</p>
       <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
         <button class="ctl primary" type="button" id="an-empty-add">+ Add transaction</button>
-        <button class="ctl" type="button" data-nav="accounts">Import CSV</button>
+        <button class="ctl" type="button" data-nav="accounts">Connect bank</button>
       </div>
     </div>` : `
       <div class="card" style="margin-bottom:16px">
@@ -1995,12 +2059,9 @@ function renderAccounts() {
             ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
           </div>
         </div>`).join("") : `
-          <div class="guide-box" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-            <div>
-              <strong>No bank or broker linked yet</strong>
-              <p class="tx-sub" style="margin:3px 0 0">Most people start with a simple CSV export from their bank. You can connect automatically anytime.</p>
-            </div>
-            <button class="ctl sm" type="button" id="btn-quick-csv">Import CSV</button>
+          <div class="guide-box">
+            <strong>No bank or broker linked yet</strong>
+            <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Add connection</strong> to connect your bank with Enable Banking or link your eToro portfolio.</p>
           </div>
         `}
         ${state.aspsps.length ? `<div class="inline-form" style="margin-top:12px;margin-bottom:0">
@@ -3107,17 +3168,17 @@ function bindEvents() {
     "Add a connection",
     "Choose how you want to bring transactions or holdings into Finora",
     `<div class="stack" style="gap:10px">
-      <button type="button" class="event-card" id="pick-conn-csv" style="text-align:left;padding:12px 14px">
-        <strong>Import CSV statement</strong>
-        <div class="tx-sub">Recommended — upload an export from any bank in seconds</div>
-      </button>
       <button type="button" class="event-card" id="pick-conn-eb" style="text-align:left;padding:12px 14px">
         <strong>Bank sync (Enable Banking)</strong>
-        <div class="tx-sub">Automatic European bank sync using your own developer key</div>
+        <div class="tx-sub">Recommended — automatic European bank sync</div>
       </button>
       <button type="button" class="event-card" id="pick-conn-et" style="text-align:left;padding:12px 14px">
         <strong>eToro portfolio (read-only)</strong>
         <div class="tx-sub">Sync stock, ETF, and crypto holdings</div>
+      </button>
+      <button type="button" class="event-card" id="pick-conn-csv" style="text-align:left;padding:12px 14px">
+        <strong>Upload CSV file (manual)</strong>
+        <div class="tx-sub">Optional fallback if your bank isn't supported</div>
       </button>
     </div>`,
     () => {
@@ -3528,9 +3589,25 @@ function bindEvents() {
                 `<div class="stack" style="gap:12px">
                   <div class="banner warn">These codes are shown <strong>only once</strong>. Store them in a password manager.</div>
                   <div class="recovery-grid">${res.recovery_codes.map(c => `<code>${esc(c)}</code>`).join("")}</div>
-                  <div style="display:flex;justify-content:flex-end"><button class="ctl primary" type="button" id="rc-done">Done</button></div>
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
+                    <div style="display:flex;gap:8px">
+                      <button class="ctl sm" type="button" id="rc-copy">Copy codes</button>
+                      <button class="ctl sm" type="button" id="rc-dl">Download .txt</button>
+                    </div>
+                    <button class="ctl primary" type="button" id="rc-done">Done</button>
+                  </div>
                 </div>`,
                 () => {
+                  const cpBtn = document.getElementById("rc-copy");
+                  if (cpBtn) cpBtn.onclick = async () => {
+                    const ok = await copyTextSafe(res.recovery_codes.join("\n"));
+                    toast(ok ? "Recovery codes copied" : "Select and copy the codes manually");
+                  };
+                  const dlBtn = document.getElementById("rc-dl");
+                  if (dlBtn) dlBtn.onclick = () => {
+                    downloadRecoveryCodesTxt(res.recovery_codes);
+                    toast("Recovery codes saved as .txt");
+                  };
                   document.getElementById("rc-done").onclick = async () => { closeActionDialog(); await loadAll(); };
                 },
               );
