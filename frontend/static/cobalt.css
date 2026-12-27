@@ -371,20 +371,41 @@ pre.json-box { background: var(--bg); border: 1px solid var(--line); border-radi
   .search-actions .input { width: 100%; min-width: 0; flex: 1; }
   .search-actions .select { flex: 1; min-width: 120px; }
 
-  /* Compact 2-column KPI grid brings charts/ruler above the fold */
-  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px !important; }
-  .kpi-card { padding: 12px 13px; }
+  /* Borderless tonal KPI sheet & airy white mobile canvas */
+  html, body { background: #ffffff; }
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+    padding: 13px 15px;
+    background: var(--surface);
+    border-radius: var(--radius-lg);
+    margin-bottom: 14px !important;
+  }
+  .kpi-card { background: transparent; border: 0; border-radius: 0; padding: 0; box-shadow: none; }
   .kpi-card .kpi-label { font-size: 11.5px; margin-bottom: 3px; }
   .kpi-card .kpi-val { font-size: 19px; }
-  .kpi-card .kpi-sub { font-size: 11px; margin-top: 3px; }
-  .kpi-span-mobile { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+  .kpi-card .kpi-sub { font-size: 11px; margin-top: 2px; }
+  .kpi-span-mobile {
+    grid-column: 1 / -1;
+    display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 10px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(15, 28, 46, 0.08);
+  }
   .kpi-span-mobile .kpi-label, .kpi-span-mobile .kpi-sub { margin: 0; }
 
-  /* Softer mobile card rhythm (less visual box noise) */
-  .card { padding: 14px 15px; border-color: rgba(15, 28, 46, 0.07); }
-  .stack { gap: 12px; }
-  .overview-grid, .grid-2 { gap: 12px; }
-  .tx-list-card, .hold-list-card { padding: 4px 14px !important; }
+  /* Lightweight borderless section rhythm on mobile */
+  .card {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .card.onboarding { background: var(--surface); border-radius: var(--radius-lg); padding: 24px 16px; border-bottom: 0; }
+  .card:last-child { border-bottom: 0; }
+  .stack { gap: 8px; }
+  .overview-grid, .grid-2 { gap: 8px; }
+  .tx-list-card, .hold-list-card { padding: 4px 0 !important; }
   .budget-row { grid-template-columns: 104px 1fr 74px; gap: 8px; }
   .trip-tx-row { flex-wrap: nowrap; align-items: flex-start; }
   .trip-tx-row .switch { flex: 1; min-width: 0; align-items: flex-start; }
