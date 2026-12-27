@@ -1,0 +1,24 @@
+[package]
+name = "finance-os-app"
+version = "0.2.0"
+description = "Finance OS — macOS desktop & Android remote-sync client"
+edition = "2021"
+license = "MIT"
+
+[lib]
+name = "finance_os_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Embed the full encrypted Rust backend on macOS/desktop only.
+# Android/iOS stay ultra-lightweight thin clients syncing over LAN / Tailscale.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+finance-os-server = { path = "../../backend-rust" }
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }

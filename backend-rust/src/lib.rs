@@ -11,3 +11,48 @@ pub mod rules;
 pub mod scheduler;
 pub mod trip_report;
 pub mod wealth;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+/// Starts the embedded Finance OS HTTP API server (reused by CLI binary and Tauri desktop app).
+pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
+    let keyring = crypto::Keyring::load_or_init(
+        config.master_key_env.as_deref(),
+        config.passphrase_env.as_deref(),
+        &config.master_key_file,
+    )?;
+    db::initialize(&config.database_path).map_err(|e| e.message)?;
+    db::harden_db_permissions(&config.database_path);
+
+    if !config.is_loopback_bind() && config.api_token.is_none() {
+        eprintln!(
+            "[finance-os] WARNING: bound to non-loopback {} without FINANCE_API_TOKEN set! Set FINANCE_API_TOKEN before exposing on LAN/Tailscale.",
+            config.bind_host
+        );
+    }
+
+    let addr: SocketAddr = format!("{}:{}", config.bind_host, config.port)
+        .parse()
+        .map_err(|e| format!("invalid bind address: {e}"))?;
+
+    println!(
+        "Finance OS (Rust) listening on http://{} | db={} | key={} ({}) | auth={}",
+        addr,
+        config.database_path.display(),
+        keyring.key_source,
+        keyring.key_fingerprint,
+        config.api_token.is_some()
+    );
+
+    let state = Arc::new(routes::AppState { config, keyring });
+    scheduler::spawn_scheduler(state.clone());
+    let app = routes::build_router(state);
+
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("bind failed on {addr}: {e}"))?;
+    axum::serve(listener, app)
+        .await
+        .map_err(|e| format!("server error: {e}"))
+}

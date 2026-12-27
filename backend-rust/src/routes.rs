@@ -124,6 +124,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/backups/restore", post(backup_restore))
         // Access Audit Log
         .route("/access-log", get(list_access_log))
+        .route("/sync-info", get(get_sync_info))
         .route_layer(middleware::from_fn_with_state(state.clone(), optional_auth_middleware));
 
     Router::new()
@@ -131,12 +132,61 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .nest("/api", api)
         .fallback(get(serve_static))
         .layer(RequestBodyLimitLayer::new(12 * 1024 * 1024))
-        .layer(middleware::from_fn(security_headers_middleware))
+        .layer(middleware::from_fn_with_state(state.clone(), security_headers_middleware))
         .with_state(state)
 }
 
-async fn security_headers_middleware(req: Request, next: Next) -> Response {
+fn origin_allowed(origin: &str, configured: &[String]) -> bool {
+    if matches!(
+        origin,
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+    if origin.starts_with("http://127.0.0.1:")
+        || origin.starts_with("http://localhost:")
+        || origin == "http://127.0.0.1"
+        || origin == "http://localhost"
+    {
+        return true;
+    }
+    configured.iter().any(|allowed| allowed == "*" || allowed == origin)
+}
+
+async fn security_headers_middleware(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
     let is_api = req.uri().path().starts_with("/api/");
+    let req_origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.to_string());
+    let cors_origin = req_origin
+        .as_deref()
+        .filter(|o| origin_allowed(o, &state.config.allowed_origins))
+        .and_then(|o| HeaderValue::from_str(o).ok());
+
+    if is_api && req.method() == axum::http::Method::OPTIONS {
+        let mut res = StatusCode::NO_CONTENT.into_response();
+        let headers = res.headers_mut();
+        if let Some(val) = cors_origin {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Authorization, Content-Type"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+            );
+            headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        }
+        return res;
+    }
+
     let mut res = next.run(req).await;
     let headers = res.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
@@ -151,8 +201,30 @@ async fn security_headers_middleware(req: Request, next: Next) -> Response {
     if is_api {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store, max-age=0"));
         headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+        if let Some(val) = cors_origin {
+            headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_HEADERS,
+                HeaderValue::from_static("Authorization, Content-Type"),
+            );
+            headers.insert(
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                HeaderValue::from_static("GET, POST, PUT, DELETE, OPTIONS"),
+            );
+            headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        }
     }
     res
+}
+
+async fn get_sync_info(State(state): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "bind_host": state.config.bind_host,
+        "port": state.config.port,
+        "remote_exposed": !state.config.is_loopback_bind(),
+        "auth_enabled": state.config.api_token.is_some(),
+        "allowed_origins": state.config.allowed_origins,
+    }))
 }
 
 async fn optional_auth_middleware(

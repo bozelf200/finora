@@ -299,6 +299,25 @@ pre.json-box { background: var(--bg); border: 1px solid var(--line); border-radi
 
 .mobile-kpi-strip { display: none; }
 .search-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.connect-card { max-width: 520px; margin: 28px auto; }
+
+/* macOS Tauri Desktop App Native Refinements */
+html.is-mac-app body { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
+html.is-mac-app .sidebar {
+  padding-top: 44px; /* Clear macOS overlay traffic lights */
+  user-select: none;
+  -webkit-user-select: none;
+}
+html.is-mac-app .brand { cursor: default; }
+html.is-mac-app .nav-btn,
+html.is-mac-app .ws-tab,
+html.is-mac-app .tab,
+html.is-mac-app .ctl { user-select: none; -webkit-user-select: none; }
+html.is-mac-app .content { padding-top: 26px; }
+html.is-mac-app ::-webkit-scrollbar { width: 8px; height: 8px; }
+html.is-mac-app ::-webkit-scrollbar-thumb { background: rgba(15, 28, 46, 0.16); border-radius: 99px; border: 2px solid transparent; background-clip: content-box; }
+html.is-mac-app ::-webkit-scrollbar-thumb:hover { background: rgba(15, 28, 46, 0.28); background-clip: content-box; }
+html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 
 @media (max-width: 1020px) {
   .app { grid-template-columns: 1fr; overflow-x: hidden; }

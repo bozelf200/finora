@@ -37,6 +37,30 @@ Run the Rust unit and integration tests:
 make test
 ```
 
+### macOS Desktop App & Android Remote-Sync Client (Tauri 2)
+
+`tauri-app/` reuses the exact same Cobalt Studio frontend (`frontend/static/`) for both platforms:
+
+- **macOS (`Finance OS.app`)** embeds `backend-rust` in-process (dedicated port `17420`, persistent DB under `~/Library/Application Support/com.financeos.ledger/`), features an overlay titlebar with traffic-light clearance, drag regions, and keyboard shortcuts (`⌘1–⌘5` workspaces, `⌘N` add transaction, `⌘R` sync all).
+- **Android (`app-universal-debug.apk`)** is a lightweight thin client (zero SQLite cross-compile bloat) that connects to your Mac or Docker Rust backend over **LAN or Tailscale**, with optional constant-time Bearer token auth (`FINANCE_API_TOKEN`) and a built-in **Server connection** screen.
+
+```bash
+# Build macOS desktop app
+make mac-app
+
+# Build Android debug APK (requires JDK 17 + Android SDK + NDK)
+make android-apk
+```
+
+To sync your phone with your Mac host securely:
+
+1. Start the host with a token and Tailscale/LAN bind:
+   ```bash
+   FINANCE_BIND_HOST=0.0.0.0 FINANCE_PORT=17420 FINANCE_API_TOKEN="<strong-random-token>" make rust-run
+   ```
+2. Install the APK on your Android phone (via `adb install` or file copy).
+3. Enter `http://<mac-lan-or-tailscale-ip>:17420` and your `FINANCE_API_TOKEN` on the **Connect to Finance OS** screen (also editable under `Settings → Security & workspace`).
+
 ### Docker
 
 ```bash

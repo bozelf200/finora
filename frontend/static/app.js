@@ -123,17 +123,115 @@ function toast(msg) {
   toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
 }
 
+const IS_TAURI = Boolean(window.__TAURI_INTERNALS__ || location.protocol === "tauri:" || location.hostname === "tauri.localhost");
+const IS_MAC_APP = (IS_TAURI && /Macintosh|Mac OS X/i.test(navigator.userAgent)) || new URLSearchParams(location.search).get("mac") === "1";
+if (IS_MAC_APP) document.documentElement.classList.add("is-mac-app");
+
+function getApiBase() {
+  return (localStorage.getItem("finance_os_api_base") || "").trim().replace(/\/+$/, "");
+}
+function getApiToken() {
+  return (localStorage.getItem("finance_os_api_token") || "").trim();
+}
+function isRemoteShellUnconfigured() {
+  return (location.protocol === "tauri:" || location.hostname === "tauri.localhost") && !getApiBase();
+}
+
 async function api(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
+  const base = getApiBase();
+  const token = getApiToken();
+  const headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(`${base}${url}`, { ...opts, headers });
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401) {
+    const err = new Error(data.error || "API token required");
+    err.status = 401;
+    throw err;
+  }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
 }
 
+function renderServerConnectScreen(errMsg = "") {
+  document.getElementById("sidebar").innerHTML = `
+    <div class="brand" data-tauri-drag-region><span class="brand-mark">€</span><span>Finance OS</span></div>
+    <div class="anchor-foot" style="margin-top:auto">
+      <div class="anchor-lbl">Encrypted remote sync</div>
+      <span class="enc-pill">AES-256-GCM · Tailscale / LAN</span>
+    </div>`;
+  document.getElementById("topbar").innerHTML = `<div data-tauri-drag-region><h1>Connect to Finance OS</h1><p>Link this device to your Mac or Docker Rust backend</p></div>`;
+  document.getElementById("ws-tabs").innerHTML = "";
+  document.getElementById("view").innerHTML = `
+    <div class="card connect-card">
+      <h2>Server connection</h2>
+      <p class="tx-sub" style="margin:0 0 14px">Enter the LAN or Tailscale URL of your Finance OS Rust backend (for example <code>http://192.168.1.50:17420</code> or <code>https://my-mac.tailnet.ts.net</code>).</p>
+      ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+      <form id="connect-server-form" class="stack" style="gap:12px">
+        <label class="field">Server URL<input name="base" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required></label>
+        <label class="field">API Token (optional unless enabled on host)<input name="token" type="password" placeholder="Paste FINANCE_API_TOKEN" value="${esc(getApiToken())}"></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="ctl primary" type="submit">Test &amp; connect</button>
+          ${getApiBase() ? `<button class="ctl ghost" type="button" id="connect-clear-btn">Reset</button>` : ""}
+        </div>
+      </form>
+      <div class="tx-sub" style="margin-top:14px">Tip: keep data strictly private by running Tailscale on both your Mac and Android phone, and setting <code>FINANCE_API_TOKEN</code> on the host.</div>
+    </div>`;
+  document.getElementById("connect-server-form").onsubmit = async e => {
+    e.preventDefault();
+    const base = e.target.base.value.trim().replace(/\/+$/, "");
+    const token = e.target.token.value.trim();
+    try {
+      const headers = token ? { Authorization: `Bearer ${token}` } : {};
+      const res = await fetch(`${base}/api/health`, { headers });
+      if (!res.ok) throw new Error(`Server responded HTTP ${res.status}`);
+      const h = await res.json();
+      if (h.status !== "ok") throw new Error("Endpoint is not a Finance OS server");
+      localStorage.setItem("finance_os_api_base", base);
+      if (token) localStorage.setItem("finance_os_api_token", token);
+      else localStorage.removeItem("finance_os_api_token");
+      toast(`Connected (${h.key_fingerprint || "ok"})`);
+      await loadAll();
+    } catch (err) {
+      renderServerConnectScreen(err.message || "Could not reach server");
+    }
+  };
+  const clr = document.getElementById("connect-clear-btn");
+  if (clr) clr.onclick = () => {
+    localStorage.removeItem("finance_os_api_base");
+    localStorage.removeItem("finance_os_api_token");
+    renderServerConnectScreen();
+  };
+}
+
+async function downloadAuthenticatedPdf(eventId) {
+  try {
+    const base = getApiBase();
+    const token = getApiToken();
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${base}/api/events/${eventId}/report.pdf`, { headers });
+    if (!res.ok) throw new Error(`PDF download failed (${res.status})`);
+    const disp = res.headers.get("content-disposition") || "";
+    const match = disp.match(/filename="([^"]+)"/i);
+    const filename = match ? match[1] : `trip-${eventId}-summary.pdf`;
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast(`Downloaded ${filename}`);
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
 async function loadAll() {
+  if (isRemoteShellUnconfigured()) {
+    renderServerConnectScreen();
+    return;
+  }
   try {
     const q = new URLSearchParams();
     const txq = new URLSearchParams();
@@ -191,8 +289,14 @@ async function loadAll() {
     }
     render();
   } catch (err) {
+    if (err.status === 401 || isRemoteShellUnconfigured()) {
+      renderServerConnectScreen(err.message);
+      return;
+    }
     toast(err.message);
-    document.getElementById("view").innerHTML = `<div class="card"><h2>Backend unavailable</h2><p class="tx-sub">${esc(err.message)}</p></div>`;
+    document.getElementById("view").innerHTML = `<div class="card"><h2>Backend unavailable</h2><p class="tx-sub">${esc(err.message)}</p>${getApiBase() ? `<button class="ctl sm" id="retry-connect-btn" type="button" style="margin-top:10px">Change server URL</button>` : ""}</div>`;
+    const rc = document.getElementById("retry-connect-btn");
+    if (rc) rc.onclick = () => renderServerConnectScreen();
   }
 }
 
@@ -255,7 +359,7 @@ function renderChrome() {
   ];
 
   document.getElementById("sidebar").innerHTML = `
-    <div class="brand"><span class="brand-mark">€</span><span>Finance OS</span></div>
+    <div class="brand" data-tauri-drag-region><span class="brand-mark">€</span><span>Finance OS</span></div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">
       <div><span class="anchor-lbl">Cashflow</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
       <div><span class="anchor-lbl">Budget</span><strong class="num">${pct.toFixed(0)}%</strong></div>
@@ -300,7 +404,7 @@ function renderChrome() {
       : `${periodText} · cycle starts day ${startDay}`)
     : sub;
   document.getElementById("topbar").innerHTML = `
-    <div><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
+    <div data-tauri-drag-region><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
       ${showFilters ? `
         <span class="seg-toggle" role="group" aria-label="Date mode">
@@ -606,7 +710,7 @@ function renderTravel() {
         ${ev ? `
           <h3><span>${esc(ev.name)} <span class="sub">${esc(ev.date_from)} → ${esc(ev.date_to)}</span></span>
             <span style="display:flex;gap:8px;flex-wrap:wrap">
-              <a class="ctl sm" href="/api/events/${ev.id}/report.pdf" download>Download PDF</a>
+              <button class="ctl sm" type="button" data-pdf-ev="${ev.id}">Download PDF</button>
               <button class="ctl sm" id="ev-complete" type="button">${ev.is_completed ? "Completed ✓" : "Mark complete"}</button>
               <button class="ctl sm danger" id="ev-delete" type="button">Delete</button>
             </span>
@@ -1000,7 +1104,7 @@ function renderWorkspaceSettings() {
         </form>
       </div>
     </div>
-    <div class="grid-2">
+    <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Encrypted backup (.fosbak)</h3>
         <p class="tx-sub" style="margin:0 0 10px">Exports an atomic SQLite snapshot encrypted with Argon2id + AES-256-GCM.</p>
@@ -1016,6 +1120,16 @@ function renderWorkspaceSettings() {
         <h3>Recent access log</h3>
         ${state.accessLog.slice(0, 6).map(a => `<div class="list-row"><span class="tx-sub">${esc(a.visited_at.slice(0, 19).replace("T", " "))}</span><span class="tx-sub">${esc(a.path)}</span></div>`).join("") || `<p class="tx-sub">No entries yet.</p>`}
       </div>
+    </div>
+    <div class="card">
+      <h3>Server connection &amp; sync <span class="sub">LAN / Tailscale · Android &amp; remote clients</span></h3>
+      <form id="ws-conn-form" class="inline-form" style="margin-bottom:8px">
+        <input name="base" type="url" placeholder="Same origin (local host)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
+        <input name="token" type="password" placeholder="Bearer token (optional)" value="${esc(getApiToken())}" style="flex:1;min-width:170px">
+        <button class="ctl sm primary" type="submit">Save &amp; reconnect</button>
+        <button class="ctl sm ghost" id="ws-conn-clear" type="button">Use local</button>
+      </form>
+      <div class="tx-sub">Current endpoint: <code>${esc(getApiBase() || location.origin)}</code> · Shortcuts on Mac app: <code>⌘1–⌘5</code> workspaces, <code>⌘N</code> add tx, <code>⌘R</code> sync all.</div>
     </div>
   `;
 }
@@ -1361,6 +1475,7 @@ function bindEvents() {
     };
   });
   const ec = document.getElementById("ev-complete"); if (ec) ec.onclick = async () => { await api(`/api/events/${state.selectedEventId}/complete`, { method: "POST" }); toast("Marked completed"); await loadAll(); };
+  document.querySelectorAll("[data-pdf-ev]").forEach(b => { b.onclick = () => downloadAuthenticatedPdf(Number(b.dataset.pdfEv)); });
   const ed = document.getElementById("ev-delete"); if (ed) ed.onclick = async () => { await api(`/api/events/${state.selectedEventId}`, { method: "DELETE" }); state.selectedEventId = null; toast("Event deleted"); await loadAll(); };
   document.querySelectorAll("[data-ev-cb]").forEach(cb => {
     cb.onchange = async () => {
@@ -1646,6 +1761,26 @@ function bindEvents() {
     toast("Preferences saved"); await loadAll();
   };
 
+  const wsConn = document.getElementById("ws-conn-form");
+  if (wsConn) wsConn.onsubmit = async e => {
+    e.preventDefault();
+    const base = wsConn.elements.base.value.trim().replace(/\/+$/, "");
+    const token = wsConn.elements.token.value.trim();
+    if (base) localStorage.setItem("finance_os_api_base", base);
+    else localStorage.removeItem("finance_os_api_base");
+    if (token) localStorage.setItem("finance_os_api_token", token);
+    else localStorage.removeItem("finance_os_api_token");
+    toast("Connection updated");
+    await loadAll();
+  };
+  const wsClear = document.getElementById("ws-conn-clear");
+  if (wsClear) wsClear.onclick = async () => {
+    localStorage.removeItem("finance_os_api_base");
+    localStorage.removeItem("finance_os_api_token");
+    toast("Switched to local host");
+    await loadAll();
+  };
+
   /* Encrypted backup */
   const be = document.getElementById("bak-export-btn");
   if (be) be.onclick = async () => {
@@ -1736,6 +1871,25 @@ document.getElementById("tx-delete-btn").onclick = async () => {
   closeDrawers(); toast("Transaction deleted"); await loadAll();
 };
 
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawers(); });
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") { closeDrawers(); return; }
+  if (!(e.metaKey || (IS_MAC_APP && e.ctrlKey))) return;
+  const tag = (e.target?.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return;
+  const navMap = { "1": "dashboard", "2": "transactions", "3": "budget", "4": "wealth", "5": "settings" };
+  if (navMap[e.key] && state.dashboard) {
+    e.preventDefault();
+    state.page = navMap[e.key];
+    render();
+  } else if (e.key.toLowerCase() === "n" && state.dashboard) {
+    e.preventDefault();
+    openAddTxModal();
+  } else if (e.key.toLowerCase() === "r" && IS_MAC_APP && state.dashboard) {
+    e.preventDefault();
+    const sa = document.getElementById("btn-sync-all");
+    if (sa) sa.click();
+    else loadAll();
+  }
+});
 
 loadAll();

@@ -1,4 +1,4 @@
-.PHONY: test rust-test rust-run docker-build docker-test docker-ui
+.PHONY: test rust-test rust-run docker-build docker-test docker-ui mac-app android-apk
 
 rust-test:
 	cd backend-rust && cargo test
@@ -7,6 +7,12 @@ rust-run:
 	FINANCE_FRONTEND_DIST=frontend/static FINANCE_DB_PATH=data/finance-os.sqlite cargo run --manifest-path backend-rust/Cargo.toml
 
 test: rust-test
+
+mac-app:
+	cd tauri-app && SDKROOT=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk npx tauri build --bundles app
+
+android-apk:
+	cd tauri-app && JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=$(HOME)/Library/Android/sdk NDK_HOME=$(HOME)/Library/Android/sdk/ndk/26.3.11579264 npx tauri android build --apk --debug --target aarch64
 
 docker-build:
 	docker build -t finance-os .

@@ -1,0 +1,14 @@
+{
+  "name": "finance-os-tauri",
+  "private": true,
+  "version": "0.2.0",
+  "scripts": {
+    "tauri": "tauri",
+    "dev:mac": "tauri dev",
+    "build:mac": "tauri build --bundles app,dmg",
+    "build:android": "tauri android build --apk --debug"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0"
+  }
+}
