@@ -4238,20 +4238,7 @@ function showLockScreen(reason = "Locked") {
           </svg>
         </div>
       </div>
-      <form class="lock-card" id="lock-unlock-form" autocomplete="off">
-        <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="Password" required autofocus>
-        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK key" style="margin-top:8px" required>` : ""}
-        <div class="lock-err" id="lock-err-el" role="alert"></div>
-        <button class="lock-unlock-btn" type="submit">Unlock</button>
-        <div id="lock-touchid-slot">${state.touchidAvailable && state.biometricStatus?.enabled && !needByok ? `
-          <button class="lock-touchid-btn" type="button" id="lock-touchid-btn">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 11a3 3 0 0 1 3 3c0 2.5-.6 4.8-1.5 6.8"/><path d="M9 14c0 1.8-.3 3.6-1 5.2"/><path d="M6.5 11.5A5.5 5.5 0 0 1 17.5 11c0 3.2-.8 6.2-2.2 8.8"/><path d="M4.2 13.5A8 8 0 0 1 19.8 11c0 1.4-.1 2.8-.4 4"/><path d="M12 14v.5"/></svg>
-            <span>Touch ID</span>
-          </button>` : ""}</div>
-        <div class="lock-footer" style="justify-content:center">
-          <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
-        </div>
-      </form>
+      <form class="lock-card" id="lock-unlock-form" autocomplete="off"></form>
     </div>
   `;
 
@@ -4265,13 +4252,104 @@ function showLockScreen(reason = "Locked") {
     d.textContent = c.date;
   }, 1000);
 
-  const pwEl = document.getElementById("lock-pw-input");
-  setTimeout(() => pwEl?.focus(), 120);
-
   const form = document.getElementById("lock-unlock-form");
-  const errEl = document.getElementById("lock-err-el");
+  const canTouchId = () => Boolean(state.touchidAvailable && state.biometricStatus?.enabled && !needByok);
+  let lockMode = canTouchId() ? "touchid" : "password";
+  let userTypedPw = false;
+
+  const fpIcon = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 11a3 3 0 0 1 3 3c0 2.5-.6 4.8-1.5 6.8"/><path d="M9 14c0 1.8-.3 3.6-1 5.2"/><path d="M6.5 11.5A5.5 5.5 0 0 1 17.5 11c0 3.2-.8 6.2-2.2 8.8"/><path d="M4.2 13.5A8 8 0 0 1 19.8 11c0 1.4-.1 2.8-.4 4"/><path d="M12 14v.5"/></svg>`;
+
+  const renderLockForm = (errMsg = "") => {
+    const tidReady = canTouchId();
+    if (!tidReady) lockMode = "password";
+
+    if (lockMode === "touchid") {
+      form.innerHTML = `
+        <button class="lock-unlock-btn lock-touchid-primary" type="button" id="lock-touchid-btn">
+          ${fpIcon}
+          <span>Unlock with Touch ID</span>
+        </button>
+        <div class="lock-err" id="lock-err-el" role="alert">${esc(errMsg)}</div>
+        <div class="lock-footer">
+          <button class="lock-link" type="button" id="lock-switch-pw">Use password</button>
+          <span class="lock-sep" aria-hidden="true">·</span>
+          <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
+        </div>
+      `;
+      const tidBtn = document.getElementById("lock-touchid-btn");
+      setTimeout(() => tidBtn?.focus(), 100);
+      tidBtn.onclick = async () => {
+        const errEl = document.getElementById("lock-err-el");
+        errEl.textContent = "";
+        try {
+          const invoke = window.__TAURI__?.core?.invoke;
+          if (!invoke) return;
+          tidBtn.disabled = true;
+          const unlockToken = await invoke("touchid_unlock", { account: user });
+          const res = await fetch(`${getApiBase()}/api/auth/unlock-biometric`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...authHeaders() },
+            credentials: "include",
+            body: JSON.stringify({ unlock_token: unlockToken }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            errEl.textContent = data.error || "Touch ID failed";
+            return;
+          }
+          state.authStatus.screen_locked = false;
+          state.authStatus.vault_locked = false;
+          lastActivityMs = Date.now();
+          hideLockScreen();
+          await loadAll();
+        } catch (err) {
+          const msg = String(err || "");
+          if (!msg.toLowerCase().includes("cancel")) errEl.textContent = msg;
+        } finally {
+          tidBtn.disabled = false;
+        }
+      };
+      document.getElementById("lock-switch-pw").onclick = () => {
+        lockMode = "password";
+        renderLockForm("");
+      };
+    } else {
+      form.innerHTML = `
+        <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="Password" required autofocus>
+        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK key" style="margin-top:8px" required>` : ""}
+        <div class="lock-err" id="lock-err-el" role="alert">${esc(errMsg)}</div>
+        <button class="lock-unlock-btn" type="submit">Unlock</button>
+        <div class="lock-footer">
+          ${tidReady ? `<button class="lock-link" type="button" id="lock-switch-tid">Use Touch ID</button><span class="lock-sep" aria-hidden="true">·</span>` : ""}
+          <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
+        </div>
+      `;
+      const pwEl = document.getElementById("lock-pw-input");
+      pwEl.addEventListener("input", () => { userTypedPw = true; }, { once: true });
+      setTimeout(() => pwEl?.focus(), 100);
+      const swTid = document.getElementById("lock-switch-tid");
+      if (swTid) swTid.onclick = () => {
+        lockMode = "touchid";
+        renderLockForm("");
+      };
+    }
+
+    document.getElementById("lock-signout-btn").onclick = async () => {
+      try { await fetch(`${getApiBase()}/api/auth/logout`, { method: "POST", headers: authHeaders(), credentials: "include" }); } catch {}
+      localStorage.removeItem("finance_os_session_token");
+      hideLockScreen(true);
+      renderAuthExperience("login", "");
+    };
+  };
+
   form.onsubmit = async e => {
     e.preventDefault();
+    if (lockMode === "touchid") {
+      document.getElementById("lock-touchid-btn")?.click();
+      return;
+    }
+    const errEl = document.getElementById("lock-err-el");
+    const pwEl = document.getElementById("lock-pw-input");
     errEl.textContent = "";
     const password = form.elements.password.value;
     const byok_key = form.elements.byok?.value?.trim() || null;
@@ -4288,7 +4366,7 @@ function showLockScreen(reason = "Locked") {
         form.classList.remove("shake");
         void form.offsetWidth;
         form.classList.add("shake");
-        pwEl.select();
+        pwEl?.select();
         return;
       }
       state.authStatus.screen_locked = false;
@@ -4301,41 +4379,7 @@ function showLockScreen(reason = "Locked") {
     }
   };
 
-  const bindLockTouchIdBtn = () => {
-    const tidBtn = document.getElementById("lock-touchid-btn");
-    if (!tidBtn) return;
-    tidBtn.onclick = async () => {
-      errEl.textContent = "";
-      try {
-        const invoke = window.__TAURI__?.core?.invoke;
-        if (!invoke) return;
-        tidBtn.disabled = true;
-        const unlockToken = await invoke("touchid_unlock", { account: user });
-        const res = await fetch(`${getApiBase()}/api/auth/unlock-biometric`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...authHeaders() },
-          credentials: "include",
-          body: JSON.stringify({ unlock_token: unlockToken }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          errEl.textContent = data.error || "Touch ID failed";
-          return;
-        }
-        state.authStatus.screen_locked = false;
-        state.authStatus.vault_locked = false;
-        lastActivityMs = Date.now();
-        hideLockScreen();
-        await loadAll();
-      } catch (err) {
-        const msg = String(err || "");
-        if (!msg.toLowerCase().includes("cancel")) errEl.textContent = msg;
-      } finally {
-        tidBtn.disabled = false;
-      }
-    };
-  };
-  bindLockTouchIdBtn();
+  renderLockForm("");
 
   if (!needByok && !state.touchidProbed) {
     Promise.all([
@@ -4345,24 +4389,13 @@ function showLockScreen(reason = "Locked") {
         .catch(() => null),
     ]).then(([avail, bio]) => {
       if (bio) state.biometricStatus = bio;
-      const slot = document.getElementById("lock-touchid-slot");
-      if (!slot || !isScreenLockedUi) return;
-      if (avail && state.biometricStatus?.enabled && !document.getElementById("lock-touchid-btn")) {
-        slot.innerHTML = `<button class="lock-touchid-btn" type="button" id="lock-touchid-btn">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 11a3 3 0 0 1 3 3c0 2.5-.6 4.8-1.5 6.8"/><path d="M9 14c0 1.8-.3 3.6-1 5.2"/><path d="M6.5 11.5A5.5 5.5 0 0 1 17.5 11c0 3.2-.8 6.2-2.2 8.8"/><path d="M4.2 13.5A8 8 0 0 1 19.8 11c0 1.4-.1 2.8-.4 4"/><path d="M12 14v.5"/></svg>
-          <span>Touch ID</span>
-        </button>`;
-        bindLockTouchIdBtn();
+      if (!isScreenLockedUi || !avail || !state.biometricStatus?.enabled) return;
+      if (!userTypedPw) {
+        lockMode = "touchid";
+        renderLockForm("");
       }
     }).catch(() => {});
   }
-
-  document.getElementById("lock-signout-btn").onclick = async () => {
-    try { await fetch(`${getApiBase()}/api/auth/logout`, { method: "POST", headers: authHeaders(), credentials: "include" }); } catch {}
-    localStorage.removeItem("finance_os_session_token");
-    hideLockScreen(true);
-    renderAuthExperience("login", "");
-  };
 }
 
 function hideLockScreen(instant = false) {
