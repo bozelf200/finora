@@ -126,6 +126,7 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             base_currency TEXT NOT NULL DEFAULT 'EUR',
             month_start_day INTEGER NOT NULL DEFAULT 1,
             recurring_tolerance_pct REAL NOT NULL DEFAULT 10.0,
+            backup_public_key TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
@@ -373,6 +374,12 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         );
         "#,
     )?;
+
+    // Idempotent migration for existing databases
+    let _ = conn.execute(
+        "ALTER TABLE user_settings ADD COLUMN backup_public_key TEXT NOT NULL DEFAULT ''",
+        [],
+    );
 
     // Seed clean user settings
     conn.execute(

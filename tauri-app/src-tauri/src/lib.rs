@@ -12,7 +12,7 @@ struct DiscoveredLanServer {
     version: String,
 }
 
-/// Scans the local Wi-Fi/LAN for Finance OS servers announcing `_financeos._tcp.local.`.
+/// Scans the local Wi-Fi/LAN for Finora servers announcing `_financeos._tcp.local.`.
 #[tauri::command]
 async fn discover_lan_servers() -> Result<Vec<DiscoveredLanServer>, String> {
     let out = tauri::async_runtime::spawn_blocking(|| {
@@ -55,7 +55,7 @@ async fn discover_lan_servers() -> Result<Vec<DiscoveredLanServer>, String> {
                                 .get_fullname()
                                 .split('.')
                                 .next()
-                                .unwrap_or("Finance OS")
+                                .unwrap_or("Finora")
                                 .to_string(),
                             host: info.get_hostname().trim_end_matches('.').to_string(),
                             url: format!("http://{ip}:{port}"),
@@ -163,5 +163,5 @@ pub fn run() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("error while running Finance OS");
+        .expect("error while running Finora");
 }

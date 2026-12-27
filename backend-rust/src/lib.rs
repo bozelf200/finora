@@ -18,7 +18,7 @@ pub mod wealth;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-/// Starts the embedded Finance OS HTTP API server (reused by CLI binary and Tauri desktop app).
+/// Starts the embedded 财序 · Finora HTTP API server (reused by CLI binary and Tauri desktop app).
 pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
     let keyring = crypto::Keyring::load_or_init(
         config.master_key_env.as_deref(),
@@ -40,7 +40,7 @@ pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
         .map_err(|e| format!("invalid bind address: {e}"))?;
 
     println!(
-        "Finance OS (Rust) listening on http://{} | db={} | key={} ({}) | auth={}",
+        "财序 · Finora (Rust) listening on http://{} | db={} | key={} ({}) | auth={}",
         addr,
         config.database_path.display(),
         keyring.key_source,

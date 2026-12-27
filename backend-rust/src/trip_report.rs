@@ -66,7 +66,7 @@ pub fn generate_trip_pdf(conn: &Connection, event_id: i64) -> AppResult<(String,
             rows.len()
         ),
     ));
-    p1.push_str(&pdf_text(44, 750, 9, false, "Generated locally by Finance OS (Rust)"));
+    p1.push_str(&pdf_text(44, 750, 9, false, "Generated locally by Finora (Rust)"));
 
     // KPI summary strip
     p1.push_str("0.96 0.97 0.98 rg 44 654 507 58 re f\n");

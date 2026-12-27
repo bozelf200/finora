@@ -1,4 +1,7 @@
-/* Finance OS — Cobalt Studio Production Client (Rust API v0.2) */
+/* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
+
+const BRAND_NAME = "财序 · Finora";
+const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#f2ece1"/><path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/><path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/></svg></span>`;
 
 const state = {
   page: "dashboard",
@@ -52,6 +55,7 @@ const state = {
   integrations: { enable_banking: {}, etoro: {}, recent_syncs: [], settings: {} },
   aspsps: [],
   backupStatus: null,
+  backupExportMode: "public_key",
   accessLog: [],
   csvPreview: null,
   csvContent: "",
@@ -88,7 +92,7 @@ const PAGE_META = {
 const CAPABILITIES = [
   ["Rust + Axum backend (high concurrency)", "settings"],
   ["AES-256-GCM + AAD credential encryption", "settings"],
-  ["Argon2id encrypted .fosbak backup & restore", "settings"],
+  ["X25519 public-key & Argon2id .fosbak backups", "settings"],
   ["Zero hardcoded personal/regional rules", "categorySettings"],
   ["Category CRUD & live budget sync", "categorySettings"],
   ["Merchant & regex rules with hit preview", "categorySettings"],
@@ -220,7 +224,7 @@ function showWorkspaceShell() {
 
 function authShowcaseHtml() {
   return `
-    <section class="auth-showcase" data-tauri-drag-region aria-label="Finance OS highlights">
+    <section class="auth-showcase" data-tauri-drag-region aria-label="Finora highlights">
       <div class="auth-orb a" aria-hidden="true"></div>
       <div class="auth-orb b" aria-hidden="true"></div>
       <svg class="auth-lines" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -245,7 +249,7 @@ function authShowcaseHtml() {
       </svg>
 
       <div class="auth-top-brand" data-tauri-drag-region>
-        <div class="auth-brand-row"><span class="brand-mark">€</span><span>Finance OS</span></div>
+        <div class="auth-brand-row">${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
         <span class="auth-brand-pill">Encrypted · v0.2</span>
       </div>
 
@@ -330,7 +334,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
     stepHtml = `
       <div class="auth-step-slide">
         <h1 class="auth-title">Connect to a server</h1>
-        <p class="auth-sub">${state.scanningLan ? "Looking for Finance OS on your Wi-Fi…" : "Pick a discovered server on your network, or enter its address."}</p>
+        <p class="auth-sub">${state.scanningLan ? "Looking for Finora on your Wi-Fi…" : "Pick a discovered server on your network, or enter its address."}</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
         ${foundList.length ? `<div class="stack" style="gap:8px;margin-bottom:14px">
           ${foundList.map((s, i) => `<button type="button" class="event-card" data-pick-srv="${i}" style="padding:11px 13px">
@@ -380,7 +384,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <h1 class="auth-title">Save recovery codes</h1>
           <p class="auth-sub">Store these single-use backup codes safely. They are shown only once.</p>
           <div class="recovery-grid" style="margin-bottom:14px">${recovery.map(c => `<code>${esc(c)}</code>`).join("")}</div>
-          <button class="ctl primary auth-submit" type="button" id="setup-mfa-done">Enter Finance OS →</button>
+          <button class="ctl primary auth-submit" type="button" id="setup-mfa-done">Enter Finora →</button>
         </div>`;
     } else {
       stepHtml = `
@@ -706,7 +710,7 @@ function bindAuthPaneEvents(scope, mode, extra) {
         const res = await fetch(`${base}/api/health`, { headers });
         if (!res.ok) throw new Error(`Server responded HTTP ${res.status}`);
         const h = await res.json();
-        if (h.status !== "ok") throw new Error("Endpoint is not a Finance OS server");
+        if (h.status !== "ok") throw new Error("Endpoint is not a Finora server");
         localStorage.setItem("finance_os_api_base", base);
         if (token) localStorage.setItem("finance_os_api_token", token);
         else localStorage.removeItem("finance_os_api_token");
@@ -940,7 +944,7 @@ function renderChrome() {
   ];
 
   document.getElementById("sidebar").innerHTML = `
-    <div class="brand" data-tauri-drag-region><span class="brand-mark">€</span><span>Finance OS</span></div>
+    <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">
       <div><span class="anchor-lbl">Cashflow</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
       <div><span class="anchor-lbl">Budget</span><strong class="num">${pct.toFixed(0)}%</strong></div>
@@ -1049,7 +1053,7 @@ function renderDashboard() {
   if (s.transaction_count === 0 && !state.wealth?.positions?.length && !state.wealth?.cash_accounts?.length) {
     return `
       <div class="card onboarding">
-        <h2>Welcome to Finance OS (Rust · Encrypted)</h2>
+        <h2>Welcome to ${BRAND_NAME} (Rust · Encrypted)</h2>
         <p>Your local SQLite ledger is initialized with AES-256-GCM encryption and zero hardcoded rules. Start by importing a CSV bank export, recording a transaction, or adding your cash/investment positions.</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
           <button class="ctl primary" id="onb-add-tx" type="button">+ Add transaction</button>
@@ -1756,7 +1760,7 @@ function renderWorkspaceSettings() {
         </span>
       </h3>
       ${!auth.auth_configured ? `
-        <p class="tx-sub" style="margin:0 0 10px">Create a local account to lock Finance OS with an <strong>Argon2id</strong> password and optional <strong>TOTP authenticator (MFA)</strong>.</p>
+        <p class="tx-sub" style="margin:0 0 10px">Create a local account to lock Finora with an <strong>Argon2id</strong> password and optional <strong>TOTP authenticator (MFA)</strong>.</p>
         <form id="auth-setup-form" class="inline-form" style="margin-bottom:0">
           <input name="username" placeholder="Username (e.g. admin)" minlength="2" required style="flex:1;min-width:140px">
           <input name="password" type="password" placeholder="Password (min 8 chars)" minlength="8" required style="flex:1;min-width:170px">
@@ -1832,14 +1836,38 @@ function renderWorkspaceSettings() {
     <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Encrypted backup (.fosbak)</h3>
-        <p class="tx-sub" style="margin:0 0 10px">Exports an atomic SQLite snapshot encrypted with Argon2id + AES-256-GCM.</p>
-        <div class="stack" style="gap:8px">
-          <input class="input" id="bak-pass" type="password" placeholder="Backup passphrase (min 8 chars)">
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="ctl sm primary" id="bak-export-btn" type="button">Export encrypted .fosbak</button>
-            <input type="file" id="bak-file" accept=".fosbak,.json" style="font-size:12px">
-          </div>
+        <div class="seg" style="margin-bottom:10px">
+          <button type="button" class="${state.backupExportMode === "public_key" ? "active" : ""}" data-bakmode="public_key">X25519 Public Key (v2)</button>
+          <button type="button" class="${state.backupExportMode === "passphrase" ? "active" : ""}" data-bakmode="passphrase">Passphrase (v1)</button>
         </div>
+        ${state.backupExportMode === "public_key" ? `
+          <p class="tx-sub" style="margin:0 0 8px">Encrypts with your <strong>public key</strong> (embedded in the <code>.fosbak</code> header). Restoring only needs the <code>.fosbak</code> file + your <strong>private key</strong>.</p>
+          <div class="list-row" style="margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <span class="tx-sub">Active key fingerprint</span>
+            <code>${esc(state.backupStatus?.backup_key_fingerprint || "Not configured")}</code>
+          </div>
+          <div class="stack" style="gap:8px">
+            <input class="input" id="bak-pubkey" placeholder="finora-pub:<64 hex chars>" value="${esc(state.backupStatus?.backup_public_key || "")}">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="ctl sm" id="bak-gen-kp-btn" type="button">Generate keypair</button>
+              <button class="ctl sm" id="bak-save-pub-btn" type="button">Save public key</button>
+              <button class="ctl sm primary" id="bak-export-btn" type="button">Export v2 .fosbak</button>
+            </div>
+          </div>
+        ` : `
+          <p class="tx-sub" style="margin:0 0 10px">Symmetric backup encrypted with Argon2id + AES-256-GCM using a passphrase.</p>
+          <div class="stack" style="gap:8px">
+            <input class="input" id="bak-pass" type="password" placeholder="Backup passphrase (min 8 chars)">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="ctl sm primary" id="bak-export-btn" type="button">Export v1 .fosbak</button>
+            </div>
+          </div>
+        `}
+        <div style="border-top:1px solid var(--line-soft);margin-top:12px;padding-top:10px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span class="tx-sub">Restore:</span>
+          <input type="file" id="bak-file" accept=".fosbak,.json" style="font-size:12px">
+        </div>
+        ${state.backupStatus?.dek_fingerprint ? `<div class="tx-sub" style="margin-top:8px">Note: restoring to another machine keeps all ledger data; encrypted API tokens require vault DEK <code>${esc(state.backupStatus.dek_fingerprint)}</code>.</div>` : ""}
       </div>
       <div class="card">
         <h3>Recent access log</h3>
@@ -2128,7 +2156,7 @@ function bindEvents() {
     try {
       const summary = await api("/api/ai/summary");
       document.getElementById("ai-summary-body").innerHTML = `
-        <div class="banner">This exact aggregated payload is all Finance OS ever sends to an AI provider (zero raw rows, names, or account IDs).</div>
+        <div class="banner">This exact aggregated payload is all Finora ever sends to an AI provider (zero raw rows, names, or account IDs).</div>
         <pre class="json-box">${esc(JSON.stringify(summary, null, 2))}</pre>`;
       document.getElementById("scrim").classList.add("open");
       document.getElementById("ai-drawer").classList.add("open");
@@ -2834,43 +2862,132 @@ function bindEvents() {
     await loadAll();
   };
 
-  /* Encrypted backup */
+  /* Encrypted backup (.fosbak v2 X25519 & v1 passphrase) */
+  document.querySelectorAll("[data-bakmode]").forEach(b => {
+    b.onclick = () => { state.backupExportMode = b.dataset.bakmode; render(); };
+  });
+  const genKpBtn = document.getElementById("bak-gen-kp-btn");
+  if (genKpBtn) genKpBtn.onclick = async () => {
+    try {
+      const kp = await api("/api/backups/keypair", { method: "POST" });
+      openActionDialog("New X25519 backup keypair", `Fingerprint: ${kp.fingerprint}`, `
+        <div class="stack" style="gap:10px">
+          <div class="banner warn">Save your <strong>private key</strong> now! The server <strong>never</strong> stores it — only the public key is saved for encrypting backups.</div>
+          <label class="field">Public key (saved on server &amp; embedded in .fosbak header)
+            <input readonly value="${esc(kp.public_key)}" onclick="this.select()">
+          </label>
+          <label class="field">Private key (KEEP SECRET — required to decrypt &amp; restore)
+            <input id="kp-sec-val" readonly value="${esc(kp.private_key)}" onclick="this.select()">
+          </label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ctl sm" type="button" id="kp-copy-sec">Copy private key</button>
+            <button class="ctl sm" type="button" id="kp-dl-sec">Download .key file</button>
+            <button class="ctl sm primary" type="button" id="kp-save-pub" style="margin-left:auto">Save public key</button>
+          </div>
+        </div>`, () => {
+        document.getElementById("kp-copy-sec").onclick = async () => {
+          try { await navigator.clipboard.writeText(kp.private_key); toast("Private key copied"); } catch { toast("Select and copy the key manually"); }
+        };
+        document.getElementById("kp-dl-sec").onclick = () => {
+          const blob = new Blob([kp.private_key + "\n"], { type: "text/plain" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url; a.download = `finora-backup-${kp.fingerprint}.key`; a.click();
+          URL.revokeObjectURL(url);
+          toast("Private key file downloaded");
+        };
+        document.getElementById("kp-save-pub").onclick = async () => {
+          try {
+            await api("/api/backups/public-key", { method: "PUT", body: JSON.stringify({ public_key: kp.public_key }) });
+            closeActionDialog();
+            toast("Backup public key saved");
+            await loadAll();
+          } catch (err) { toast(err.message); }
+        };
+      });
+    } catch (e) { toast(e.message); }
+  };
+  const savePubBtn = document.getElementById("bak-save-pub-btn");
+  if (savePubBtn) savePubBtn.onclick = async () => {
+    try {
+      const pub = document.getElementById("bak-pubkey").value.trim();
+      await api("/api/backups/public-key", { method: "PUT", body: JSON.stringify({ public_key: pub }) });
+      toast(pub ? "Backup public key saved" : "Backup public key cleared");
+      await loadAll();
+    } catch (e) { toast(e.message); }
+  };
   const be = document.getElementById("bak-export-btn");
   if (be) be.onclick = async () => {
     try {
-      const pass = document.getElementById("bak-pass").value;
-      const env = await api("/api/backups/export", { method: "POST", body: JSON.stringify({ passphrase: pass }) });
+      const isPub = state.backupExportMode === "public_key";
+      const payload = isPub
+        ? { mode: "public_key", public_key: (document.getElementById("bak-pubkey")?.value || "").trim() }
+        : { mode: "passphrase", passphrase: document.getElementById("bak-pass")?.value || "" };
+      const env = await api("/api/backups/export", { method: "POST", body: JSON.stringify(payload) });
       const blob = new Blob([JSON.stringify(env, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
-      a.href = url; a.download = `finance-os-${new Date().toISOString().slice(0, 10)}.fosbak`; a.click();
+      a.href = url; a.download = `finora-${new Date().toISOString().slice(0, 10)}-v${env.version}.fosbak`; a.click();
       URL.revokeObjectURL(url);
-      toast("Encrypted .fosbak downloaded");
+      toast(`Encrypted v${env.version} .fosbak downloaded`);
     } catch (e) { toast(e.message); }
   };
   const bf = document.getElementById("bak-file");
   if (bf) bf.onchange = async () => {
     const file = bf.files[0]; if (!file) return;
+    bf.value = "";
     try {
       const env = JSON.parse(await file.text());
-      const pass = document.getElementById("bak-pass").value;
-      const v = await api("/api/backups/verify", { method: "POST", body: JSON.stringify({ envelope: env, passphrase: pass }) });
-      openActionDialog("Restore encrypted backup", `${v.account_count} accounts · ${v.transaction_count} transactions verified`, `
-        <form id="f-restore" class="stack" style="gap:10px">
-          <div class="banner warn">SHA-256 verified: <code>${esc(v.sha256.slice(0, 16))}…</code>. This replaces the live SQLite database.</div>
-          <label class="field">Type RESTORE to confirm<input name="confirm" required autocomplete="off"></label>
-          <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
-        </form>`, () => {
-        document.getElementById("ad-cancel").onclick = closeActionDialog;
-        document.getElementById("f-restore").onsubmit = async e => {
-          e.preventDefault();
-          try {
-            await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ envelope: env, passphrase: pass, confirm: e.target.confirm.value }) });
-            closeActionDialog(); toast("Backup restored"); await loadAll();
-          } catch (err) { toast(err.message); }
-        };
-      });
-    } catch (err) { toast(err.message); }
+      const isV2 = env.version === 2;
+      const headerHint = isV2
+        ? `<div class="banner">Encrypted for recipient key fingerprint <code>${esc(env.recipient_key_fingerprint || "unknown")}</code>. Upload or paste only your <strong>private key</strong> (<code>finora-sec:...</code>) — no public key needed.</div>`
+        : `<div class="banner">Legacy v1 passphrase-encrypted backup (Argon2id + AES-256-GCM).</div>`;
+      const keyInput = isV2
+        ? `<label class="field">Private key (<code>finora-sec:...</code>)<input name="secret" type="password" placeholder="finora-sec:..." required autocomplete="off"></label>
+           <label class="field">Or load <code>.key</code> file<input id="bak-key-file" type="file" accept=".key,.txt" style="font-size:12px"></label>`
+        : `<label class="field">Backup passphrase<input name="secret" type="password" required autocomplete="off"></label>`;
+      openActionDialog(
+        isV2 ? "Decrypt v2 backup (X25519)" : "Decrypt v1 backup (Passphrase)",
+        `Created ${esc((env.created_at || "").slice(0, 19).replace("T", " "))}`,
+        `<form id="f-bak-verify" class="stack" style="gap:10px">
+          ${headerHint}
+          ${env.dek_fingerprint ? `<div class="tx-sub">Source vault DEK fingerprint: <code>${esc(env.dek_fingerprint)}</code></div>` : ""}
+          ${keyInput}
+          <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Verify backup</button></div>
+        </form>`,
+        () => {
+          document.getElementById("ad-cancel").onclick = closeActionDialog;
+          const kf = document.getElementById("bak-key-file");
+          if (kf) kf.onchange = async () => {
+            const f = kf.files[0]; if (!f) return;
+            document.querySelector("#f-bak-verify [name=secret]").value = (await f.text()).trim();
+          };
+          document.getElementById("f-bak-verify").onsubmit = async e => {
+            e.preventDefault();
+            const secret = e.target.secret.value.trim();
+            const creds = isV2 ? { private_key: secret } : { passphrase: secret };
+            try {
+              const v = await api("/api/backups/verify", { method: "POST", body: JSON.stringify({ envelope: env, ...creds }) });
+              openActionDialog("Restore encrypted backup", `${v.account_count} accounts · ${v.transaction_count} transactions verified`, `
+                <form id="f-restore" class="stack" style="gap:10px">
+                  <div class="banner warn">SHA-256 verified: <code>${esc(v.sha256.slice(0, 16))}…</code>. This replaces the live SQLite database.</div>
+                  <label class="field">Type RESTORE to confirm<input name="confirm" required autocomplete="off"></label>
+                  <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
+                </form>`, () => {
+                document.getElementById("ad-cancel").onclick = closeActionDialog;
+                document.getElementById("f-restore").onsubmit = async ev => {
+                  ev.preventDefault();
+                  try {
+                    await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ envelope: env, ...creds, confirm: ev.target.confirm.value }) });
+                    closeActionDialog(); toast("Backup restored"); await loadAll();
+                  } catch (err) { toast(err.message); }
+                };
+              });
+            } catch (err) { toast(err.message); }
+          };
+        },
+      );
+    } catch (err) { toast(err.message || "Invalid .fosbak file"); }
   };
 }
 

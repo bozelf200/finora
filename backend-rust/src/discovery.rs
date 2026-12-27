@@ -30,7 +30,7 @@ pub fn detect_lan_ipv4() -> Option<String> {
     }
 }
 
-/// Advertises this Finance OS backend via mDNS (`_financeos._tcp.local.`).
+/// Advertises this Finora backend via mDNS (`_financeos._tcp.local.`).
 /// Returns the daemon handle (keep alive for the lifetime of the server).
 pub fn start_mdns_advertiser(
     port: u16,
@@ -44,7 +44,7 @@ pub fn start_mdns_advertiser(
     let daemon = ServiceDaemon::new().ok()?;
     let raw_host = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("HOST"))
-        .unwrap_or_else(|_| "Finance-OS".into());
+        .unwrap_or_else(|_| "Finora".into());
     let clean_label: String = raw_host
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
@@ -52,7 +52,7 @@ pub fn start_mdns_advertiser(
         .trim_matches('-')
         .to_string();
     let label = if clean_label.is_empty() {
-        "Finance-OS".to_string()
+        "Finora".to_string()
     } else {
         clean_label.chars().take(32).collect()
     };
@@ -68,7 +68,7 @@ pub fn start_mdns_advertiser(
     props.insert("auth".to_string(), if auth_required { "1" } else { "0" }.to_string());
     props.insert("port".to_string(), port.to_string());
 
-    let instance_name = format!("Finance OS ({})", &key_fingerprint[..key_fingerprint.len().min(6)]);
+    let instance_name = format!("Finora ({})", &key_fingerprint[..key_fingerprint.len().min(6)]);
     let info = ServiceInfo::new(
         MDNS_SERVICE_TYPE,
         &instance_name,
@@ -86,7 +86,7 @@ pub fn start_mdns_advertiser(
     }
 }
 
-/// Scans the local network for Finance OS servers announcing `_financeos._tcp.local.`.
+/// Scans the local network for Finora servers announcing `_financeos._tcp.local.`.
 pub fn browse_lan_servers(timeout_ms: u64) -> Vec<DiscoveredServer> {
     let Ok(daemon) = ServiceDaemon::new() else {
         return Vec::new();
@@ -119,7 +119,7 @@ pub fn browse_lan_servers(timeout_ms: u64) -> Vec<DiscoveredServer> {
                 found.insert(
                     key,
                     DiscoveredServer {
-                        instance_name: info.get_fullname().split('.').next().unwrap_or("Finance OS").to_string(),
+                        instance_name: info.get_fullname().split('.').next().unwrap_or("Finora").to_string(),
                         host: info.get_hostname().trim_end_matches('.').to_string(),
                         url: format!("http://{ip}:{port}"),
                         ip,

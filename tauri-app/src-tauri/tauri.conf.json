@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Finance OS",
+  "productName": "Finora",
   "version": "0.2.0",
   "identifier": "com.financeos.ledger",
   "build": {
@@ -11,7 +11,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "Finance OS",
+        "title": "财序 · Finora",
         "width": 1320,
         "height": 860,
         "minWidth": 900,

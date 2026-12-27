@@ -6,9 +6,15 @@ use crate::auth::{
     replace_recovery_codes, revoke_other_sessions, revoke_session, user_count, validate_session,
     verify_mfa_or_recovery, verify_password, verify_totp_code, SESSION_COOKIE_NAME,
 };
-use crate::backups::{export_encrypted_backup, restore_encrypted_backup, verify_encrypted_backup};
+use crate::backups::{
+    export_encrypted_backup, export_encrypted_backup_asymmetric, restore_encrypted_backup,
+    verify_encrypted_backup,
+};
 use crate::config::AppConfig;
-use crate::crypto::{constant_time_eq, mask_secret, EncryptedBackupEnvelope, Keyring};
+use crate::crypto::{
+    backup_key_fingerprint, constant_time_eq, generate_backup_keypair, mask_secret,
+    parse_backup_public_key, BackupKeypair, EncryptedBackupEnvelope, Keyring, BACKUP_PUB_PREFIX,
+};
 use crate::csv_import::{commit_csv, preview_csv};
 use crate::db::{normalize_key, open_connection, slugify};
 use crate::error::{AppError, AppResult};
@@ -160,8 +166,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/enable-banking/pending-accounts", get(eb_pending_accounts))
         .route("/integrations/enable-banking/confirm-mapping", post(eb_confirm_mapping))
         .route("/integrations/etoro/sync", post(etoro_sync))
-        // Passphrase-encrypted SQLite Backups (.fosbak)
+        // Encrypted SQLite Backups (.fosbak v1 passphrase & v2 X25519 public key)
         .route("/backups/status", get(backup_status))
+        .route("/backups/keypair", post(backup_generate_keypair))
+        .route("/backups/public-key", put(backup_save_public_key))
         .route("/backups/export", post(backup_export))
         .route("/backups/verify", post(backup_verify))
         .route("/backups/restore", post(backup_restore))
@@ -1087,7 +1095,7 @@ async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<V
     let active_kr = state.active_keyring();
     Ok(Json(json!({
         "cipher": "AES-256-GCM (AAD-bound)",
-        "backup_kdf": "Argon2id (m=64MiB, t=3, p=1)",
+        "backup_kdf": "X25519 + HKDF-SHA256 (v2) / Argon2id (v1)",
         "key_source": active_kr.key_source,
         "key_fingerprint": active_kr.key_fingerprint,
         "encrypted_credential_rows": enc_creds,
@@ -3235,39 +3243,157 @@ async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>
     Ok(Json(json!({ "status": "ok", "position_count": count })))
 }
 
-/* ================= Encrypted Backups (.fosbak) ================= */
+/* ================= Encrypted Backups (.fosbak v1 & v2 X25519) ================= */
 
 async fn backup_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let db_path = state.active_db_path();
     let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+    let conn = state.conn()?;
+    let pub_key: String = conn
+        .query_row("SELECT COALESCE(backup_public_key, '') FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_default();
+    let key_fp = if pub_key.trim().is_empty() {
+        String::new()
+    } else {
+        parse_backup_public_key(&pub_key)
+            .map(|b| backup_key_fingerprint(&b))
+            .unwrap_or_default()
+    };
+    let dek_fp = state.active_keyring().key_fingerprint;
     Ok(Json(json!({
         "database_path": db_path.display().to_string(),
         "database_bytes": size,
-        "format": "Encrypted .fosbak (Argon2id + AES-256-GCM)",
+        "format": "Encrypted .fosbak v2 (X25519 + AES-256-GCM) / v1 (Argon2id)",
+        "backup_public_key": pub_key,
+        "backup_key_fingerprint": key_fp,
+        "dek_fingerprint": dek_fp,
+    })))
+}
+
+async fn backup_generate_keypair() -> AppResult<Json<BackupKeypair>> {
+    // Generated ephemerally in RAM; private key is NEVER saved on the server.
+    Ok(Json(generate_backup_keypair()))
+}
+
+#[derive(Deserialize)]
+struct BackupPublicKeyInput {
+    public_key: String,
+}
+
+async fn backup_save_public_key(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<BackupPublicKeyInput>,
+) -> AppResult<Json<Value>> {
+    let raw = p.public_key.trim();
+    let (canonical, fp) = if raw.is_empty() {
+        (String::new(), String::new())
+    } else {
+        let bytes = parse_backup_public_key(raw).map_err(AppError::bad_request)?;
+        (
+            format!("{BACKUP_PUB_PREFIX}{}", hex::encode(bytes)),
+            backup_key_fingerprint(&bytes),
+        )
+    };
+    let conn = state.conn()?;
+    conn.execute(
+        "UPDATE user_settings SET backup_public_key = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+        [&canonical],
+    )?;
+    Ok(Json(json!({
+        "backup_public_key": canonical,
+        "backup_key_fingerprint": fp,
     })))
 }
 
 #[derive(Deserialize)]
-struct BackupExportInput { passphrase: String }
+struct BackupExportInput {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    passphrase: String,
+    #[serde(default)]
+    public_key: String,
+}
 
-async fn backup_export(State(state): State<Arc<AppState>>, Json(p): Json<BackupExportInput>) -> AppResult<Json<EncryptedBackupEnvelope>> {
-    let env = export_encrypted_backup(&state.active_db_path(), &p.passphrase)?;
+async fn backup_export(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<BackupExportInput>,
+) -> AppResult<Json<EncryptedBackupEnvelope>> {
+    let dek_fp = state.active_keyring().key_fingerprint;
+    let use_asymmetric = p.mode == "public_key"
+        || (p.mode.is_empty() && p.passphrase.trim().is_empty());
+    let env = if use_asymmetric {
+        let pub_key = if !p.public_key.trim().is_empty() {
+            p.public_key.trim().to_string()
+        } else {
+            let conn = state.conn()?;
+            conn.query_row(
+                "SELECT COALESCE(backup_public_key, '') FROM user_settings WHERE id = 1",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .unwrap_or_default()
+        };
+        if pub_key.trim().is_empty() {
+            return Err(AppError::bad_request(
+                "No backup public key configured. Generate or paste an X25519 public key first.",
+            ));
+        }
+        export_encrypted_backup_asymmetric(&state.active_db_path(), &pub_key, &dek_fp)?
+    } else {
+        export_encrypted_backup(&state.active_db_path(), &p.passphrase, &dek_fp)?
+    };
     Ok(Json(env))
 }
 
 #[derive(Deserialize)]
-struct BackupVerifyInput { envelope: EncryptedBackupEnvelope, passphrase: String }
+struct BackupVerifyInput {
+    envelope: EncryptedBackupEnvelope,
+    #[serde(default)]
+    passphrase: Option<String>,
+    #[serde(default)]
+    private_key: Option<String>,
+}
 
 async fn backup_verify(Json(p): Json<BackupVerifyInput>) -> AppResult<Json<Value>> {
-    let (accts, txs, hash) = verify_encrypted_backup(&p.envelope, &p.passphrase)?;
-    Ok(Json(json!({ "valid": true, "account_count": accts, "transaction_count": txs, "sha256": hash })))
+    let (accts, txs, hash) = verify_encrypted_backup(
+        &p.envelope,
+        p.passphrase.as_deref(),
+        p.private_key.as_deref(),
+    )?;
+    Ok(Json(json!({
+        "valid": true,
+        "version": p.envelope.version,
+        "account_count": accts,
+        "transaction_count": txs,
+        "sha256": hash,
+        "recipient_key_fingerprint": p.envelope.recipient_key_fingerprint,
+        "recipient_public_key": p.envelope.recipient_public_key,
+        "dek_fingerprint": p.envelope.dek_fingerprint,
+    })))
 }
 
 #[derive(Deserialize)]
-struct BackupRestoreInput { envelope: EncryptedBackupEnvelope, passphrase: String, confirm: String }
+struct BackupRestoreInput {
+    envelope: EncryptedBackupEnvelope,
+    #[serde(default)]
+    passphrase: Option<String>,
+    #[serde(default)]
+    private_key: Option<String>,
+    confirm: String,
+}
 
-async fn backup_restore(State(state): State<Arc<AppState>>, Json(p): Json<BackupRestoreInput>) -> AppResult<Json<Value>> {
-    let (accts, txs) = restore_encrypted_backup(&state.active_db_path(), &p.envelope, &p.passphrase, &p.confirm)?;
+async fn backup_restore(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<BackupRestoreInput>,
+) -> AppResult<Json<Value>> {
+    let (accts, txs) = restore_encrypted_backup(
+        &state.active_db_path(),
+        &p.envelope,
+        p.passphrase.as_deref(),
+        p.private_key.as_deref(),
+        &p.confirm,
+    )?;
     Ok(Json(json!({ "restored": true, "account_count": accts, "transaction_count": txs })))
 }
 

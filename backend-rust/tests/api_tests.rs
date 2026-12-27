@@ -127,11 +127,23 @@ fn credentials_encrypted_at_rest_and_backup_roundtrip() {
     assert!(!raw.contains(secret));
     assert!(raw.starts_with(ENC_PREFIX));
 
-    // Encrypted backup export & verify
-    let env = backups::export_encrypted_backup(&db_path, "StrongPassphrase!2026").unwrap();
-    let (accts, _txs, _sha) = backups::verify_encrypted_backup(&env, "StrongPassphrase!2026").unwrap();
+    // Encrypted backup export & verify (v1 passphrase)
+    let env = backups::export_encrypted_backup(&db_path, "StrongPassphrase!2026", "dekfp1234567").unwrap();
+    let (accts, _txs, _sha) = backups::verify_encrypted_backup(&env, Some("StrongPassphrase!2026"), None).unwrap();
     assert_eq!(accts, 0);
-    assert!(backups::verify_encrypted_backup(&env, "WrongPassphrase!").is_err());
+    assert!(backups::verify_encrypted_backup(&env, Some("WrongPassphrase!"), None).is_err());
+
+    // Encrypted backup export & verify (v2 X25519 asymmetric public key)
+    let kp = finance_os_server::crypto::generate_backup_keypair();
+    let kp_other = finance_os_server::crypto::generate_backup_keypair();
+    let env_v2 = backups::export_encrypted_backup_asymmetric(&db_path, &kp.public_key, "dekfp1234567").unwrap();
+    assert_eq!(env_v2.version, 2);
+    assert_eq!(env_v2.recipient_public_key, kp.public_key);
+    assert_eq!(env_v2.recipient_key_fingerprint, kp.fingerprint);
+    let (accts2, _txs2, _sha2) = backups::verify_encrypted_backup(&env_v2, None, Some(&kp.private_key)).unwrap();
+    assert_eq!(accts2, 0);
+    assert!(backups::verify_encrypted_backup(&env_v2, None, Some(&kp_other.private_key)).is_err());
+    assert!(backups::verify_encrypted_backup(&env_v2, None, Some(&kp.public_key)).is_err());
 
     // Sanity check AppConfig compilation
     let _cfg = AppConfig::from_env();
