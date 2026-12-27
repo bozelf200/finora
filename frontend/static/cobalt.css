@@ -1465,6 +1465,24 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 }
 .lock-unlock-btn:hover { filter: brightness(1.08); transform: translateY(-1px); }
 .lock-unlock-btn:active { transform: translateY(0); }
+.lock-touchid-btn {
+  width: 100%;
+  height: 40px;
+  margin-top: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #e8f1ff;
+  font-size: 13.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.lock-touchid-btn:hover { background: rgba(255, 255, 255, 0.14); border-color: rgba(124, 179, 255, 0.45); }
+.lock-touchid-btn:disabled { opacity: 0.6; cursor: wait; }
 .lock-footer {
   display: flex;
   justify-content: space-between;

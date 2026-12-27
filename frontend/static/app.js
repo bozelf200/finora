@@ -60,6 +60,8 @@ const state = {
   aspsps: [],
   backupStatus: null,
   networkStatus: null,
+  biometricStatus: { enabled: false, supported_for_mode: true },
+  touchidAvailable: false,
   backupExportMode: "public_key",
   accessLog: [],
   csvPreview: null,
@@ -920,12 +922,16 @@ async function loadAll() {
       history.replaceState(null, "", location.pathname);
     }
     if (state.authStatus?.auth_configured && state.authStatus?.authenticated) {
-      const [authSessions, vaultStatus] = await Promise.all([
+      const [authSessions, vaultStatus, biometricStatus, touchidAvail] = await Promise.all([
         api("/api/auth/sessions").catch(() => []),
         api("/api/vault/status").catch(() => null),
+        api("/api/auth/biometric/status").catch(() => ({ enabled: false, supported_for_mode: true })),
+        window.__TAURI__?.core?.invoke ? window.__TAURI__.core.invoke("touchid_status").catch(() => false) : Promise.resolve(false),
       ]);
       state.authSessions = authSessions;
       state.vaultStatus = vaultStatus;
+      state.biometricStatus = biometricStatus;
+      state.touchidAvailable = Boolean(touchidAvail);
     } else {
       state.authSessions = [];
       state.vaultStatus = null;
@@ -2381,6 +2387,15 @@ function renderWorkspaceSettings() {
               ${[[0, "Off"], [1, "1 min"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [60, "60 min"]].map(([v, lbl]) => `<option value="${v}" ${(state.vaultStatus?.auto_lock_minutes ?? state.authStatus?.auto_lock_minutes ?? 0) === v ? "selected" : ""}>${lbl}</option>`).join("")}
             </select>
           </div>
+          ${state.touchidAvailable ? `<div class="list-row" style="margin-top:6px;border-top:1px solid var(--line-soft);padding-top:10px;gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>Touch ID unlock ${state.biometricStatus?.enabled ? `<span class="tag ok" style="margin-left:6px">On</span>` : ""}</strong>
+              <div class="tx-sub">${state.biometricStatus?.supported_for_mode !== false ? "Unlock the lock screen with Touch ID (token stored in macOS Keychain)." : "Switch back to Standard (managed) key mode to use Touch ID."}</div>
+            </div>
+            ${state.biometricStatus?.enabled
+              ? `<button class="ctl sm ghost" id="btn-touchid-disable" type="button">Turn off</button>`
+              : `<button class="ctl sm" id="btn-touchid-enable" type="button" ${state.biometricStatus?.supported_for_mode === false ? "disabled" : ""}>Enable Touch ID</button>`}
+          </div>` : ""}
           ${state.authSessions.length ? `<div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:10px">
             <div class="tx-sub" style="margin-bottom:4px"><strong>Signed-in devices (${state.authSessions.length})</strong></div>
             ${state.authSessions.slice(0, 5).map(s => `<div class="list-row" style="padding:6px 0;gap:10px;align-items:center">
@@ -2655,6 +2670,40 @@ function bindEvents() {
       lastActivityMs = Date.now();
       toast(mins ? `Auto-lock set to ${mins} min` : "Auto-lock turned off");
     } catch (err) { toast(err.message); }
+  };
+  const btnTidOn = document.getElementById("btn-touchid-enable");
+  if (btnTidOn) btnTidOn.onclick = async () => {
+    try {
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (!invoke) return toast("Touch ID is only available inside the macOS app");
+      const user = state.authStatus?.username;
+      if (!user) return toast("Sign in first");
+      const enrolled = await api("/api/auth/biometric/enroll", {
+        method: "POST",
+        body: JSON.stringify({ device_label: "macOS Touch ID" }),
+      });
+      try {
+        await invoke("touchid_save", { account: user, token: enrolled.unlock_token });
+      } catch (kcErr) {
+        await api("/api/auth/biometric", { method: "DELETE" }).catch(() => {});
+        throw new Error(String(kcErr));
+      }
+      state.biometricStatus = { enabled: true, device_count: 1, supported_for_mode: true };
+      toast("Touch ID unlock enabled");
+      render();
+    } catch (err) { toast(err.message || String(err)); }
+  };
+  const btnTidOff = document.getElementById("btn-touchid-disable");
+  if (btnTidOff) btnTidOff.onclick = async () => {
+    try {
+      const invoke = window.__TAURI__?.core?.invoke;
+      const user = state.authStatus?.username;
+      if (invoke && user) await invoke("touchid_delete", { account: user }).catch(() => {});
+      await api("/api/auth/biometric", { method: "DELETE" });
+      state.biometricStatus = { enabled: false, device_count: 0, supported_for_mode: true };
+      toast("Touch ID unlock turned off");
+      render();
+    } catch (err) { toast(err.message || String(err)); }
   };
   const sl = document.getElementById("sidebar-logout");
   if (sl) sl.onclick = async () => {
@@ -4155,6 +4204,11 @@ function showLockScreen(reason = "Locked") {
         ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK key" style="margin-top:8px" required>` : ""}
         <div class="lock-err" id="lock-err-el" role="alert"></div>
         <button class="lock-unlock-btn" type="submit">Unlock</button>
+        ${state.touchidAvailable && state.biometricStatus?.enabled && !needByok ? `
+          <button class="lock-touchid-btn" type="button" id="lock-touchid-btn">
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 11a3 3 0 0 1 3 3c0 2.5-.6 4.8-1.5 6.8"/><path d="M9 14c0 1.8-.3 3.6-1 5.2"/><path d="M6.5 11.5A5.5 5.5 0 0 1 17.5 11c0 3.2-.8 6.2-2.2 8.8"/><path d="M4.2 13.5A8 8 0 0 1 19.8 11c0 1.4-.1 2.8-.4 4"/><path d="M12 14v.5"/></svg>
+            <span>Touch ID</span>
+          </button>` : ""}
         <div class="lock-footer" style="justify-content:center">
           <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
         </div>
@@ -4205,6 +4259,38 @@ function showLockScreen(reason = "Locked") {
       await loadAll();
     } catch {
       errEl.textContent = "Unable to reach backend";
+    }
+  };
+
+  const tidBtn = document.getElementById("lock-touchid-btn");
+  if (tidBtn) tidBtn.onclick = async () => {
+    errEl.textContent = "";
+    try {
+      const invoke = window.__TAURI__?.core?.invoke;
+      if (!invoke) return;
+      tidBtn.disabled = true;
+      const unlockToken = await invoke("touchid_unlock", { account: user });
+      const res = await fetch(`${getApiBase()}/api/auth/unlock-biometric`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        credentials: "include",
+        body: JSON.stringify({ unlock_token: unlockToken }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errEl.textContent = data.error || "Touch ID failed";
+        return;
+      }
+      state.authStatus.screen_locked = false;
+      state.authStatus.vault_locked = false;
+      lastActivityMs = Date.now();
+      hideLockScreen();
+      await loadAll();
+    } catch (err) {
+      const msg = String(err || "");
+      if (!msg.toLowerCase().includes("cancel")) errEl.textContent = msg;
+    } finally {
+      tidBtn.disabled = false;
     }
   };
 

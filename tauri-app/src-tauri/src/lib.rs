@@ -1,5 +1,109 @@
 use serde::Serialize;
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn finora_touchid_available() -> std::os::raw::c_int;
+    fn finora_touchid_save(
+        account_c: *const std::os::raw::c_char,
+        token_c: *const std::os::raw::c_char,
+        err_buf: *mut std::os::raw::c_char,
+        err_cap: usize,
+    ) -> std::os::raw::c_int;
+    fn finora_touchid_read(
+        account_c: *const std::os::raw::c_char,
+        out_buf: *mut std::os::raw::c_char,
+        out_cap: usize,
+        err_buf: *mut std::os::raw::c_char,
+        err_cap: usize,
+    ) -> std::os::raw::c_int;
+    fn finora_touchid_delete(account_c: *const std::os::raw::c_char) -> std::os::raw::c_int;
+}
+
+#[tauri::command]
+fn touchid_status() -> bool {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        return finora_touchid_available() == 1;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
+#[tauri::command]
+fn touchid_save(account: String, token: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{CStr, CString};
+        let acc = CString::new(account).map_err(|_| "Invalid account")?;
+        let tok = CString::new(token).map_err(|_| "Invalid token")?;
+        let mut err_buf = [0i8; 256];
+        let rc = unsafe { finora_touchid_save(acc.as_ptr(), tok.as_ptr(), err_buf.as_mut_ptr(), err_buf.len()) };
+        if rc == 0 {
+            return Ok(());
+        }
+        let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }.to_string_lossy().into_owned();
+        return Err(if msg.is_empty() { format!("Keychain save failed ({rc})") } else { msg });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (account, token);
+        Err("Touch ID is only available on macOS".into())
+    }
+}
+
+#[tauri::command]
+async fn touchid_unlock(account: String) -> Result<String, String> {
+    #[cfg(target_os = "macos")]
+    {
+        return tauri::async_runtime::spawn_blocking(move || {
+            use std::ffi::{CStr, CString};
+            let acc = CString::new(account).map_err(|_| "Invalid account")?;
+            let mut out_buf = [0i8; 512];
+            let mut err_buf = [0i8; 256];
+            let rc = unsafe {
+                finora_touchid_read(
+                    acc.as_ptr(),
+                    out_buf.as_mut_ptr(),
+                    out_buf.len(),
+                    err_buf.as_mut_ptr(),
+                    err_buf.len(),
+                )
+            };
+            if rc == 0 {
+                let tok = unsafe { CStr::from_ptr(out_buf.as_ptr()) }.to_string_lossy().into_owned();
+                return Ok(tok);
+            }
+            let msg = unsafe { CStr::from_ptr(err_buf.as_ptr()) }.to_string_lossy().into_owned();
+            Err(if msg.is_empty() { format!("Touch ID failed ({rc})") } else { msg })
+        })
+        .await
+        .map_err(|e| format!("Touch ID task failed: {e}"))?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = account;
+        Err("Touch ID is only available on macOS".into())
+    }
+}
+
+#[tauri::command]
+fn touchid_delete(account: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        let acc = CString::new(account).map_err(|_| "Invalid account")?;
+        unsafe { finora_touchid_delete(acc.as_ptr()); }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = account;
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 struct DiscoveredLanServer {
     instance_name: String,
@@ -148,7 +252,13 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![discover_lan_servers])
+        .invoke_handler(tauri::generate_handler![
+            discover_lan_servers,
+            touchid_status,
+            touchid_save,
+            touchid_unlock,
+            touchid_delete,
+        ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {

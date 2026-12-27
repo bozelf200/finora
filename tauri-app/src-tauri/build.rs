@@ -1,3 +1,37 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        use std::env;
+        use std::path::PathBuf;
+        use std::process::Command;
+
+        println!("cargo:rerun-if-changed=macos/touchid.m");
+        let target_os = env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+        if target_os == "macos" {
+            let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+            let obj = out_dir.join("touchid.o");
+            let lib = out_dir.join("libfinora_touchid.a");
+            let status = Command::new("xcrun")
+                .args(["clang", "-fobjc-arc", "-c", "macos/touchid.m", "-o"])
+                .arg(&obj)
+                .status()
+                .expect("failed running xcrun clang for touchid.m");
+            assert!(status.success(), "clang failed compiling macos/touchid.m");
+
+            let ar_status = Command::new("ar")
+                .args(["rcs"])
+                .arg(&lib)
+                .arg(&obj)
+                .status()
+                .expect("failed running ar");
+            assert!(ar_status.success(), "ar failed creating libfinora_touchid.a");
+
+            println!("cargo:rustc-link-search=native={}", out_dir.display());
+            println!("cargo:rustc-link-lib=static=finora_touchid");
+            println!("cargo:rustc-link-lib=framework=LocalAuthentication");
+            println!("cargo:rustc-link-lib=framework=Security");
+            println!("cargo:rustc-link-lib=framework=Foundation");
+        }
+    }
     tauri_build::build()
 }

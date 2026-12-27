@@ -14,7 +14,8 @@ use crate::backups::{
 use crate::config::AppConfig;
 use crate::crypto::{
     backup_key_fingerprint, constant_time_eq, generate_backup_keypair, mask_secret,
-    parse_backup_public_key, BackupKeypair, EncryptedBackupEnvelope, Keyring, BACKUP_PUB_PREFIX,
+    parse_backup_public_key, sha256_hex, BackupKeypair, EncryptedBackupEnvelope, Keyring,
+    BACKUP_PUB_PREFIX,
 };
 use crate::csv_import::{commit_csv, preview_csv};
 use crate::db::{normalize_key, open_connection, slugify};
@@ -193,6 +194,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/logout", post(auth_logout))
         .route("/auth/lock", post(auth_screen_lock))
         .route("/auth/unlock", post(auth_screen_unlock))
+        .route("/auth/unlock-biometric", post(auth_unlock_biometric))
+        .route("/auth/biometric/status", get(auth_biometric_status))
+        .route("/auth/biometric/enroll", post(auth_biometric_enroll))
+        .route("/auth/biometric", delete(auth_biometric_revoke))
         .route("/auth/mfa/enroll", post(auth_mfa_enroll))
         .route("/auth/mfa/confirm", post(auth_mfa_confirm))
         .route("/auth/mfa/disable", post(auth_mfa_disable))
@@ -875,6 +880,135 @@ async fn auth_screen_unlock(
         }
     }
 
+    if let Some(t) = tok.as_deref() {
+        set_session_locked(&conn, t, false);
+    }
+    Ok(Json(json!({ "screen_locked": false, "unlocked": true })))
+}
+
+async fn auth_biometric_status(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let conn = state.auth_conn()?;
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM biometric_unlock_devices WHERE user_id = ?1",
+            [user.id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let kek_mode = load_vault_meta(&conn, user.id)
+        .map(|m| m.kek_mode)
+        .unwrap_or_else(|| "managed".into());
+    Ok(Json(json!({
+        "enabled": count > 0,
+        "device_count": count,
+        "supported_for_mode": kek_mode == "managed",
+        "kek_mode": kek_mode,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BiometricEnrollInput {
+    device_label: Option<String>,
+}
+
+async fn auth_biometric_enroll(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<BiometricEnrollInput>,
+) -> AppResult<Json<Value>> {
+    let (user, tok) = current_authenticated_user(&state, &headers)?;
+    let conn = state.auth_conn()?;
+    if tok.as_deref().map(|t| is_session_locked(&conn, t)).unwrap_or(false) {
+        return Err(AppError::unauthorized("Unlock first before enrolling Touch ID"));
+    }
+    if let Some(meta) = load_vault_meta(&conn, user.id) {
+        if meta.kek_mode != "managed" {
+            return Err(AppError::bad_request(
+                "Biometric unlock currently supports Standard (managed) mode so Password/BYOK keys stay offline",
+            ));
+        }
+    }
+    let mut raw = [0u8; 32];
+    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut raw);
+    let token = hex::encode(raw);
+    let token_hash = sha256_hex(&token);
+    let label = p.device_label.unwrap_or_else(|| "macOS Touch ID".into());
+
+    // Replace previous enrollment for clean single-token rotation per user.
+    conn.execute("DELETE FROM biometric_unlock_devices WHERE user_id = ?1", [user.id])?;
+    conn.execute(
+        "INSERT INTO biometric_unlock_devices(user_id, device_label, token_hash) VALUES (?1, ?2, ?3)",
+        params![user.id, label, token_hash],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok(Json(json!({
+        "device_id": id,
+        "unlock_token": token,
+    })))
+}
+
+async fn auth_biometric_revoke(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let conn = state.auth_conn()?;
+    conn.execute("DELETE FROM biometric_unlock_devices WHERE user_id = ?1", [user.id])?;
+    Ok(Json(json!({ "enabled": false })))
+}
+
+#[derive(Deserialize)]
+struct BiometricUnlockInput {
+    unlock_token: String,
+}
+
+async fn auth_unlock_biometric(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<BiometricUnlockInput>,
+) -> AppResult<Json<Value>> {
+    let (user, tok) = current_authenticated_user(&state, &headers)?;
+    let conn = state.auth_conn()?;
+    check_lockout(&conn, user.id)?;
+    let supplied = p.unlock_token.trim();
+    if supplied.len() < 32 {
+        record_failed_attempt(&conn, user.id);
+        return Err(AppError::unauthorized("Invalid biometric token"));
+    }
+    let supplied_hash = sha256_hex(supplied);
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT id, token_hash FROM biometric_unlock_devices WHERE user_id = ?1 AND token_hash = ?2",
+            params![user.id, supplied_hash],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((dev_id, stored_hash)) = row else {
+        record_failed_attempt(&conn, user.id);
+        return Err(AppError::unauthorized("Biometric unlock token not recognized"));
+    };
+    if !constant_time_eq(&supplied_hash, &stored_hash) {
+        record_failed_attempt(&conn, user.id);
+        return Err(AppError::unauthorized("Biometric unlock failed"));
+    }
+    clear_failed_attempts(&conn, user.id);
+    let _ = conn.execute(
+        "UPDATE biometric_unlock_devices SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?1",
+        [dev_id],
+    );
+    if let Some(meta) = load_vault_meta(&conn, user.id) {
+        if meta.kek_mode == "managed" {
+            if let Ok(kr) = unwrap_user_dek(&meta, &state.keyring, None, None) {
+                state.vault_cache.store(user.id, kr);
+            }
+        } else {
+            return Err(AppError::unauthorized("Password or BYOK key required in this mode"));
+        }
+    }
     if let Some(t) = tok.as_deref() {
         set_session_locked(&conn, t, false);
     }

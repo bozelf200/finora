@@ -299,6 +299,16 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- Biometric device unlock tokens (SHA-256 hash only; plaintext sealed in OS Keychain)
+        CREATE TABLE IF NOT EXISTS biometric_unlock_devices (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            device_label TEXT NOT NULL DEFAULT 'macOS Touch ID',
+            token_hash TEXT NOT NULL UNIQUE,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            last_used_at TEXT
+        );
+
         CREATE TABLE IF NOT EXISTS auth_challenges (
             token_hash TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
