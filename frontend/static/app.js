@@ -43,6 +43,10 @@ const state = {
   events: [],
   eventDetail: null,
   goalsData: { goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } },
+  analytics: null,
+  analyticsRange: "6m",
+  analyticsIncludeTrips: false,
+  analyticsHoverCat: null,
   wealth: null,
   tax: null,
   aiStatus: { providers: [] },
@@ -65,7 +69,7 @@ const state = {
 };
 
 const WORKSPACE_TABS = {
-  activity: [["transactions", "Transactions"], ["review", "Needs review"]],
+  activity: [["transactions", "Transactions"], ["analytics", "Charts"], ["review", "Needs review"]],
   plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
   wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["taxStatements", "Tax & Statements"]],
   settings: [["accounts", "Connections & imports"], ["categorySettings", "Categories & rules"], ["aiSettings", "AI models"], ["settings", "Security & workspace"]],
@@ -74,6 +78,7 @@ const WORKSPACE_TABS = {
 const PAGE_META = {
   dashboard: ["Overview", "Monthly cashflow, budget ruler, and portfolio status"],
   transactions: ["Activity", "Search, filter, split, and organize booked transactions"],
+  analytics: ["Activity", "Income vs. spend trends, categories, daily rhythm, and top merchants"],
   review: ["Activity", "Resolve uncategorized rows, refunds, and internal transfers"],
   budget: ["Plan", "Category limits and fixed recurring floor"],
   subscriptions: ["Plan", "Recurring items detected statistically by percentage tolerance"],
@@ -94,6 +99,7 @@ const CAPABILITIES = [
   ["AES-256-GCM + AAD credential encryption", "settings"],
   ["X25519 public-key & Argon2id .fosbak backups", "settings"],
   ["Zero hardcoded personal/regional rules", "categorySettings"],
+  ["Multi-chart spending & cashflow analytics", "analytics"],
   ["Category CRUD & live budget sync", "categorySettings"],
   ["Merchant & regex rules with hit preview", "categorySettings"],
   ["Split transactions (atomic sum check)", "transactions"],
@@ -110,7 +116,7 @@ const CAPABILITIES = [
 ];
 
 function workspaceOf(p) {
-  if (["transactions", "review"].includes(p)) return "activity";
+  if (["transactions", "analytics", "review"].includes(p)) return "activity";
   if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "taxStatements"].includes(p)) return "wealth";
   if (["accounts", "categorySettings", "aiSettings", "settings"].includes(p)) return "settings";
@@ -801,7 +807,7 @@ async function loadAll() {
     if (state.txSearch.trim()) txq.set("search", state.txSearch.trim());
 
     const [
-      health, security, dashboard, txData, categories, rules,
+      health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
       credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
@@ -809,6 +815,7 @@ async function loadAll() {
       api("/api/security/status"),
       api(`/api/dashboard?${q}`),
       api(`/api/transactions?${txq}`),
+      api(`/api/analytics?range=${encodeURIComponent(state.analyticsRange)}&include_trips=${state.analyticsIncludeTrips ? "1" : "0"}${state.account !== "all" ? `&account_id=${encodeURIComponent(state.account)}` : ""}`).catch(() => null),
       api("/api/categories"),
       api("/api/rules"),
       api("/api/transfers/candidates"),
@@ -828,7 +835,7 @@ async function loadAll() {
     ]);
 
     Object.assign(state, {
-      health, security, dashboard, txData, categories, rules,
+      health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
       credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
     });
@@ -937,8 +944,8 @@ function renderChrome() {
 
   const navItems = [
     { id: "dashboard", match: ["dashboard"], label: "Overview" },
-    { id: "transactions", match: ["transactions", "review"], label: "Activity", badge: uncat || "" },
-    { id: "budget", match: ["budget", "subscriptions", "travel"], label: "Plan" },
+    { id: "transactions", match: ["transactions", "analytics", "review"], label: "Activity", badge: uncat || "" },
+    { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: "Plan" },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: "Wealth" },
     { id: "settings", match: ["accounts", "categorySettings", "aiSettings", "settings"], label: "Settings" },
   ];
@@ -1378,6 +1385,236 @@ function renderStackedSvg(history) {
       ${[["cash", "Cash", "var(--fixed)"], ["etf", "ETFs", "var(--accent)"], ["stock", "Stocks", "#3b82f6"], ["crypto", "Crypto", "var(--crypto)"], ["liability", "Liabilities (−)", "var(--danger)"]].map(([k, lbl, col]) => `
         <button type="button" class="stack-pill ${state.wealthLayers[k] ? "" : "off"}" data-wlayer="${k}"><i class="sw" style="background:${col}"></i>${lbl}</button>`).join("")}
     </div>`;
+}
+
+function renderMonthlyTrendSvg(trend) {
+  const W = 820, H = 258, PL = 52, PR = 18, PT = 18, PB = 34;
+  const pw = W - PL - PR, ph = H - PT - PB;
+  const maxPos = Math.max(100, ...trend.map(t => Math.max(t.income || 0, t.spend || 0, t.net || 0)));
+  const minNeg = Math.min(0, ...trend.map(t => t.net || 0));
+  const step = Math.pow(10, Math.floor(Math.log10(maxPos)));
+  const niceMax = Math.ceil(maxPos / step) * step;
+  const niceMin = minNeg < 0 ? -Math.ceil(Math.abs(minNeg) / (step / 2)) * (step / 2) : 0;
+  const span = Math.max(1, niceMax - niceMin);
+  const yOf = v => PT + ph - ((v - niceMin) / span) * ph;
+  const yZero = yOf(0);
+  const n = Math.max(1, trend.length);
+  const slot = pw / n;
+  const bw = Math.min(26, Math.max(9, slot * 0.28));
+  const ticks = [niceMin, niceMin + span * 0.25, niceMin + span * 0.5, niceMin + span * 0.75, niceMax]
+    .filter((v, i, arr) => i === 0 || Math.abs(v - arr[i - 1]) > 0.01);
+  const shortAmt = v => {
+    const abs = Math.abs(v);
+    const s = abs >= 1000 ? `${(abs / 1000).toFixed(abs % 1000 === 0 ? 0 : 1)}k` : `${Math.round(abs)}`;
+    return v < 0 ? `-${s}` : s;
+  };
+  const linePts = trend.map((t, i) => `${(PL + slot * i + slot / 2).toFixed(1)},${yOf(t.net).toFixed(1)}`).join(" ");
+
+  return `<svg class="analytics-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly income vs spend chart">
+    ${ticks.map(t => {
+      const y = yOf(t).toFixed(1);
+      const isZero = Math.abs(t) < 0.01;
+      return `<line x1="${PL}" y1="${y}" x2="${W - PR}" y2="${y}" stroke="${isZero ? "#cfd9e6" : "#edf2f7"}" stroke-width="1"/>
+        <text x="${PL - 8}" y="${Number(y) + 4}" text-anchor="end" font-size="12.5" fill="#56657c" class="num">${shortAmt(t)}</text>`;
+    }).join("")}
+    ${trend.map((t, i) => {
+      const cx = PL + slot * i + slot / 2;
+      const ih = Math.max(0, yZero - yOf(t.income));
+      const sh = Math.max(0, yZero - yOf(t.spend));
+      const label = trend.length > 8 ? t.month.slice(5) : t.month.slice(2);
+      return `<g class="chart-bar-hit" data-an-month="${esc(t.month)}" data-an-inc="${t.income}" data-an-sp="${t.spend}" data-an-net="${t.net}">
+        <rect x="${(cx - slot / 2).toFixed(1)}" y="${PT}" width="${slot.toFixed(1)}" height="${ph}" fill="transparent"/>
+        <rect x="${(cx - bw - 1.5).toFixed(1)}" y="${yOf(t.income).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(ih > 0 ? 2 : 0, ih).toFixed(1)}" rx="3" fill="#0e7c5a"/>
+        <rect x="${(cx + 1.5).toFixed(1)}" y="${yOf(t.spend).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(sh > 0 ? 2 : 0, sh).toFixed(1)}" rx="3" fill="#132b52"/>
+        <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="12.5" fill="#56657c" class="num">${esc(label)}</text>
+      </g>`;
+    }).join("")}
+    ${trend.length > 1 ? `<polyline points="${linePts}" fill="none" stroke="#1d4ed8" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>` : ""}
+    ${trend.map((t, i) => {
+      const cx = PL + slot * i + slot / 2;
+      return `<circle cx="${cx.toFixed(1)}" cy="${yOf(t.net).toFixed(1)}" r="4" fill="#fff" stroke="#1d4ed8" stroke-width="2.2"/>`;
+    }).join("")}
+  </svg>`;
+}
+
+function renderDonutSvg(cats, total) {
+  const R = 74, C = 2 * Math.PI * R;
+  let offset = 0;
+  const activeCat = state.analyticsHoverCat;
+  const slices = cats.map(c => {
+    const frac = total > 0 ? c.amount / total : 0;
+    const len = frac * C;
+    const dash = `${Math.max(0, len - (cats.length > 1 ? 2 : 0)).toFixed(2)} ${C.toFixed(2)}`;
+    const o = (-offset).toFixed(2);
+    offset += len;
+    const dim = activeCat && activeCat !== c.id ? 0.28 : 1;
+    return `<circle cx="100" cy="100" r="${R}" fill="none" stroke="${esc(c.color)}" stroke-width="${activeCat === c.id ? 26 : 22}"
+      stroke-dasharray="${dash}" stroke-dashoffset="${o}" transform="rotate(-90 100 100)"
+      style="opacity:${dim};cursor:pointer;transition:opacity 160ms ease,stroke-width 160ms ease"
+      data-an-cat="${esc(c.id)}"/>`;
+  }).join("");
+  const focus = activeCat ? cats.find(c => c.id === activeCat) : null;
+  return `<div class="donut-wrap">
+    <svg viewBox="0 0 200 200" width="100%" height="100%" role="img" aria-label="Spending by category donut chart">
+      <circle cx="100" cy="100" r="${R}" fill="none" stroke="#edf2f7" stroke-width="22"/>
+      ${slices}
+    </svg>
+    <div class="donut-center">
+      <strong class="disp-num">${fmt(focus ? focus.amount : total)}</strong>
+      <span>${focus ? `${esc(focus.name)} · ${focus.pct.toFixed(1)}%` : `${cats.length} categories`}</span>
+    </div>
+  </div>`;
+}
+
+function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true) {
+  const W = 440, H = 166, PL = 10, PR = 10, PT = 22, PB = 28;
+  const pw = W - PL - PR, ph = H - PT - PB;
+  const vals = items.map(valFn);
+  const maxVal = Math.max(1, ...vals);
+  const n = Math.max(1, items.length);
+  const slot = pw / n;
+  const bw = Math.min(28, Math.max(4, slot * 0.66));
+  const peakIdx = vals.indexOf(Math.max(...vals));
+  return `<svg class="analytics-svg" viewBox="0 0 ${W} ${H}" role="img">
+    <line x1="${PL}" y1="${PT + ph}" x2="${W - PR}" y2="${PT + ph}" stroke="#dfe6ef" stroke-width="1"/>
+    ${items.map((it, i) => {
+      const v = vals[i];
+      const h = (v / maxVal) * ph;
+      const x = PL + slot * i + (slot - bw) / 2;
+      const y = PT + ph - h;
+      const isPeak = highlightMax && v > 0 && i === peakIdx;
+      const lbl = labelFn(it, i);
+      return `<g>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(v > 0 ? 2 : 0, h).toFixed(1)}" rx="3" fill="${isPeak ? "#1d4ed8" : "#9db8e2"}">
+          <title>${esc(lbl)}: ${fmt(v)}</title>
+        </rect>
+        ${isPeak ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1b46bf" class="num">${fmt(v)}</text>` : ""}
+        ${lbl ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="10.5" fill="#56657c" class="num">${esc(lbl)}</text>` : ""}
+      </g>`;
+    }).join("")}
+  </svg>`;
+}
+
+function renderAnalytics() {
+  const a = state.analytics;
+  if (!a) {
+    return `<div class="card onboarding"><h2>Loading analytics…</h2><p>Aggregating your ledger charts locally.</p></div>`;
+  }
+  const s = a.summary || {};
+  const trend = a.monthly_trend || [];
+  const cats = a.category_breakdown || [];
+  const daily = a.daily_spend || [];
+  const weekdays = a.weekday_spend || [];
+  const merchants = a.top_merchants || [];
+  const hasSpend = (s.effective_spend || 0) > 0 || (s.income || 0) > 0;
+  const maxMerch = merchants.length ? merchants[0].amount : 1;
+
+  return `
+    <div class="analytics-toolbar">
+      <div class="seg-toggle" role="group" aria-label="Analytics range">
+        ${[["6m", "6M"], ["12m", "12M"], ["ytd", "YTD"], ["all", "All"]].map(([k, lbl]) =>
+          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}">${lbl}</button>`
+        ).join("")}
+      </div>
+      <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
+        <label class="switch" style="font-size:12.5px">
+          <input type="checkbox" id="an-inc-trips" ${state.analyticsIncludeTrips ? "checked" : ""}>
+          Include trips (${fmt(s.trip_spend || 0)})
+        </label>
+        <span class="tx-sub num">${esc(a.period_from)} → ${esc(a.period_to)}</span>
+      </div>
+    </div>
+
+    <div class="kpi-grid-4">
+      <div class="card kpi-card">
+        <div class="kpi-label">Total income</div>
+        <div class="kpi-val disp-num pos">${fmt(s.income || 0)}</div>
+        <div class="kpi-sub">Avg ${fmt(s.avg_monthly_income || 0)}/mo</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-label">${state.analyticsIncludeTrips ? "Total spend" : "Regular spend"}</div>
+        <div class="kpi-val disp-num">${fmt(s.effective_spend || 0)}</div>
+        <div class="kpi-sub">Avg ${fmt(s.avg_monthly_spend || 0)}/mo</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-label">Net cashflow</div>
+        <div class="kpi-val disp-num ${(s.net_cash_flow || 0) >= 0 ? "pos" : "neg"}">${fmt(s.net_cash_flow || 0, true)}</div>
+        <div class="kpi-sub">${s.tx_count || 0} transactions</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="kpi-label">Savings rate</div>
+        <div class="kpi-val disp-num ${(s.savings_rate_pct || 0) >= 0 ? "pos" : "neg"}">${(s.savings_rate_pct || 0).toFixed(1)}%</div>
+        <div class="kpi-sub">${s.refunds > 0 ? `${fmt(s.refunds)} refunded` : `${s.active_days || 0} active days`}</div>
+      </div>
+    </div>
+
+    ${!hasSpend ? `<div class="card onboarding">
+      <h2>No transactions in this period</h2>
+      <p>Import a CSV statement, connect your bank, or add a transaction to unlock monthly trend, category donut, daily pace, weekday rhythm, and merchant charts.</p>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+        <button class="ctl primary" type="button" id="an-empty-add">+ Add transaction</button>
+        <button class="ctl" type="button" data-nav="accounts">Import CSV</button>
+      </div>
+    </div>` : `
+      <div class="card" style="margin-bottom:16px">
+        <h3 style="margin-bottom:10px">
+          <span>Income vs. Spend &amp; Net Cashflow</span>
+          <span class="chart-legend">
+            <span class="chart-legend-item"><i class="chart-swatch" style="background:#0e7c5a"></i>Income</span>
+            <span class="chart-legend-item"><i class="chart-swatch" style="background:#132b52"></i>Spend</span>
+            <span class="chart-legend-item"><i class="chart-swatch line" style="background:#1d4ed8"></i>Net trend</span>
+          </span>
+        </h3>
+        <div class="analytics-hero-chart">
+          ${renderMonthlyTrendSvg(trend)}
+          <div class="chart-tooltip" id="an-trend-tip"></div>
+        </div>
+        <div class="tx-sub" style="margin-top:4px">Click any month bar to jump to its transactions.</div>
+      </div>
+
+      <div class="analytics-grid-mid">
+        <div class="card">
+          <h3><span>Spending by category</span><span class="sub">Click a category to filter</span></h3>
+          ${cats.length ? `<div class="donut-layout">
+            ${renderDonutSvg(cats, s.effective_spend || 0)}
+            <div class="cat-legend-list">
+              ${cats.slice(0, 8).map(c => `<button type="button" class="cat-legend-btn ${state.analyticsHoverCat === c.id ? "active" : ""}" data-an-cat="${esc(c.id)}">
+                <div class="cat-legend-top">
+                  <span><i class="cat-dot" style="background:${esc(c.color)};margin-right:7px"></i>${esc(c.name)}</span>
+                  <span class="num"><strong>${fmt(c.amount)}</strong> <span class="tx-sub">${c.pct.toFixed(1)}%</span></span>
+                </div>
+                <div class="cat-bar" style="height:4px"><i style="width:${Math.min(100, c.pct)}%;background:${esc(c.color)}"></i></div>
+              </button>`).join("")}
+            </div>
+          </div>` : `<p class="tx-sub">No spending recorded in this window.</p>`}
+        </div>
+
+        <div class="card">
+          <h3><span>Top merchants</span><span class="sub">Click to view rows</span></h3>
+          ${merchants.length ? `<div class="merchant-rank-list">
+            ${merchants.map(m => `<button type="button" class="merchant-rank-btn" data-an-merchant="${esc(m.name)}">
+              <div class="merchant-rank-top">
+                <span class="merchant-rank-name"><i class="cat-dot" style="background:${esc(m.category_color)}"></i>${esc(m.name)}</span>
+                <span class="num" style="white-space:nowrap"><strong>${fmt(m.amount)}</strong> <span class="tx-sub">${m.tx_count}×</span></span>
+              </div>
+              <div class="merchant-bar"><i style="width:${Math.max(4, (m.amount / maxMerch) * 100).toFixed(1)}%"></i></div>
+            </button>`).join("")}
+          </div>` : `<p class="tx-sub">No merchant spending yet.</p>`}
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3><span>Daily spend rhythm</span><span class="sub">Last 30 days</span></h3>
+          ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend)}
+        </div>
+        <div class="card">
+          <h3><span>Spending by day of week</span><span class="sub">Peak day highlighted</span></h3>
+          ${renderMiniBarSvg(weekdays, d => d.day, d => d.spend)}
+        </div>
+      </div>
+    `}
+  `;
 }
 
 function renderGoals() {
@@ -1895,6 +2132,7 @@ function render() {
   const map = {
     dashboard: renderDashboard,
     transactions: renderTransactions,
+    analytics: renderAnalytics,
     review: renderReview,
     budget: renderBudget,
     subscriptions: renderSubscriptions,
@@ -2244,6 +2482,79 @@ function bindEvents() {
       const checked = Array.from(document.querySelectorAll("[data-ev-cb]:checked")).map(el => Number(el.dataset.evCb));
       await api(`/api/events/${state.selectedEventId}/transactions`, { method: "PUT", body: JSON.stringify({ transaction_ids: checked }) });
       toast("Trip assignments saved"); await loadAll();
+    };
+  });
+
+  /* Multi-chart analytics */
+  document.querySelectorAll("[data-an-range]").forEach(b => {
+    b.onclick = async () => {
+      state.analyticsRange = b.dataset.anRange;
+      await loadAll();
+    };
+  });
+  const anTrips = document.getElementById("an-inc-trips");
+  if (anTrips) anTrips.onchange = async () => {
+    state.analyticsIncludeTrips = anTrips.checked;
+    await loadAll();
+  };
+  const anEmptyAdd = document.getElementById("an-empty-add");
+  if (anEmptyAdd) anEmptyAdd.onclick = openAddTxModal;
+  const tip = document.getElementById("an-trend-tip");
+  document.querySelectorAll("[data-an-month]").forEach(g => {
+    g.onmouseenter = () => {
+      if (!tip) return;
+      const inc = Number(g.dataset.anInc || 0);
+      const sp = Number(g.dataset.anSp || 0);
+      const net = Number(g.dataset.anNet || 0);
+      tip.innerHTML = `<div class="tt-title">${esc(g.dataset.anMonth)}</div>
+        <div class="tt-row"><span>Income</span><strong class="num">${fmt(inc)}</strong></div>
+        <div class="tt-row"><span>Spend</span><strong class="num">${fmt(sp)}</strong></div>
+        <div class="tt-row"><span>Net</span><strong class="num">${fmt(net, true)}</strong></div>`;
+      tip.classList.add("show");
+    };
+    g.onmouseleave = () => tip?.classList.remove("show");
+    g.onclick = async () => {
+      state.month = g.dataset.anMonth;
+      state.dateMode = "cycle";
+      state.page = "transactions";
+      await loadAll();
+    };
+  });
+  const donutCenterStrong = document.querySelector(".donut-center strong");
+  const donutCenterSpan = document.querySelector(".donut-center span");
+  const donutCats = state.analytics?.category_breakdown || [];
+  const donutTotal = state.analytics?.summary?.effective_spend || 0;
+  const applyDonutHover = cid => {
+    document.querySelectorAll(".donut-wrap circle[data-an-cat]").forEach(c => {
+      const match = c.dataset.anCat === cid;
+      c.style.opacity = !cid || match ? "1" : "0.28";
+      c.setAttribute("stroke-width", match ? "26" : "22");
+    });
+    document.querySelectorAll(".cat-legend-btn[data-an-cat]").forEach(b => {
+      b.classList.toggle("active", b.dataset.anCat === cid);
+    });
+    if (donutCenterStrong && donutCenterSpan) {
+      const focus = cid ? donutCats.find(x => x.id === cid) : null;
+      donutCenterStrong.textContent = fmt(focus ? focus.amount : donutTotal);
+      donutCenterSpan.textContent = focus ? `${focus.name} · ${focus.pct.toFixed(1)}%` : `${donutCats.length} categories`;
+    }
+  };
+  document.querySelectorAll("[data-an-cat]").forEach(el => {
+    el.onmouseenter = () => applyDonutHover(el.dataset.anCat);
+    el.onmouseleave = () => applyDonutHover(null);
+    el.onclick = () => {
+      state.txFilter = el.dataset.anCat;
+      state.txSearch = "";
+      state.page = "transactions";
+      render();
+    };
+  });
+  document.querySelectorAll("[data-an-merchant]").forEach(el => {
+    el.onclick = async () => {
+      state.txSearch = el.dataset.anMerchant;
+      state.txFilter = "all";
+      state.page = "transactions";
+      await loadAll();
     };
   });
 

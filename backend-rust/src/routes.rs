@@ -94,6 +94,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/security/status", get(security_status))
         .route("/dashboard", get(get_dashboard))
+        .route("/analytics", get(get_analytics))
         // Categories CRUD
         .route("/categories", get(list_categories).post(create_category))
         .route("/categories/:id", put(update_category).delete(delete_category))
@@ -1355,6 +1356,359 @@ async fn get_dashboard(
         "categories": categories,
         "daily_cashflow": daily_series,
         "accounts": accounts,
+    })))
+}
+
+/* ================= Multi-Chart Analytics ================= */
+
+async fn get_analytics(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    use chrono::Datelike;
+
+    let conn = state.conn()?;
+    let range = q.get("range").map(|s| s.as_str()).unwrap_or("6m");
+    let include_trips = q.get("include_trips").map(|s| s == "1" || s == "true").unwrap_or(false);
+    let account_id = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
+    let base_currency: String = conn
+        .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "EUR".into());
+
+    let today = chrono::Utc::now().date_naive();
+    let (date_from, date_to, month_keys): (String, String, Vec<String>) = match range {
+        "12m" => {
+            let mut keys = Vec::with_capacity(12);
+            let mut y = today.year();
+            let mut m = today.month() as i32 - 11;
+            while m <= 0 {
+                m += 12;
+                y -= 1;
+            }
+            for _ in 0..12 {
+                keys.push(format!("{y:04}-{m:02}"));
+                m += 1;
+                if m > 12 { m = 1; y += 1; }
+            }
+            let from = format!("{}-01", keys[0]);
+            (from, today.format("%Y-%m-%d").to_string(), keys)
+        }
+        "ytd" => {
+            let y = today.year();
+            let keys: Vec<String> = (1..=today.month()).map(|m| format!("{y:04}-{m:02}")).collect();
+            (format!("{y:04}-01-01"), today.format("%Y-%m-%d").to_string(), keys)
+        }
+        "all" => {
+            let min_date: Option<String> = conn
+                .query_row("SELECT MIN(booked_at) FROM transactions WHERE is_transfer = 0", [], |r| r.get(0))
+                .ok()
+                .flatten();
+            let start_ym = min_date
+                .as_deref()
+                .filter(|s| s.len() >= 7)
+                .map(|s| s[..7].to_string())
+                .unwrap_or_else(|| today.format("%Y-%m").to_string());
+            let mut keys = Vec::new();
+            let parts: Vec<&str> = start_ym.split('-').collect();
+            let mut y: i32 = parts.first().and_then(|s| s.parse().ok()).unwrap_or(today.year());
+            let mut m: i32 = parts.get(1).and_then(|s| s.parse().ok()).unwrap_or(today.month() as i32);
+            let end_y = today.year();
+            let end_m = today.month() as i32;
+            for _ in 0..120 {
+                keys.push(format!("{y:04}-{m:02}"));
+                if (y, m) >= (end_y, end_m) { break; }
+                m += 1;
+                if m > 12 { m = 1; y += 1; }
+            }
+            (format!("{start_ym}-01"), today.format("%Y-%m-%d").to_string(), keys)
+        }
+        _ => {
+            // Default 6m
+            let mut keys = Vec::with_capacity(6);
+            let mut y = today.year();
+            let mut m = today.month() as i32 - 5;
+            while m <= 0 {
+                m += 12;
+                y -= 1;
+            }
+            for _ in 0..6 {
+                keys.push(format!("{y:04}-{m:02}"));
+                m += 1;
+                if m > 12 { m = 1; y += 1; }
+            }
+            let from = format!("{}-01", keys[0]);
+            (from, today.format("%Y-%m-%d").to_string(), keys)
+        }
+    };
+
+    // Categories lookup
+    let mut cat_meta: HashMap<String, (String, String)> = HashMap::new();
+    {
+        let mut cstmt = conn.prepare("SELECT id, name, color FROM categories")?;
+        for row in cstmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        })? {
+            let (id, name, color) = row?;
+            cat_meta.insert(id, (name, color));
+        }
+    }
+
+    // Splits lookup
+    let mut splits_map: HashMap<i64, Vec<(String, Option<i64>, f64)>> = HashMap::new();
+    {
+        let mut sstmt = conn.prepare("SELECT transaction_id, category_id, event_id, amount FROM transaction_splits")?;
+        for row in sstmt.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, f64>(3)?))
+        })? {
+            let (tid, cid, eid, amt) = row?;
+            splits_map.entry(tid).or_default().push((cid, eid, amt));
+        }
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, booked_at, merchant_name, amount, category_id, event_id, is_transfer, refund_of_transaction_id
+         FROM transactions
+         WHERE booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)
+         ORDER BY booked_at ASC, id ASC",
+    )?;
+    let rows: Vec<(i64, String, String, f64, String, Option<i64>, bool, Option<i64>)> = stmt
+        .query_map(params![date_from, date_to, account_id], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "Unknown".into()),
+                r.get(3)?,
+                r.get::<_, Option<String>>(4)?.unwrap_or_else(|| "other".into()),
+                r.get(5)?,
+                r.get::<_, i64>(6)? != 0,
+                r.get(7)?,
+            ))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut monthly: HashMap<String, (f64, f64, f64)> = HashMap::new(); // month -> (income, spend, trip_spend)
+    let mut cats: HashMap<String, (f64, usize)> = HashMap::new();        // cat_id -> (amount, tx_count)
+    let mut daily: HashMap<String, (f64, f64, usize)> = HashMap::new();  // date -> (spend, income, tx_count)
+    let mut weekdays: [(f64, usize); 7] = [(0.0, 0); 7];                 // 0=Mon..6=Sun
+    let mut merchants: HashMap<String, (f64, usize, String)> = HashMap::new(); // merchant -> (amount, tx_count, cat_id)
+
+    let mut total_income = 0.0;
+    let mut total_refunds = 0.0;
+    let mut total_regular_spend = 0.0;
+    let mut total_trip_spend = 0.0;
+    let mut tx_count = 0usize;
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_spend(
+        date: &str,
+        ym: &str,
+        merchant: &str,
+        cat_id: &str,
+        spend: f64,
+        is_trip: bool,
+        include_trips: bool,
+        total_trip_spend: &mut f64,
+        total_regular_spend: &mut f64,
+        monthly: &mut HashMap<String, (f64, f64, f64)>,
+        cats: &mut HashMap<String, (f64, usize)>,
+        daily: &mut HashMap<String, (f64, f64, usize)>,
+        weekdays: &mut [(f64, usize); 7],
+        merchants: &mut HashMap<String, (f64, usize, String)>,
+    ) {
+        if spend <= 0.0 { return; }
+        if is_trip {
+            *total_trip_spend += spend;
+            monthly.entry(ym.to_string()).or_default().2 += spend;
+            if !include_trips {
+                return;
+            }
+        } else {
+            *total_regular_spend += spend;
+            monthly.entry(ym.to_string()).or_default().1 += spend;
+        }
+        let ce = cats.entry(cat_id.to_string()).or_default();
+        ce.0 += spend;
+        ce.1 += 1;
+
+        let de = daily.entry(date.to_string()).or_default();
+        de.0 += spend;
+        de.2 += 1;
+
+        if let Ok(nd) = chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d") {
+            let idx = nd.weekday().num_days_from_monday() as usize;
+            weekdays[idx].0 += spend;
+            weekdays[idx].1 += 1;
+        }
+
+        let m_clean = if merchant.trim().is_empty() { "Unknown" } else { merchant.trim() };
+        let me = merchants.entry(m_clean.to_string()).or_insert((0.0, 0, cat_id.to_string()));
+        me.0 += spend;
+        me.1 += 1;
+    }
+
+    for (id, date, merchant, amt, cat_id, ev_id, is_transfer, refund_of) in &rows {
+        if *is_transfer { continue; }
+        let ym = if date.len() >= 7 { &date[..7] } else { continue };
+        tx_count += 1;
+
+        if let Some(splits) = splits_map.get(id) {
+            for (sc, se, sa) in splits {
+                if *sa < 0.0 {
+                    record_spend(
+                        date, ym, merchant, sc, -sa, se.is_some(), include_trips,
+                        &mut total_trip_spend, &mut total_regular_spend,
+                        &mut monthly, &mut cats, &mut daily, &mut weekdays, &mut merchants,
+                    );
+                } else {
+                    total_income += *sa;
+                    monthly.entry(ym.to_string()).or_default().0 += *sa;
+                    daily.entry(date.to_string()).or_default().1 += *sa;
+                }
+            }
+            continue;
+        }
+
+        if refund_of.is_some() && *amt > 0.0 {
+            total_refunds += *amt;
+            if let Some(ce) = cats.get_mut(cat_id) {
+                ce.0 = (ce.0 - amt).max(0.0);
+            }
+            total_regular_spend = (total_regular_spend - amt).max(0.0);
+            let me = monthly.entry(ym.to_string()).or_default();
+            me.1 = (me.1 - amt).max(0.0);
+            continue;
+        }
+
+        if *amt > 0.0 {
+            total_income += *amt;
+            monthly.entry(ym.to_string()).or_default().0 += *amt;
+            daily.entry(date.to_string()).or_default().1 += *amt;
+        } else {
+            record_spend(
+                date, ym, merchant, cat_id, -amt, ev_id.is_some(), include_trips,
+                &mut total_trip_spend, &mut total_regular_spend,
+                &mut monthly, &mut cats, &mut daily, &mut weekdays, &mut merchants,
+            );
+        }
+    }
+
+    let effective_spend = if include_trips { total_regular_spend + total_trip_spend } else { total_regular_spend };
+    let net_cash_flow = total_income - effective_spend;
+    let savings_rate_pct = if total_income > 0.0 { ((net_cash_flow / total_income) * 1000.0).round() / 10.0 } else { 0.0 };
+    let months_count = month_keys.len().max(1) as f64;
+
+    let monthly_trend: Vec<Value> = month_keys
+        .iter()
+        .map(|mk| {
+            let (inc, reg_sp, tr_sp) = monthly.get(mk).copied().unwrap_or((0.0, 0.0, 0.0));
+            let sp = if include_trips { reg_sp + tr_sp } else { reg_sp };
+            json!({
+                "month": mk,
+                "income": (inc * 100.0).round() / 100.0,
+                "spend": (sp * 100.0).round() / 100.0,
+                "regular_spend": (reg_sp * 100.0).round() / 100.0,
+                "trip_spend": (tr_sp * 100.0).round() / 100.0,
+                "net": ((inc - sp) * 100.0).round() / 100.0,
+            })
+        })
+        .collect();
+
+    let mut category_breakdown: Vec<Value> = cats
+        .into_iter()
+        .filter(|(_, (amt, _))| *amt > 0.0)
+        .map(|(cid, (amt, cnt))| {
+            let (name, color) = cat_meta.get(&cid).cloned().unwrap_or_else(|| (cid.clone(), "#64748b".into()));
+            let pct = if effective_spend > 0.0 { ((amt / effective_spend) * 1000.0).round() / 10.0 } else { 0.0 };
+            json!({
+                "id": cid,
+                "name": name,
+                "color": color,
+                "amount": (amt * 100.0).round() / 100.0,
+                "pct": pct,
+                "tx_count": cnt,
+            })
+        })
+        .collect();
+    category_breakdown.sort_by(|a, b| {
+        b["amount"].as_f64().unwrap_or(0.0).partial_cmp(&a["amount"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    // Daily series: last 30 days inside window for crisp bar chart readability
+    let daily_end = chrono::NaiveDate::parse_from_str(&date_to, "%Y-%m-%d").unwrap_or(today);
+    let daily_series: Vec<Value> = (0..30)
+        .rev()
+        .map(|offset| {
+            let d = daily_end - chrono::Duration::days(offset);
+            let ds = d.format("%Y-%m-%d").to_string();
+            let (sp, inc, cnt) = daily.get(&ds).copied().unwrap_or((0.0, 0.0, 0));
+            json!({
+                "date": ds,
+                "spend": (sp * 100.0).round() / 100.0,
+                "income": (inc * 100.0).round() / 100.0,
+                "tx_count": cnt,
+            })
+        })
+        .collect();
+
+    let day_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    let weekday_spend: Vec<Value> = (0..7)
+        .map(|i| {
+            let (sp, cnt) = weekdays[i];
+            let avg = if cnt > 0 { ((sp / cnt as f64) * 100.0).round() / 100.0 } else { 0.0 };
+            json!({
+                "day": day_names[i],
+                "idx": i,
+                "spend": (sp * 100.0).round() / 100.0,
+                "avg_per_tx": avg,
+                "tx_count": cnt,
+            })
+        })
+        .collect();
+
+    let mut top_merchants: Vec<Value> = merchants
+        .into_iter()
+        .map(|(name, (amt, cnt, cid))| {
+            let (cat_name, cat_color) = cat_meta.get(&cid).cloned().unwrap_or_else(|| ("Uncategorized".into(), "#94a3b8".into()));
+            let pct = if effective_spend > 0.0 { ((amt / effective_spend) * 1000.0).round() / 10.0 } else { 0.0 };
+            json!({
+                "name": name,
+                "amount": (amt * 100.0).round() / 100.0,
+                "pct": pct,
+                "tx_count": cnt,
+                "category_name": cat_name,
+                "category_color": cat_color,
+            })
+        })
+        .collect();
+    top_merchants.sort_by(|a, b| {
+        b["amount"].as_f64().unwrap_or(0.0).partial_cmp(&a["amount"].as_f64().unwrap_or(0.0)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    top_merchants.truncate(10);
+
+    Ok(Json(json!({
+        "range": range,
+        "include_trips": include_trips,
+        "base_currency": base_currency,
+        "period_from": date_from,
+        "period_to": date_to,
+        "summary": {
+            "income": (total_income * 100.0).round() / 100.0,
+            "regular_spend": (total_regular_spend * 100.0).round() / 100.0,
+            "trip_spend": (total_trip_spend * 100.0).round() / 100.0,
+            "effective_spend": (effective_spend * 100.0).round() / 100.0,
+            "refunds": (total_refunds * 100.0).round() / 100.0,
+            "net_cash_flow": (net_cash_flow * 100.0).round() / 100.0,
+            "savings_rate_pct": savings_rate_pct,
+            "avg_monthly_spend": ((effective_spend / months_count) * 100.0).round() / 100.0,
+            "avg_monthly_income": ((total_income / months_count) * 100.0).round() / 100.0,
+            "tx_count": tx_count,
+            "active_days": daily.len(),
+        },
+        "monthly_trend": monthly_trend,
+        "category_breakdown": category_breakdown,
+        "daily_spend": daily_series,
+        "weekday_spend": weekday_spend,
+        "top_merchants": top_merchants,
     })))
 }
 
