@@ -171,6 +171,14 @@ function setSessionToken(tok) {
   if (tok) localStorage.setItem("finance_os_session_token", tok);
   else localStorage.removeItem("finance_os_session_token");
 }
+function authHeaders() {
+  const h = {};
+  const token = getApiToken();
+  const sess = getSessionToken();
+  if (token) h.Authorization = `Bearer ${token}`;
+  if (sess) h["X-Session-Token"] = sess;
+  return h;
+}
 function isRemoteShellUnconfigured() {
   return (location.protocol === "tauri:" || location.hostname === "tauri.localhost") && !getApiBase();
 }
