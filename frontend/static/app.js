@@ -59,6 +59,7 @@ const state = {
   integrations: { enable_banking: {}, etoro: {}, recent_syncs: [], settings: {} },
   aspsps: [],
   backupStatus: null,
+  networkStatus: null,
   backupExportMode: "public_key",
   accessLog: [],
   csvPreview: null,
@@ -809,7 +810,7 @@ async function loadAll() {
     const [
       health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
-      credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
+      credentials, accountsList, backupStatus, networkStatus, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
       api("/api/security/status"),
@@ -829,6 +830,7 @@ async function loadAll() {
       api("/api/credentials"),
       api("/api/accounts"),
       api("/api/backups/status"),
+      api("/api/network/settings").catch(() => null),
       api("/api/access-log"),
       api("/api/integrations/status"),
       api("/api/integrations/enable-banking/pending-accounts").catch(() => ({ pending: [], local_accounts: [] })),
@@ -837,7 +839,7 @@ async function loadAll() {
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
-      credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
+      credentials, accountsList, backupStatus, networkStatus, accessLog, integrations, pendingBankAccounts,
     });
     if (new URLSearchParams(location.search).get("cb") === "review_accounts") {
       state.page = "accounts";
@@ -2112,7 +2114,37 @@ function renderWorkspaceSettings() {
       </div>
     </div>
     <div class="card">
-      <h3>Server connection &amp; phone pairing <span class="sub">LAN / Tailscale · Android &amp; remote clients</span></h3>
+      <h3>
+        <span>Server connection &amp; phone pairing</span>
+        ${state.networkStatus ? (
+          state.networkStatus.lan_running
+            ? `<span class="tag ${state.networkStatus.tls_enabled ? "ok" : "warn"}">${state.networkStatus.tls_enabled ? "LAN HTTPS active" : "LAN HTTP (Tailscale only)"}</span>`
+            : `<span class="tag">Local only (127.0.0.1)</span>`
+        ) : `<span class="sub">LAN / Tailscale · Android &amp; remote clients</span>`}
+      </h3>
+      ${state.networkStatus ? `<div style="border-bottom:1px solid var(--line-soft);padding-bottom:14px;margin-bottom:14px">
+        <p class="tx-sub" style="margin:0 0 10px">The Mac app always keeps its own UI on loopback (<code>127.0.0.1:${state.networkStatus.local_port}</code>). Turn on the separate LAN listener only when pairing a phone. Account login is required before any LAN port opens.</p>
+        <form id="lan-settings-form" class="stack" style="gap:10px">
+          <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:center">
+            <label class="switch"><input type="checkbox" name="lan_enabled" ${state.networkStatus.lan_enabled ? "checked" : ""}> Allow LAN sync port</label>
+            <label class="switch"><input type="checkbox" name="tls_enabled" ${state.networkStatus.tls_enabled ? "checked" : ""}> Enable TLS / HTTPS (P-256 self-signed)</label>
+            <label class="tx-sub" style="display:flex;align-items:center;gap:6px">Port
+              <input class="input" name="port" type="number" min="1024" max="65535" value="${state.networkStatus.port}" style="width:94px">
+            </label>
+            <button class="ctl sm primary" type="submit">Save &amp; apply</button>
+          </div>
+          ${state.networkStatus.lan_running ? `<div class="list-row" style="padding:4px 0">
+            <span class="tx-sub">Active LAN endpoint</span>
+            <code>${esc(state.networkStatus.url)}</code>
+          </div>` : ""}
+          ${state.networkStatus.tls_cert_fingerprint ? `<div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap">
+            <span class="tx-sub">TLS cert SHA-256</span>
+            <code style="font-size:11.5px;word-break:break-all">${esc(state.networkStatus.tls_cert_fingerprint)}</code>
+          </div>` : ""}
+          ${state.networkStatus.lan_enabled && !state.networkStatus.tls_enabled ? `<div class="banner warn">Plain HTTP is enabled on the LAN port. Only use this behind Tailscale, WireGuard, or a TLS reverse proxy — never on public Wi-Fi.</div>` : ""}
+          ${!state.networkStatus.auth_configured ? `<div class="banner warn">Create an account above before enabling LAN sync (unauthenticated LAN exposure is blocked).</div>` : ""}
+        </form>
+      </div>` : ""}
       <form id="ws-conn-form" class="inline-form" style="margin-bottom:10px">
         <input name="base" type="url" placeholder="Same origin (local host)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
         <input name="token" type="password" placeholder="Bearer token (optional)" value="${esc(getApiToken())}" style="flex:1;min-width:170px">
@@ -3133,6 +3165,25 @@ function bindEvents() {
     },
   );
 
+  const lanForm = document.getElementById("lan-settings-form");
+  if (lanForm) lanForm.onsubmit = async e => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const res = await api("/api/network/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          lan_enabled: f.lan_enabled.checked,
+          tls_enabled: f.tls_enabled.checked,
+          port: Number(f.port.value),
+        }),
+      });
+      state.networkStatus = res;
+      toast(res.lan_running ? `LAN sync active on ${res.url}` : "LAN sync disabled (local only)");
+      render();
+    } catch (err) { toast(err.message); }
+  };
+
   const wsConn = document.getElementById("ws-conn-form");
   if (wsConn) wsConn.onsubmit = async e => {
     e.preventDefault();
@@ -3153,9 +3204,10 @@ function bindEvents() {
         "Pair Android phone",
         "Scan this offline QR code to fill the LAN URL and verify the host fingerprint",
         `<div class="stack" style="gap:12px">
-          ${!p.remote_exposed ? `<div class="banner warn">This host currently binds to <code>127.0.0.1</code> (local only). To allow phone sync over LAN/Tailscale, run:<br><code style="font-size:11.5px;word-break:break-all">${esc(p.host_cmd)}</code></div>` : `<div class="banner">Reachable on LAN/Tailscale · mDNS broadcasting <code>_financeos._tcp.local.</code></div>`}
+          ${!p.remote_exposed ? `<div class="banner warn">LAN sync is currently <strong>OFF</strong> (local only <code>127.0.0.1</code>). Turn on <strong>Allow LAN sync port</strong> in Settings above before scanning.</div>` : `<div class="banner">Active on LAN (${p.tls_enabled ? "TLS HTTPS" : "HTTP"}) · mDNS broadcasting <code>_financeos._tcp.local.</code></div>`}
           <div class="qr-box">${p.qr_svg}</div>
           <div class="list-row" style="padding:4px 0"><span class="tx-sub">LAN URL</span><code>${esc(p.url)}</code></div>
+          ${p.tls_cert_fingerprint ? `<div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap"><span class="tx-sub">TLS cert SHA-256</span><code style="font-size:11px;word-break:break-all">${esc(p.tls_cert_fingerprint.slice(0, 24))}…</code></div>` : ""}
           <div class="list-row" style="padding:4px 0"><span class="tx-sub">Key fingerprint</span><code>${esc(p.key_fingerprint)}</code></div>
           <div class="list-row" style="padding:4px 0"><span class="tx-sub">Auth</span><span class="tag ${p.auth_configured || p.api_token_required ? "ok" : "warn"}">${p.auth_configured ? "Login enabled" : (p.api_token_required ? "Token enabled" : "Set up login first")}</span></div>
           <div style="display:flex;justify-content:flex-end"><button class="ctl primary" type="button" id="ad-cancel">Close</button></div>

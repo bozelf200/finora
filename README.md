@@ -1,21 +1,23 @@
-# Finance OS
+# 财序 · Finora
 
-Finance OS is a local-first, encrypted personal finance workspace built with a **Rust (`axum` + `tokio` + `rusqlite`) backend** and a dependency-free **Cobalt Studio** web client.
+**财序 · Finora** is a local-first, encrypted personal finance workspace built with a **Rust (`axum` + `tokio` + `rusqlite`) backend** and a dependency-free **Cobalt Studio** web client.
 
-Your ledger stays on your machine. Sensitive credentials and API keys are encrypted at rest with **AES-256-GCM (AAD-bound)**, and portable backups are encrypted with **Argon2id + AES-256-GCM (`.fosbak`)**.
+Your ledger stays on your machine. Sensitive credentials and API keys are encrypted at rest with **AES-256-GCM (AAD-bound)**, and portable backups support both **X25519 asymmetric public-key encryption (`.fosbak` v2)** and **Argon2id passphrase encryption (`.fosbak` v1)**.
 
 ## Core Features
 
 - **Zero hardcoded rules:** all categories, exact merchant rules, and substring/regex rules are user-defined, with hit-count preview before adding rules. Both income and expenses match user rules.
-- **Cashflow & planning:** monthly budget ruler, category CRUD with live caps, percentage-tolerance recurring floor, generic transfer & refund pairing, **split transactions** (atomic exact-sum validation), and trip/event isolation (pre-trip bookings supported).
+- **Cashflow, charts & planning:** monthly budget ruler, category CRUD with live caps, percentage-tolerance recurring floor, **Savings goals / sinking funds** (`Plan → Savings goals`), **multi-chart analytics** (`Activity → Charts`: monthly income vs spend & net trend, category donut, top merchants, daily & weekday rhythm), generic transfer & refund pairing, **split transactions** (atomic exact-sum validation), and trip/event isolation (pre-trip bookings supported).
 - **Wealth & portfolio (P0):** multi-asset stacked trend chart with **liabilities plotted below €0** and dashed Net Worth curve (`€ Stacked` / `% Share`), full Holdings CRUD (`ETF`, `Stock`, `Crypto`, `Other`), **target allocation & rebalancing drift**, cash snapshots, and ECB daily FX conversion.
 - **Yearly tax summary foundation:** `investment_events` ledger computing FIFO realized gains on trade-date FX, gross dividends, withholding tax, fees, and year-end net worth snapshots.
 - **Security & encryption:**
   - `AES-256-GCM` field-level encryption with AAD binding (`table:column:row_id`) and `Zeroizing` key buffers.
   - `FINANCE_MASTER_KEY` or `FINANCE_PASSPHRASE` (Argon2id) or auto-generated `0600` key file at `data/.master.key`.
-  - Passphrase-encrypted `.fosbak` SQLite backups with SHA-256 & schema verification before atomic restore.
-  - Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, optional constant-time Bearer token auth (`FINANCE_API_TOKEN`), and `127.0.0.1` default binding.
-  - **Login & TOTP MFA (optional):** Argon2id password hashing, SHA-256-hashed session tokens (`HttpOnly; SameSite=Lax` cookie + `X-Session-Token` for mobile/Tauri), RFC 6238 6-digit TOTP with AES-256-GCM-encrypted secret at rest, **offline SVG QR code** (zero external CDN), 8 single-use recovery codes (SHA-256 hashed), brute-force lockout, and active session management.
+  - **Asymmetric & symmetric backups (`.fosbak`):** v2 uses X25519 ephemeral ECDH + HKDF-SHA256 + AES-256-GCM with the recipient public key & fingerprint AAD-bound in the header (private key is **never** persisted by the server); v1 retains Argon2id passphrase compatibility. Both verify SHA-256 & SQLite integrity before atomic restore.
+  - **Per-user database isolation & BYOK envelope encryption:** each account after the first gets an isolated SQLite vault (`vaults/user-<id>-<rand>.sqlite`, `0600`) scoped via `tokio::task_local!`, with `managed`, `password` (Argon2id), or `byok` (user 256-bit hex key) KEK modes, zero-rewrite `rotate-kek`, and idle auto-lock with `Zeroizing` RAM buffers.
+  - **Loopback-first desktop networking & optional LAN TLS sync:** Mac app UI always binds strictly to loopback (`127.0.0.1:17420`). Optional phone sync runs on a **separate listener** (`0.0.0.0:17421`, **OFF by default**, persisted in `network.json` `0600`), refuses to enable without user authentication configured, serves **self-signed ECDSA P-256 TLS 1.2/1.3** (`axum-server` + `rustls` + `rcgen`, key `0600`) by default, sets `HSTS` and `; Secure` cookies over TLS, blocks network setting changes from LAN clients (`403 Forbidden`), and exposes the SHA-256 certificate fingerprint in mDNS TXT records and pairing QR codes for pinning.
+  - Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `no-store`, optional constant-time Bearer token auth (`FINANCE_API_TOKEN`), and no wildcard `Access-Control-Allow-Credentials`.
+  - **Login & TOTP MFA:** Argon2id password hashing, SHA-256-hashed session tokens (`HttpOnly; SameSite=Lax` cookie + `X-Session-Token` for mobile/Tauri), RFC 6238 6-digit TOTP with AES-256-GCM-encrypted secret at rest, **offline SVG QR code** (zero external CDN), 8 single-use recovery codes (SHA-256 hashed), brute-force lockout, and active session management.
 - **Idempotent CSV import:** preview and SHA-256 deduplicated import.
 - **Direct connectors & background scheduler:** pure-Rust Enable Banking RS256 OAuth + initial 90-day sync + custom backfill `date_from`, eToro read-only portfolio sync, per-integration auto-sync scheduler (`ecb_fx`, `enablebanking`, `etoro`), unified **Sync all**, and account rename / archive / single-account sync.
 - **Trip PDF reports:** dependency-free Cobalt-styled `GET /api/events/:id/report.pdf` summary export.

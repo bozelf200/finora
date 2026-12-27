@@ -8,9 +8,11 @@ pub mod db;
 pub mod discovery;
 pub mod error;
 pub mod integrations;
+pub mod lan;
 pub mod routes;
 pub mod rules;
 pub mod scheduler;
+pub mod tls;
 pub mod trip_report;
 pub mod vault;
 pub mod wealth;
@@ -19,6 +21,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 /// Starts the embedded 财序 · Finora HTTP API server (reused by CLI binary and Tauri desktop app).
+/// The primary listener always obeys `config.bind_host` (default `127.0.0.1` loopback).
+/// Optional LAN HTTPS sync is managed separately via `LanSyncManager` (`network.json`, default OFF).
 pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
     let keyring = crypto::Keyring::load_or_init(
         config.master_key_env.as_deref(),
@@ -30,7 +34,7 @@ pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
 
     if !config.is_loopback_bind() && config.api_token.is_none() {
         eprintln!(
-            "[finance-os] WARNING: bound to non-loopback {} without FINANCE_API_TOKEN set! Set FINANCE_API_TOKEN before exposing on LAN/Tailscale.",
+            "[finora] WARNING: bound to non-loopback {} without FINANCE_API_TOKEN set! Prefer keeping loopback + enabling LAN HTTPS sync in Settings.",
             config.bind_host
         );
     }
@@ -52,23 +56,49 @@ pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
         || db::open_connection(&config.database_path)
             .map(|c| auth::user_count(&c) > 0)
             .unwrap_or(false);
-    // Keep mDNS advertiser handle alive for server lifetime (only advertise when reachable or opted-in).
+
+    // Keep mDNS advertiser handle alive ONLY if explicitly bound non-loopback (CLI server mode).
     let _mdns = if !config.is_loopback_bind() || std::env::var("FINANCE_MDNS_FORCE").ok().as_deref() == Some("1") {
         discovery::start_mdns_advertiser(
             config.port,
             &keyring.key_fingerprint,
             has_auth,
             &config.bind_host,
+            false,
+            "",
         )
     } else {
         None
     };
 
+    let lan_manager = Arc::new(lan::LanSyncManager::new(&config.database_path, config.port));
+    let is_lan_listener = !config.is_loopback_bind();
     let state = Arc::new(routes::AppState {
         config,
         keyring,
         vault_cache: vault::VaultKeyCache::default(),
+        lan_manager: lan_manager.clone(),
+        is_lan_listener,
+        is_tls_listener: false,
     });
+
+    // Resume opt-in LAN sync ONLY when previously enabled AND user authentication is configured.
+    if !is_lan_listener {
+        let saved = lan_manager.saved_settings();
+        if saved.lan_enabled {
+            let user_exists = db::open_connection(&state.config.database_path)
+                .map(|c| auth::user_count(&c) > 0)
+                .unwrap_or(false);
+            if user_exists {
+                if let Err(err) = lan_manager.apply(saved, state.clone()).await {
+                    eprintln!("[finora-lan] failed resuming saved LAN listener: {}", err.message);
+                }
+            } else {
+                eprintln!("[finora-lan] refusing to resume LAN listener without an account configured");
+            }
+        }
+    }
+
     scheduler::spawn_scheduler(state.clone());
     let app = routes::build_router(state);
 

@@ -24,6 +24,7 @@ use crate::integrations::{
     load_enable_banking_creds, load_etoro_creds, replace_etoro_positions, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
 };
+use crate::lan::{LanSettings, LanSyncManager};
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
 use crate::trip_report::generate_trip_pdf;
@@ -60,6 +61,9 @@ pub struct AppState {
     pub config: AppConfig,
     pub keyring: Keyring,
     pub vault_cache: VaultKeyCache,
+    pub lan_manager: Arc<LanSyncManager>,
+    pub is_lan_listener: bool,
+    pub is_tls_listener: bool,
 }
 
 impl AppState {
@@ -178,6 +182,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/access-log", get(list_access_log))
         .route("/sync-info", get(get_sync_info))
         .route("/sync/pairing-qr", get(get_pairing_qr))
+        .route("/network/settings", get(get_network_settings).put(update_network_settings))
         .route("/discovery/servers", get(discover_lan_servers_api))
         .route("/auth/status", get(auth_status))
         .route("/auth/setup", post(auth_setup))
@@ -222,7 +227,7 @@ fn origin_allowed(origin: &str, configured: &[String]) -> bool {
     {
         return true;
     }
-    configured.iter().any(|allowed| allowed == "*" || allowed == origin)
+    configured.iter().any(|allowed| allowed != "*" && allowed == origin)
 }
 
 async fn security_headers_middleware(
@@ -265,6 +270,12 @@ async fn security_headers_middleware(
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    if state.is_tls_listener {
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000; includeSubDomains"),
+        );
+    }
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
@@ -292,28 +303,81 @@ async fn security_headers_middleware(
 }
 
 async fn get_sync_info(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let auth_configured = state.auth_conn().map(|c| user_count(&c) > 0).unwrap_or(false);
+    let lan = state.lan_manager.status(auth_configured, state.is_lan_listener);
     Json(json!({
         "bind_host": state.config.bind_host,
         "port": state.config.port,
-        "remote_exposed": !state.config.is_loopback_bind(),
+        "remote_exposed": !state.config.is_loopback_bind() || lan.lan_running,
+        "lan_running": lan.lan_running,
+        "lan_port": lan.port,
+        "tls_enabled": lan.tls_enabled,
+        "tls_cert_fingerprint": lan.tls_cert_fingerprint,
+        "scheme": lan.scheme,
         "auth_enabled": state.config.api_token.is_some(),
         "allowed_origins": state.config.allowed_origins,
     }))
 }
 
+async fn get_network_settings(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    if state.is_lan_listener {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "Network listener settings can only be changed locally on the host computer",
+        ));
+    }
+    let conn = state.auth_conn()?;
+    let status = state.lan_manager.status(user_count(&conn) > 0, false);
+    Ok(Json(serde_json::to_value(status).map_err(|e| AppError::internal(e.to_string()))?))
+}
+
+async fn update_network_settings(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<LanSettings>,
+) -> AppResult<Json<Value>> {
+    if state.is_lan_listener {
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "Network listener settings can only be changed locally on the host computer",
+        ));
+    }
+    let status = state.lan_manager.apply(p, state.clone()).await?;
+    Ok(Json(serde_json::to_value(status).map_err(|e| AppError::internal(e.to_string()))?))
+}
+
 async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let conn = state.conn()?;
-    let lan_ip = crate::discovery::detect_lan_ipv4().unwrap_or_else(|| "127.0.0.1".into());
-    let url = format!("http://{lan_ip}:{}", state.config.port);
-    let qr_svg = render_qr_svg(&url)?;
-    let remote_exposed = !state.config.is_loopback_bind();
+    let conn = state.auth_conn()?;
+    let auth_configured = user_count(&conn) > 0;
+    let lan = state.lan_manager.status(auth_configured, state.is_lan_listener);
+    let url = if lan.lan_running {
+        lan.url.clone()
+    } else {
+        format!("http://{}:{}", lan.lan_ip, state.config.port)
+    };
+    let qr_payload = if lan.lan_running && lan.tls_enabled && !lan.tls_cert_fingerprint.is_empty() {
+        json!({
+            "app": "finora",
+            "url": url,
+            "cert_fp": lan.tls_cert_fingerprint,
+            "key_fp": state.keyring.key_fingerprint,
+            "tls": true,
+        })
+        .to_string()
+    } else {
+        url.clone()
+    };
+    let qr_svg = render_qr_svg(&qr_payload)?;
+    let remote_exposed = !state.config.is_loopback_bind() || lan.lan_running;
     Ok(Json(json!({
         "url": url,
-        "lan_ip": lan_ip,
-        "port": state.config.port,
+        "lan_ip": lan.lan_ip,
+        "port": if lan.lan_running { lan.port } else { state.config.port },
+        "tls_enabled": lan.tls_enabled,
+        "tls_cert_fingerprint": lan.tls_cert_fingerprint,
         "key_fingerprint": state.keyring.key_fingerprint,
         "remote_exposed": remote_exposed,
-        "auth_configured": user_count(&conn) > 0,
+        "lan_running": lan.lan_running,
+        "auth_configured": auth_configured,
         "api_token_required": state.config.api_token.is_some(),
         "qr_svg": qr_svg,
         "host_cmd": format!("FINANCE_BIND_HOST=0.0.0.0 FINANCE_PORT={} FINANCE_API_TOKEN=\"<random-token>\" make rust-run", state.config.port),
@@ -349,9 +413,10 @@ fn extract_session_token(req: &Request) -> Option<String> {
     None
 }
 
-fn build_session_cookie(token: &str, max_age: i64) -> HeaderValue {
+fn build_session_cookie(token: &str, max_age: i64, secure: bool) -> HeaderValue {
+    let sec_attr = if secure { "; Secure" } else { "" };
     let val = format!(
-        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        "{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax{sec_attr}; Max-Age={max_age}"
     );
     HeaderValue::from_str(&val).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -514,7 +579,7 @@ fn current_authenticated_user(
     Err(AppError::unauthorized("Valid login session required"))
 }
 
-fn session_json_response(username: &str, mfa_enabled: bool, token: String) -> Response {
+fn session_json_response(username: &str, mfa_enabled: bool, token: String, secure: bool) -> Response {
     let mut res = Json(json!({
         "authenticated": true,
         "username": username,
@@ -523,7 +588,7 @@ fn session_json_response(username: &str, mfa_enabled: bool, token: String) -> Re
     }))
     .into_response();
     res.headers_mut()
-        .insert(header::SET_COOKIE, build_session_cookie(&token, 14 * 86400));
+        .insert(header::SET_COOKIE, build_session_cookie(&token, 14 * 86400, secure));
     res
 }
 
@@ -631,7 +696,7 @@ async fn create_user_and_vault(state: &AppState, p: AuthCredsInput, require_empt
     };
     state.vault_cache.store(uid, dek_kr);
     let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("primary"))?;
-    Ok(session_json_response(&username, false, token))
+    Ok(session_json_response(&username, false, token, state.is_tls_listener))
 }
 
 async fn auth_setup(State(state): State<Arc<AppState>>, Json(p): Json<AuthCredsInput>) -> AppResult<Response> {
@@ -689,7 +754,7 @@ async fn auth_login(
         state.vault_cache.store(uid, kr);
     }
     let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("device"))?;
-    Ok(session_json_response(&db_user, false, token))
+    Ok(session_json_response(&db_user, false, token, state.is_tls_listener))
 }
 
 #[derive(Deserialize)]
@@ -719,7 +784,7 @@ async fn auth_login_mfa(
     let username: String =
         conn.query_row("SELECT username FROM users WHERE id = ?1", [uid], |r| r.get(0))?;
     let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("device"))?;
-    Ok(session_json_response(&username, true, token))
+    Ok(session_json_response(&username, true, token, state.is_tls_listener))
 }
 
 async fn auth_logout(
@@ -736,7 +801,7 @@ async fn auth_logout(
     }
     let mut res = Json(json!({ "logged_out": true })).into_response();
     res.headers_mut()
-        .insert(header::SET_COOKIE, build_session_cookie("", 0));
+        .insert(header::SET_COOKIE, build_session_cookie("", 0, state.is_tls_listener));
     res
 }
 

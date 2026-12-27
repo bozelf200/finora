@@ -8,6 +8,8 @@ struct DiscoveredLanServer {
     port: u16,
     url: String,
     key_fingerprint: String,
+    tls_enabled: bool,
+    tls_cert_fingerprint: String,
     auth_required: bool,
     version: String,
 }
@@ -48,6 +50,9 @@ async fn discover_lan_servers() -> Result<Vec<DiscoveredLanServer>, String> {
                     let fp = props.get_property_val_str("fp").unwrap_or("").to_string();
                     let ver = props.get_property_val_str("ver").unwrap_or("").to_string();
                     let auth = props.get_property_val_str("auth") == Some("1");
+                    let tls = props.get_property_val_str("tls") == Some("1");
+                    let cert_fp = props.get_property_val_str("cert_fp").unwrap_or("").to_string();
+                    let scheme = if tls { "https" } else { "http" };
                     found.insert(
                         format!("{ip}:{port}"),
                         DiscoveredLanServer {
@@ -58,10 +63,12 @@ async fn discover_lan_servers() -> Result<Vec<DiscoveredLanServer>, String> {
                                 .unwrap_or("Finora")
                                 .to_string(),
                             host: info.get_hostname().trim_end_matches('.').to_string(),
-                            url: format!("http://{ip}:{port}"),
+                            url: format!("{scheme}://{ip}:{port}"),
                             ip,
                             port,
                             key_fingerprint: fp,
+                            tls_enabled: tls,
+                            tls_cert_fingerprint: cert_fp,
                             auth_required: auth,
                             version: ver,
                         },

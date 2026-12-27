@@ -367,3 +367,80 @@ fn savings_goal_pace_calculation() {
     assert_eq!(compute_goal_pace(0.0, "2027-06-27", today), (None, None));
     assert_eq!(compute_goal_pace(500.0, "", today), (None, None));
 }
+
+#[tokio::test]
+async fn lan_sync_defaults_auth_gate_and_tls_cert() {
+    use finance_os_server::lan::{LanSettings, LanSyncManager};
+    use finance_os_server::routes::AppState;
+    use finance_os_server::tls::ensure_lan_tls_cert;
+    use finance_os_server::vault::VaultKeyCache;
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("finora.sqlite");
+    let key_path = dir.path().join(".master.key");
+    db::initialize(&db_path).unwrap();
+    let kr = Keyring::load_or_init(None, None, &key_path).unwrap();
+    let mgr = Arc::new(LanSyncManager::new(&db_path, 17420));
+
+    // 1. Safe default: LAN sync OFF, TLS ON
+    let st = mgr.status(false, false);
+    assert!(!st.lan_enabled);
+    assert!(!st.lan_running);
+    assert!(st.tls_enabled);
+
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = key_path;
+    cfg.bind_host = "127.0.0.1".into();
+    cfg.port = 17420;
+    let state = Arc::new(AppState {
+        config: cfg,
+        keyring: kr,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: mgr.clone(),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    });
+
+    // 2. Hard guardrail: refusing to open LAN port when no account exists
+    let err = mgr
+        .apply(
+            LanSettings {
+                lan_enabled: true,
+                port: 17499,
+                tls_enabled: true,
+            },
+            state.clone(),
+        )
+        .await;
+    assert!(err.is_err());
+
+    // 3. Same port as loopback must be rejected
+    let same_port_err = mgr
+        .apply(
+            LanSettings {
+                lan_enabled: false,
+                port: 17420,
+                tls_enabled: true,
+            },
+            state,
+        )
+        .await;
+    assert!(same_port_err.is_err());
+
+    // 4. ECDSA P-256 self-signed TLS cert generated with 0600 private key and 64-hex SHA-256 fp
+    let tls_id = ensure_lan_tls_cert(dir.path(), "192.168.1.42").await.unwrap();
+    assert_eq!(tls_id.fingerprint_sha256.len(), 64);
+    assert!(tls_id.cert_path.exists());
+    assert!(tls_id.key_path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&tls_id.key_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    // Calling again for same IP reuses exact same cert fingerprint
+    let tls_id2 = ensure_lan_tls_cert(dir.path(), "192.168.1.42").await.unwrap();
+    assert_eq!(tls_id.fingerprint_sha256, tls_id2.fingerprint_sha256);
+}

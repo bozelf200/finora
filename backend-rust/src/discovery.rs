@@ -14,6 +14,8 @@ pub struct DiscoveredServer {
     pub port: u16,
     pub url: String,
     pub key_fingerprint: String,
+    pub tls_enabled: bool,
+    pub tls_cert_fingerprint: String,
     pub auth_required: bool,
     pub version: String,
 }
@@ -37,6 +39,8 @@ pub fn start_mdns_advertiser(
     key_fingerprint: &str,
     auth_required: bool,
     bind_host: &str,
+    tls_enabled: bool,
+    tls_cert_fingerprint: &str,
 ) -> Option<ServiceDaemon> {
     if std::env::var("FINANCE_MDNS_ENABLED").ok().as_deref() == Some("0") {
         return None;
@@ -67,6 +71,10 @@ pub fn start_mdns_advertiser(
     props.insert("ver".to_string(), env!("CARGO_PKG_VERSION").to_string());
     props.insert("auth".to_string(), if auth_required { "1" } else { "0" }.to_string());
     props.insert("port".to_string(), port.to_string());
+    props.insert("tls".to_string(), if tls_enabled { "1" } else { "0" }.to_string());
+    if !tls_cert_fingerprint.is_empty() {
+        props.insert("cert_fp".to_string(), tls_cert_fingerprint.to_string());
+    }
 
     let instance_name = format!("Finora ({})", &key_fingerprint[..key_fingerprint.len().min(6)]);
     let info = ServiceInfo::new(
@@ -115,16 +123,21 @@ pub fn browse_lan_servers(timeout_ms: u64) -> Vec<DiscoveredServer> {
                 let fp = props.get_property_val_str("fp").unwrap_or("").to_string();
                 let ver = props.get_property_val_str("ver").unwrap_or("").to_string();
                 let auth = props.get_property_val_str("auth") == Some("1");
+                let tls = props.get_property_val_str("tls") == Some("1");
+                let cert_fp = props.get_property_val_str("cert_fp").unwrap_or("").to_string();
+                let scheme = if tls { "https" } else { "http" };
                 let key = format!("{ip}:{port}");
                 found.insert(
                     key,
                     DiscoveredServer {
                         instance_name: info.get_fullname().split('.').next().unwrap_or("Finora").to_string(),
                         host: info.get_hostname().trim_end_matches('.').to_string(),
-                        url: format!("http://{ip}:{port}"),
+                        url: format!("{scheme}://{ip}:{port}"),
                         ip,
                         port,
                         key_fingerprint: fp,
+                        tls_enabled: tls,
+                        tls_cert_fingerprint: cert_fp,
                         auth_required: auth,
                         version: ver,
                     },
