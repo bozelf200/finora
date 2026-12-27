@@ -1134,7 +1134,7 @@ function renderChrome() {
   document.getElementById("sidebar").innerHTML = `
     <div class="brand-row-mobile" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
-      <button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">To-do${todos.openCount ? ` <span>${todos.openCount}</span>` : ""}</button>
+      ${todos.openCount ? `<button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">To-do <span>${todos.openCount}</span></button>` : ""}
     </div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">
       <div><span class="anchor-lbl">Cashflow</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
@@ -1157,10 +1157,10 @@ function renderChrome() {
       ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}"><span>${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
     </nav>
     <div class="anchor-foot">
-      <button type="button" class="todo-rail-btn" id="open-todo">
+      ${todos.openCount ? `<button type="button" class="todo-rail-btn" id="open-todo">
         <span>To-do</span>
-        <span class="nav-badge ${todos.openCount ? "warn" : "ok"}">${todos.openCount ? todos.openCount : "✓"}</span>
-      </button>
+        <span class="nav-badge warn">${todos.openCount}</span>
+      </button>` : ""}
       <div class="anchor-lbl">Net worth (Assets − Debt)</div>
       <strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong>
       <div class="anchor-foot-links">
@@ -2091,18 +2091,25 @@ function renderAccounts() {
       <details class="settings-adv">
         <summary>Automatic updates &amp; sync history <span class="tx-sub">(${runs.length} recent)</span></summary>
         <div class="settings-adv-body stack" style="gap:14px">
-          <div>
+          <div class="stack" style="gap:6px">
             ${[
-              ["ecb_fx", "Exchange rates (ECB)", false],
-              ["enablebanking", "Enable Banking", true],
-              ["etoro", "eToro portfolio", false],
-            ].map(([prov, label, hasLookback]) => {
+              ["ecb_fx", "Exchange rates (ECB)", false, true],
+              ["enablebanking", "Enable Banking", true, Boolean(eb.configured)],
+              ["etoro", "eToro portfolio", false, Boolean(et.configured)],
+            ].filter(([, , , visible]) => visible).map(([prov, label, hasLookback]) => {
               const cfg = state.integrations?.settings?.[prov] || { auto_sync_enabled: false, interval_minutes: 1440, lookback_days: hasLookback ? 90 : 0 };
-              return `<form class="sched-form list-row" data-sched-prov="${prov}" style="gap:8px;flex-wrap:wrap;align-items:center">
-                <label class="switch" style="color:var(--ink);min-width:170px"><input name="enabled" type="checkbox" ${cfg.auto_sync_enabled ? "checked" : ""}><strong>${label}</strong></label>
-                <label class="tx-sub" style="display:flex;align-items:center;gap:4px">Every <input class="input num" name="interval" type="number" min="5" max="10080" value="${cfg.interval_minutes}" style="width:74px;min-width:0;height:28px;padding:0 6px"> min</label>
-                ${hasLookback ? `<label class="tx-sub" style="display:flex;align-items:center;gap:4px">Lookback <input class="input num" name="lookback" type="number" min="7" max="365" value="${cfg.lookback_days || 90}" style="width:62px;min-width:0;height:28px;padding:0 6px"> d</label>` : ""}
-                <button class="ctl sm" type="submit">Save</button>
+              const lastRun = runs.find(r => r.provider === prov || (prov === "enablebanking" && r.provider === "enable_banking"));
+              const lastText = lastRun ? `Last sync: ${esc(String(lastRun.finished_at).slice(0, 16).replace("T", " "))}` : "Not synced yet";
+              return `<form class="sched-form list-row" data-sched-prov="${prov}" style="gap:10px;flex-wrap:wrap;align-items:center;padding:10px 0">
+                <div style="flex:1;min-width:170px">
+                  <label class="switch" style="color:var(--ink)"><input name="enabled" type="checkbox" ${cfg.auto_sync_enabled ? "checked" : ""}><strong>${label}</strong></label>
+                  <div class="tx-sub" style="margin-top:3px;padding-left:22px">${lastText}</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+                  <label class="tx-sub" style="display:flex;align-items:center;gap:4px">Every <input class="input num" name="interval" type="number" min="5" max="10080" value="${cfg.interval_minutes}" style="width:74px;min-width:0;height:28px;padding:0 6px"> min</label>
+                  ${hasLookback ? `<label class="tx-sub" style="display:flex;align-items:center;gap:4px">Lookback <input class="input num" name="lookback" type="number" min="7" max="365" value="${cfg.lookback_days || 90}" style="width:62px;min-width:0;height:28px;padding:0 6px"> d</label>` : ""}
+                  <button class="ctl sm" type="submit">Save</button>
+                </div>
               </form>`;
             }).join("")}
           </div>
@@ -2117,46 +2124,59 @@ function renderAccounts() {
 }
 
 function renderCategorySettings() {
+  const mRules = state.rules.merchant_rules || [];
+  const pRules = state.rules.pattern_rules || [];
   return `
-    <div class="card" style="margin-bottom:18px">
-      <h3>Categories (${state.categories.length}) <span class="sub">Zero hardcoded personal categories</span></h3>
-      <form class="inline-form" id="cat-create-form">
-        <input id="cc-name" placeholder="New category name" required style="flex:1;min-width:180px">
-        <input id="cc-budget" type="number" min="0" step="10" placeholder="Monthly cap (€)" style="width:140px">
-        <input id="cc-color" type="color" value="#1d4ed8">
-        <button class="ctl sm primary" type="submit">+ Add category</button>
-      </form>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Category</th><th class="r">Monthly budget</th><th class="r">Actions</th></tr></thead>
-        <tbody>${state.categories.map(c => `<tr>
-          <td><i class="cat-dot" style="background:${esc(c.color)};margin-right:8px"></i><strong>${esc(c.name)}</strong> ${c.is_system ? `<span class="tag">System</span>` : ""}</td>
-          <td class="r num">${c.is_system ? "—" : fmt(c.monthly_budget)}</td>
-          <td class="r">${c.is_system ? `<span class="tx-sub">Locked</span>` : `<button class="ctl sm danger" data-del-cat="${esc(c.id)}" type="button">Delete</button>`}</td>
-        </tr>`).join("")}</tbody>
-      </table></div>
-    </div>
-    <div class="grid-2">
-      <div class="card">
-        <h3>Merchant rules (exact)</h3>
-        <form class="inline-form" id="mrule-form">
-          <input id="mr-name" placeholder="Exact merchant name" required style="flex:1;min-width:130px">
-          <select id="mr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
-          <button class="ctl sm primary" type="submit">+ Add</button>
+    <div class="settings-col">
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2>Categories (${state.categories.length})</h2>
+          <p class="tx-sub">Create categories and set optional monthly spending caps.</p>
+        </div>
+        <form class="inline-form" id="cat-create-form">
+          <input id="cc-name" placeholder="New category name" required style="flex:1;min-width:160px">
+          <input id="cc-budget" type="number" min="0" step="10" placeholder="Monthly cap (€)" style="width:140px">
+          <input id="cc-color" type="color" value="#1d4ed8">
+          <button class="ctl sm primary" type="submit">+ Add category</button>
         </form>
-        ${state.rules.merchant_rules.map(r => `<div class="list-row"><div><strong>${esc(r.merchant_name)}</strong> → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-mrule="${encodeURIComponent(r.merchant_key)}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub">No exact merchant rules yet.</p>`}
+        <div class="table-wrap"><table>
+          <thead><tr><th>Category</th><th class="r">Monthly budget</th><th class="r">Actions</th></tr></thead>
+          <tbody>${state.categories.map(c => `<tr>
+            <td><i class="cat-dot" style="background:${esc(c.color)};margin-right:8px"></i><strong>${esc(c.name)}</strong> ${c.is_system ? `<span class="tag">System</span>` : ""}</td>
+            <td class="r num">${c.is_system ? "—" : fmt(c.monthly_budget)}</td>
+            <td class="r">${c.is_system ? `<span class="tx-sub">Locked</span>` : `<button class="ctl sm danger" data-del-cat="${esc(c.id)}" type="button">Delete</button>`}</td>
+          </tr>`).join("")}</tbody>
+        </table></div>
       </div>
-      <div class="card">
-        <h3>Pattern rules (substring / regex)</h3>
-        <form class="inline-form" id="prule-form">
-          <input id="pr-pat" placeholder="Pattern (e.g. uber|bolt)" required style="flex:1;min-width:120px">
-          <label class="switch"><input id="pr-re" type="checkbox"> Regex</label>
-          <select id="pr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
-          <button class="ctl sm" id="pr-preview-btn" type="button">Preview</button>
-          <button class="ctl sm primary" type="submit">+ Add</button>
-        </form>
-        ${state.patternPreviewCount !== null ? `<div class="tx-sub" style="margin-bottom:8px">Preview hit count: <strong>${state.patternPreviewCount}</strong> existing transaction(s)</div>` : ""}
-        ${state.rules.pattern_rules.map(r => `<div class="list-row"><div><code>${esc(r.pattern)}</code> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-prule="${r.id}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub">No pattern rules yet.</p>`}
-      </div>
+
+      <details class="settings-adv" ${mRules.length ? "open" : ""}>
+        <summary>Merchant rules (exact) <span class="tx-sub">(${mRules.length})</span></summary>
+        <div class="settings-adv-body">
+          <p class="tx-sub" style="margin:0 0 10px">Always assign an exact merchant name to a specific category automatically.</p>
+          <form class="inline-form" id="mrule-form">
+            <input id="mr-name" placeholder="Exact merchant name" required style="flex:1;min-width:140px">
+            <select id="mr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+            <button class="ctl sm primary" type="submit">+ Add rule</button>
+          </form>
+          ${mRules.map(r => `<div class="list-row"><div><strong>${esc(r.merchant_name)}</strong> → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-mrule="${encodeURIComponent(r.merchant_key)}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub" style="margin:0">No exact merchant rules yet.</p>`}
+        </div>
+      </details>
+
+      <details class="settings-adv" ${pRules.length ? "open" : ""}>
+        <summary>Pattern rules (keywords / regex) <span class="tx-sub">(${pRules.length})</span></summary>
+        <div class="settings-adv-body">
+          <p class="tx-sub" style="margin:0 0 10px">Match transactions containing a keyword or regular expression (e.g. <code>uber|bolt</code>).</p>
+          <form class="inline-form" id="prule-form">
+            <input id="pr-pat" placeholder="Keyword or regex (e.g. uber|bolt)" required style="flex:1;min-width:140px">
+            <label class="switch"><input id="pr-re" type="checkbox"> Regex</label>
+            <select id="pr-cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+            <button class="ctl sm" id="pr-preview-btn" type="button">Preview</button>
+            <button class="ctl sm primary" type="submit">+ Add rule</button>
+          </form>
+          ${state.patternPreviewCount !== null ? `<div class="tx-sub" style="margin-bottom:8px">Preview hit count: <strong>${state.patternPreviewCount}</strong> existing transaction(s)</div>` : ""}
+          ${pRules.map(r => `<div class="list-row"><div><code>${esc(r.pattern)}</code> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag">${esc(catById(r.category_id).name)}</span></div><button class="icon-btn" data-del-prule="${r.id}" type="button" style="font-size:16px">×</button></div>`).join("") || `<p class="tx-sub" style="margin:0">No pattern rules yet.</p>`}
+        </div>
+      </details>
     </div>
   `;
 }
@@ -3800,23 +3820,24 @@ function bindEvents() {
   if (genKpBtn) genKpBtn.onclick = async () => {
     try {
       const kp = await api("/api/backups/keypair", { method: "POST" });
-      openActionDialog("New X25519 backup keypair", `Fingerprint: ${kp.fingerprint}`, `
+      openActionDialog("Save your backup recovery key", `Key ID: ${kp.fingerprint}`, `
         <div class="stack" style="gap:10px">
-          <div class="banner warn">Save your <strong>private key</strong> now! The server <strong>never</strong> stores it — only the public key is saved for encrypting backups.</div>
-          <label class="field">Public key (saved on server &amp; embedded in .fosbak header)
-            <input readonly value="${esc(kp.public_key)}" onclick="this.select()">
-          </label>
-          <label class="field">Private key (KEEP SECRET — required to decrypt &amp; restore)
+          <div class="banner warn"><strong>Think of a padlock &amp; key:</strong> Finora only keeps the <strong>padlock (public key)</strong> so it can create locked backups. <strong>Your secret private key is NEVER saved in the database</strong> — download or copy it now.</div>
+          <label class="field">Your secret key (private — KEEP SAFE, never sent to server)
             <input id="kp-sec-val" readonly value="${esc(kp.private_key)}" onclick="this.select()">
           </label>
+          <label class="field">Lock (public key — saved so Finora can seal backups)
+            <input readonly value="${esc(kp.public_key)}" onclick="this.select()">
+          </label>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="ctl sm" type="button" id="kp-copy-sec">Copy private key</button>
+            <button class="ctl sm" type="button" id="kp-copy-sec">Copy secret key</button>
             <button class="ctl sm" type="button" id="kp-dl-sec">Download .key file</button>
-            <button class="ctl sm primary" type="button" id="kp-save-pub" style="margin-left:auto">Save public key</button>
+            <button class="ctl sm primary" type="button" id="kp-save-pub" style="margin-left:auto">Save lock &amp; finish</button>
           </div>
         </div>`, () => {
         document.getElementById("kp-copy-sec").onclick = async () => {
-          try { await navigator.clipboard.writeText(kp.private_key); toast("Private key copied"); } catch { toast("Select and copy the key manually"); }
+          const ok = await copyTextSafe(kp.private_key);
+          toast(ok ? "Secret key copied" : "Select and copy the key manually");
         };
         document.getElementById("kp-dl-sec").onclick = () => {
           const blob = new Blob([kp.private_key + "\n"], { type: "text/plain" });
