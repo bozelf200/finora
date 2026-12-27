@@ -266,22 +266,95 @@ async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<V
     })))
 }
 
+/// Computes the inclusive `[date_from, date_to]` ISO window for a `YYYY-MM` label and billing `month_start_day` (1..=28).
+/// Example: `("2026-12", 25)` -> `("2026-11-25", "2026-12-24")`; `("2026-12", 1)` -> `("2026-12-01", "2026-12-31")`.
+pub fn resolve_cycle_dates(month: &str, month_start_day: u32) -> AppResult<(String, String)> {
+    let day = month_start_day.clamp(1, 28);
+    let parts: Vec<&str> = month.trim().split('-').collect();
+    if parts.len() != 2 {
+        return Err(AppError::bad_request("month must be formatted as YYYY-MM"));
+    }
+    let year: i32 = parts[0]
+        .parse()
+        .map_err(|_| AppError::bad_request("Invalid year in month"))?;
+    let m: u32 = parts[1]
+        .parse()
+        .map_err(|_| AppError::bad_request("Invalid month number"))?;
+    if !(1..=12).contains(&m) {
+        return Err(AppError::bad_request("Month must be between 01 and 12"));
+    }
+    if day == 1 {
+        let start = chrono::NaiveDate::from_ymd_opt(year, m, 1)
+            .ok_or_else(|| AppError::bad_request("Invalid start date"))?;
+        let (next_y, next_m) = if m == 12 { (year + 1, 1) } else { (year, m + 1) };
+        let next_start = chrono::NaiveDate::from_ymd_opt(next_y, next_m, 1)
+            .ok_or_else(|| AppError::bad_request("Invalid end date"))?;
+        let end = next_start
+            .pred_opt()
+            .ok_or_else(|| AppError::bad_request("Invalid end date"))?;
+        return Ok((start.format("%Y-%m-%d").to_string(), end.format("%Y-%m-%d").to_string()));
+    }
+    let (prev_y, prev_m) = if m == 1 { (year - 1, 12) } else { (year, m - 1) };
+    let start = chrono::NaiveDate::from_ymd_opt(prev_y, prev_m, day)
+        .ok_or_else(|| AppError::bad_request("Invalid cycle start date"))?;
+    let end = chrono::NaiveDate::from_ymd_opt(year, m, day)
+        .and_then(|d| d.pred_opt())
+        .ok_or_else(|| AppError::bad_request("Invalid cycle end date"))?;
+    Ok((start.format("%Y-%m-%d").to_string(), end.format("%Y-%m-%d").to_string()))
+}
+
+fn resolve_query_period(
+    conn: &Connection,
+    q: &HashMap<String, String>,
+) -> AppResult<(String, String, String, String, u32)> {
+    let start_day: u32 = conn
+        .query_row("SELECT month_start_day FROM user_settings WHERE id = 1", [], |r| r.get::<_, i64>(0))
+        .unwrap_or(1)
+        .clamp(1, 28) as u32;
+    let q_from = q.get("date_from").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let q_to = q.get("date_to").map(|s| s.trim()).filter(|s| !s.is_empty());
+    if q_from.is_some() || q_to.is_some() {
+        let df = q_from.unwrap_or("0000-01-01");
+        let dt = q_to.unwrap_or("9999-12-31");
+        if q_from.is_some() && chrono::NaiveDate::parse_from_str(df, "%Y-%m-%d").is_err() {
+            return Err(AppError::bad_request("date_from must be YYYY-MM-DD"));
+        }
+        if q_to.is_some() && chrono::NaiveDate::parse_from_str(dt, "%Y-%m-%d").is_err() {
+            return Err(AppError::bad_request("date_to must be YYYY-MM-DD"));
+        }
+        if df > dt {
+            return Err(AppError::bad_request("date_from must be on or before date_to"));
+        }
+        let label = format!("{df}..{dt}");
+        return Ok(("custom".into(), label, df.to_string(), dt.to_string(), start_day));
+    }
+    let month = q
+        .get("month")
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    if month == "all" {
+        return Ok(("all".into(), "all".into(), "0000-01-01".into(), "9999-12-31".into(), start_day));
+    }
+    let (df, dt) = resolve_cycle_dates(&month, start_day)?;
+    Ok(("cycle".into(), month, df, dt, start_day))
+}
+
 async fn get_dashboard(
     State(state): State<Arc<AppState>>,
     Query(q): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
-    let month = q.get("month").cloned().unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+    let (mode, month, date_from, date_to, month_start_day) = resolve_query_period(&conn, &q)?;
     let account_id = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
-    let month_like = format!("{month}%");
 
     let mut stmt = conn.prepare(
         "SELECT id, amount, category_id, event_id, is_recurring, is_transfer, refund_of_transaction_id, booked_at, account_id
          FROM transactions
-         WHERE booked_at LIKE ?1 AND (?2 IS NULL OR account_id = ?2)",
+         WHERE booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)",
     )?;
     let tx_rows: Vec<(i64, f64, String, Option<i64>, bool, bool, Option<i64>, String, String)> = stmt
-        .query_map(params![month_like, account_id], |r| {
+        .query_map(params![date_from, date_to, account_id], |r| {
             Ok((
                 r.get(0)?,
                 r.get(1)?,
@@ -415,6 +488,13 @@ async fn get_dashboard(
 
     Ok(Json(json!({
         "month": month,
+        "period": {
+            "mode": mode,
+            "month": month,
+            "date_from": if date_from == "0000-01-01" { "" } else { date_from.as_str() },
+            "date_to": if date_to == "9999-12-31" { "" } else { date_to.as_str() },
+            "month_start_day": month_start_day,
+        },
         "base_currency": wm.base_currency,
         "summary": {
             "transaction_count": tx_rows.len(),
@@ -537,7 +617,7 @@ async fn list_transactions(
     let search = q.get("search").map(|s| format!("%{}%", s.trim().to_lowercase()));
     let category = q.get("category_id").filter(|s| !s.is_empty() && *s != "all").cloned();
     let account = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
-    let month = q.get("month").filter(|s| !s.is_empty() && *s != "all").map(|m| format!("{m}%"));
+    let (mode, _month_label, date_from, date_to, month_start_day) = resolve_query_period(&conn, &q)?;
 
     let mut sstmt = conn.prepare("SELECT id, transaction_id, category_id, event_id, amount, note FROM transaction_splits")?;
     let mut splits_map: HashMap<i64, Vec<Value>> = HashMap::new();
@@ -564,14 +644,14 @@ async fn list_transactions(
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN events e ON e.id = t.event_id
-         WHERE (?1 IS NULL OR t.booked_at LIKE ?1)
-           AND (?2 IS NULL OR t.account_id = ?2)
-           AND (?3 IS NULL OR coalesce(t.category_id, 'other') = ?3)
-           AND (?4 IS NULL OR lower(t.merchant_name || ' ' || t.note || ' ' || t.description) LIKE ?4)
+         WHERE t.booked_at >= ?1 AND t.booked_at <= ?2
+           AND (?3 IS NULL OR t.account_id = ?3)
+           AND (?4 IS NULL OR coalesce(t.category_id, 'other') = ?4)
+           AND (?5 IS NULL OR lower(t.merchant_name || ' ' || t.note || ' ' || t.description) LIKE ?5)
          ORDER BY t.booked_at DESC, t.id DESC LIMIT 300",
     )?;
     let rows: Vec<Value> = stmt
-        .query_map(params![month, account, category, search], |r| {
+        .query_map(params![date_from, date_to, account, category, search], |r| {
             let id: i64 = r.get(0)?;
             Ok(json!({
                 "id": id,
@@ -593,7 +673,16 @@ async fn list_transactions(
             }))
         })?
         .collect::<Result<_, _>>()?;
-    Ok(Json(json!({ "transactions": rows, "total": rows.len() })))
+    Ok(Json(json!({
+        "transactions": rows,
+        "total": rows.len(),
+        "period": {
+            "mode": mode,
+            "date_from": if date_from == "0000-01-01" { "" } else { date_from.as_str() },
+            "date_to": if date_to == "9999-12-31" { "" } else { date_to.as_str() },
+            "month_start_day": month_start_day,
+        },
+    })))
 }
 
 #[derive(Deserialize)]

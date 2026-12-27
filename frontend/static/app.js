@@ -3,6 +3,9 @@
 const state = {
   page: "dashboard",
   month: new Date().toISOString().slice(0, 7),
+  dateMode: "cycle",
+  dateFrom: "",
+  dateTo: "",
   account: "all",
   includeTripInRuler: false,
   txSearch: "",
@@ -132,10 +135,16 @@ async function api(url, opts = {}) {
 
 async function loadAll() {
   try {
-    const q = new URLSearchParams({ month: state.month });
-    if (state.account !== "all") q.set("account_id", state.account);
-    const txq = new URLSearchParams({ month: state.month });
-    if (state.account !== "all") txq.set("account_id", state.account);
+    const q = new URLSearchParams();
+    const txq = new URLSearchParams();
+    if (state.dateMode === "custom" && (state.dateFrom || state.dateTo)) {
+      if (state.dateFrom) { q.set("date_from", state.dateFrom); txq.set("date_from", state.dateFrom); }
+      if (state.dateTo) { q.set("date_to", state.dateTo); txq.set("date_to", state.dateTo); }
+    } else {
+      q.set("month", state.month);
+      txq.set("month", state.month);
+    }
+    if (state.account !== "all") { q.set("account_id", state.account); txq.set("account_id", state.account); }
     if (state.txSearch.trim()) txq.set("search", state.txSearch.trim());
 
     const [
@@ -278,22 +287,51 @@ function renderChrome() {
   `;
 
   const [h1, sub] = PAGE_META[state.page];
-  const showFilters = ["dashboard", "transactions", "review"].includes(state.page);
+  const showFilters = ["dashboard", "transactions", "review", "budget", "subscriptions"].includes(state.page);
   const accounts = state.dashboard?.accounts || [];
+  const period = state.dashboard?.period || {};
+  const startDay = state.settings?.month_start_day || period.month_start_day || 1;
+  const periodText = period.date_from || period.date_to
+    ? `${period.date_from || "…"} → ${period.date_to || "…"}`
+    : state.month;
+  const periodSub = showFilters
+    ? (state.dateMode === "custom"
+      ? `${periodText} · custom date range`
+      : `${periodText} · cycle starts day ${startDay}`)
+    : sub;
   document.getElementById("topbar").innerHTML = `
-    <div><h1>${h1}</h1><p>${sub}</p></div>
+    <div><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
       ${showFilters ? `
+        <span class="seg-toggle" role="group" aria-label="Date mode">
+          <button type="button" data-dmode="cycle" class="${state.dateMode === "cycle" ? "active" : ""}">Month</button>
+          <button type="button" data-dmode="custom" class="${state.dateMode === "custom" ? "active" : ""}">Range</button>
+        </span>
         <select class="select" id="acct-filter" aria-label="Account filter">
           <option value="all" ${state.account === "all" ? "selected" : ""}>All accounts</option>
           ${accounts.map(a => `<option value="${esc(a.id)}" ${state.account === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
         </select>
-        <input class="month-input" id="month-filter" type="month" value="${esc(state.month)}" aria-label="Month">
+        ${state.dateMode === "cycle" ? `
+          <input class="month-input" id="month-filter" type="month" value="${esc(state.month)}" aria-label="Month">
+          <button class="ctl" id="btn-cycle-day" type="button" title="Change monthly cycle start day">Start: ${startDay}</button>
+        ` : `
+          <input class="month-input date-input" id="range-from" type="date" value="${esc(state.dateFrom)}" aria-label="Start date">
+          <input class="month-input date-input" id="range-to" type="date" value="${esc(state.dateTo)}" aria-label="End date">
+        `}
       ` : ""}
       <button class="ctl" id="btn-sync-all" type="button" ${state.syncingAll ? "disabled" : ""}>${state.syncingAll ? "Syncing…" : "Sync all"}</button>
       <button class="ctl" id="btn-ai" type="button">AI summary</button>
       <button class="ctl primary" id="btn-quick-add" type="button">+ Add transaction</button>
     </div>
+    ${showFilters && state.dateMode === "custom" ? `
+      <div class="range-presets" aria-label="Quick date ranges">
+        <button class="ctl sm" type="button" data-preset="30d">Last 30d</button>
+        <button class="ctl sm" type="button" data-preset="90d">Last 90d</button>
+        <button class="ctl sm" type="button" data-preset="ytd">YTD</button>
+        <button class="ctl sm" type="button" data-preset="last_month">Last month</button>
+        <button class="ctl sm ghost" type="button" data-preset="apply">Apply</button>
+      </div>
+    ` : ""}
   `;
 
   const tabsEl = document.getElementById("ws-tabs");
@@ -375,7 +413,7 @@ function renderDashboard() {
 
   return `
     <div class="grid-3 kpi-grid" style="margin-bottom:18px">
-      <div class="card kpi-card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows in ${esc(state.month)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows ${state.dateMode === "custom" ? "in range" : `in ${esc(state.month)}`}</div></div>
       <div class="card kpi-card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
       <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor)}</div><div class="kpi-sub">${s.monthly_budget_cap > 0 ? `${Math.round((s.fixed_floor / s.monthly_budget_cap) * 100)}% of budget cap` : "Set category caps in Plan"}</div></div>
     </div>
@@ -1130,7 +1168,90 @@ function bindEvents() {
   document.querySelectorAll("[data-nav]").forEach(b => { b.onclick = () => { state.page = b.dataset.nav; render(); }; });
   const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
   const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
-  const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; loadAll(); };
+  const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; state.dateMode = "cycle"; loadAll(); };
+  document.querySelectorAll("[data-dmode]").forEach(btn => {
+    btn.onclick = () => {
+      const next = btn.dataset.dmode;
+      if (next === state.dateMode) return;
+      state.dateMode = next;
+      if (next === "custom" && !state.dateFrom && !state.dateTo) {
+        const p = state.dashboard?.period || {};
+        state.dateFrom = p.date_from || `${state.month}-01`;
+        state.dateTo = p.date_to || new Date().toISOString().slice(0, 10);
+      }
+      loadAll();
+    };
+  });
+  const rf = document.getElementById("range-from");
+  if (rf) rf.onchange = () => { state.dateFrom = rf.value; if (state.dateFrom && state.dateTo && state.dateFrom <= state.dateTo) loadAll(); };
+  const rt = document.getElementById("range-to");
+  if (rt) rt.onchange = () => { state.dateTo = rt.value; if (state.dateFrom && state.dateTo && state.dateFrom <= state.dateTo) loadAll(); };
+  document.querySelectorAll("[data-preset]").forEach(btn => {
+    btn.onclick = () => {
+      const now = new Date();
+      const iso = d => d.toISOString().slice(0, 10);
+      const kind = btn.dataset.preset;
+      if (kind === "30d") {
+        const from = new Date(now); from.setDate(from.getDate() - 29);
+        state.dateFrom = iso(from); state.dateTo = iso(now);
+      } else if (kind === "90d") {
+        const from = new Date(now); from.setDate(from.getDate() - 89);
+        state.dateFrom = iso(from); state.dateTo = iso(now);
+      } else if (kind === "ytd") {
+        state.dateFrom = `${now.getFullYear()}-01-01`; state.dateTo = iso(now);
+      } else if (kind === "last_month") {
+        const from = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+        const to = new Date(now.getFullYear(), now.getMonth(), 0);
+        state.dateFrom = iso(from); state.dateTo = iso(to);
+      } else if (kind === "apply") {
+        state.dateFrom = document.getElementById("range-from")?.value || state.dateFrom;
+        state.dateTo = document.getElementById("range-to")?.value || state.dateTo;
+      }
+      if (state.dateFrom && state.dateTo && state.dateFrom > state.dateTo) {
+        toast("Start date must be on or before end date");
+        return;
+      }
+      loadAll();
+    };
+  });
+  const cd = document.getElementById("btn-cycle-day");
+  if (cd) cd.onclick = () => {
+    const cur = state.settings?.month_start_day || 1;
+    openActionDialog(
+      "Monthly cycle start day",
+      "Applies to Overview, Activity, Budget, and Recurring when using Month mode.",
+      `<form id="f-cycle-day" class="stack" style="gap:12px">
+        <label class="field">Start day of each cycle (1–28)
+          <input name="day" type="number" min="1" max="28" value="${cur}" required>
+          <span class="tx-sub">Example: day 25 means cycle <code>2026-12</code> runs <code>2026-11-25 → 2026-12-24</code>.</span>
+        </label>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          ${[1, 15, 20, 25, 28].map(d => `<button type="button" class="ctl sm" data-quick-day="${d}">Day ${d}</button>`).join("")}
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl primary" type="submit">Save start day</button>
+        </div>
+      </form>`,
+      () => {
+        document.getElementById("ad-cancel").onclick = closeActionDialog;
+        document.querySelectorAll("[data-quick-day]").forEach(b => {
+          b.onclick = () => { document.querySelector("#f-cycle-day input[name=day]").value = b.dataset.quickDay; };
+        });
+        document.getElementById("f-cycle-day").onsubmit = async e => {
+          e.preventDefault();
+          const day = Number(e.target.day.value || 1);
+          try {
+            await api("/api/settings", { method: "PUT", body: JSON.stringify({ month_start_day: day }) });
+            state.dateMode = "cycle";
+            closeActionDialog();
+            toast(`Cycle start day set to ${day}`);
+            await loadAll();
+          } catch (err) { toast(err.message); }
+        };
+      },
+    );
+  };
   const qa = document.getElementById("btn-quick-add"); if (qa) qa.onclick = openAddTxModal;
   const sa = document.getElementById("btn-sync-all");
   if (sa) sa.onclick = async () => {

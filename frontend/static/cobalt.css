@@ -132,6 +132,8 @@ button { cursor: pointer; }
 .ctl.danger { border-color: #ebc2c8; background: var(--danger-soft); color: var(--danger); }
 .ctl.sm { height: 29px; padding: 0 9px; font-size: 12px; }
 .month-input { height: 34px; padding: 0 10px; border-radius: var(--radius); border: 1px solid var(--line); background: var(--card); font-size: 12.5px; font-weight: 550; }
+.date-input { width: 138px; }
+.range-presets { width: 100%; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: -4px; }
 
 /* Workspace Sub-tabs */
 .ws-tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); margin-bottom: 18px; }
@@ -364,8 +366,12 @@ pre.json-box { background: var(--bg); border: 1px solid var(--line); border-radi
   .topbar { gap: 10px; margin-bottom: 12px; }
   .topbar h1 { font-size: 20px; }
   .controls { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .controls .seg-toggle { grid-column: 1 / -1; width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .controls .seg-toggle button { min-height: 36px; }
+  .controls #acct-filter { grid-column: 1 / -1; }
   .controls .ctl, .controls .select, .controls .month-input { width: 100%; justify-content: center; min-height: 40px; }
   .controls #btn-quick-add { grid-column: 1 / -1; }
+  .range-presets { margin-top: 0; }
   .search-row { gap: 8px; }
   .search-actions { width: 100%; }
   .search-actions .input { width: 100%; min-width: 0; flex: 1; }

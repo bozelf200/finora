@@ -4,6 +4,7 @@ use finance_os_server::{
     crypto::{Keyring, ENC_PREFIX},
     db,
     rules::{is_statistically_recurring, match_category},
+    routes::resolve_cycle_dates,
     scheduler::list_integration_settings,
     trip_report::generate_trip_pdf,
     wealth::{compute_yearly_tax_summary, wealth_dashboard},
@@ -195,4 +196,37 @@ fn trip_pdf_report_generation_and_scheduler_settings() {
     let (aname, active): (String, i64) = conn.query_row("SELECT name, is_active FROM accounts WHERE id = 'a1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
     assert_eq!(aname, "Everyday Checking");
     assert_eq!(active, 0);
+}
+
+#[test]
+fn cycle_dates_respect_month_start_day_and_rollovers() {
+    // Standard calendar month (day 1)
+    assert_eq!(
+        resolve_cycle_dates("2026-12", 1).unwrap(),
+        ("2026-12-01".into(), "2026-12-31".into())
+    );
+    // Leap year February
+    assert_eq!(
+        resolve_cycle_dates("2024-02", 1).unwrap(),
+        ("2024-02-01".into(), "2024-02-29".into())
+    );
+    assert_eq!(
+        resolve_cycle_dates("2026-02", 1).unwrap(),
+        ("2026-02-01".into(), "2026-02-28".into())
+    );
+    // Payday cycle starting on the 25th
+    assert_eq!(
+        resolve_cycle_dates("2026-12", 25).unwrap(),
+        ("2026-11-25".into(), "2026-12-24".into())
+    );
+    // Year rollover (January cycle starting Dec 25)
+    assert_eq!(
+        resolve_cycle_dates("2026-01", 25).unwrap(),
+        ("2025-12-25".into(), "2026-01-24".into())
+    );
+    // Clamp day > 28 safely
+    assert_eq!(
+        resolve_cycle_dates("2026-03", 31).unwrap(),
+        ("2026-02-28".into(), "2026-03-27".into())
+    );
 }
