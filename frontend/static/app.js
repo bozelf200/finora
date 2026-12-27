@@ -22,7 +22,8 @@ const state = {
   splitMode: false,
   splitDraft: [],
   // Live API payloads
-  authStatus: { auth_configured: false, authenticated: true, username: null, mfa_enabled: false, recovery_codes_remaining: 0 },
+  authStatus: { auth_configured: false, authenticated: true, username: null, mfa_enabled: false, recovery_codes_remaining: 0, vault_locked: false, kek_mode: "managed" },
+  vaultStatus: null,
   authSessions: [],
   pendingBankAccounts: { pending: [], local_accounts: [] },
   discoveredServers: [],
@@ -162,6 +163,8 @@ async function api(url, opts = {}) {
   if (res.status === 401) {
     const err = new Error(data.error || "Sign in required");
     err.status = 401;
+    err.vaultLocked = Boolean(data.vault_locked);
+    err.kekMode = data.kek_mode || "managed";
     throw err;
   }
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
@@ -392,14 +395,33 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <div class="auth-footer-links"><button class="text-link" type="button" id="setup-mfa-skip">Skip for now →</button><span>Can enable anytime in Settings</span></div>
         </div>`;
     }
-  } else if (isSetup) {
+  } else if (mode === "unlock") {
+    const kekMode = extra.kekMode || state.authStatus?.kek_mode || "password";
     stepHtml = `
       <div class="auth-step-slide">
-        <h1 class="auth-title">Set up your vault</h1>
-        <p class="auth-sub">Create a local Argon2id account to lock your ledger on this device and across sync.</p>
+        <h1 class="auth-title">Unlock your vault</h1>
+        <p class="auth-sub">${kekMode === "byok" ? "Enter your 256-bit BYOK hex key to decrypt your vault DEK in memory." : "Enter your password to unwrap your vault encryption key."}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="vault-unlock-form" class="stack" style="gap:14px">
+          ${kekMode === "byok"
+            ? `<label class="auth-field">BYOK Key (64 hex chars)<input name="byok_key" type="password" autocomplete="off" placeholder="64-character hex key" required autofocus></label>`
+            : `<label class="auth-field">Password<input name="password" type="password" autocomplete="current-password" required autofocus></label>`}
+          <button class="ctl primary auth-submit" type="submit">Unlock vault</button>
+        </form>
+        <div class="auth-footer-links">
+          <button class="text-link" type="button" id="unlock-logout-btn">Sign out</button>
+          <span>KEK mode: ${esc(kekMode)}</span>
+        </div>
+      </div>`;
+  } else if (isSetup) {
+    const isNewAdditional = Boolean(state.authStatus?.auth_configured);
+    stepHtml = `
+      <div class="auth-step-slide">
+        <h1 class="auth-title">${isNewAdditional ? "Create new vault" : "Set up your vault"}</h1>
+        <p class="auth-sub">${isNewAdditional ? "Each account gets a completely isolated SQLite vault file and encryption key." : "Create a local Argon2id account to lock your ledger on this device and across sync."}</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
         <form id="auth-onb-setup" class="stack" style="gap:13px">
-          <label class="auth-field">Username<input name="username" autocomplete="username" placeholder="e.g. owner" minlength="2" required autofocus></label>
+          <label class="auth-field">Username<input name="username" autocomplete="username" placeholder="e.g. alice" minlength="2" required autofocus></label>
           <label class="auth-field">Password (min 8 chars)
             <input name="password" id="onb-pw" type="password" autocomplete="new-password" minlength="8" required>
             <div class="pw-meter" id="onb-pw-meter" data-score="0"><i></i><i></i><i></i><i></i></div>
@@ -407,10 +429,29 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <label class="auth-field">Confirm password
             <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
           </label>
+          <details class="auth-adv">
+            <summary>Advanced: Encryption &amp; BYOK key mode</summary>
+            <label class="auth-field">Key wrapping mode (KEK)
+              <select name="kek_mode" id="onb-kek-mode" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:#fbfcfe">
+                <option value="managed">Managed (auto-unlocked on this host)</option>
+                <option value="password">Password-derived (Argon2id · zero key on disk)</option>
+                <option value="byok">BYOK (Bring Your Own 256-bit hex key)</option>
+              </select>
+            </label>
+            <div id="onb-byok-wrap" hidden style="margin-top:8px">
+              <label class="auth-field">Your 256-bit hex key (64 chars)
+                <input name="byok_key" id="onb-byok-input" autocomplete="off" placeholder="Click Generate or paste 64 hex chars">
+              </label>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:8px">
+                <button type="button" class="ctl sm" id="onb-byok-gen">Generate 256-bit key</button>
+                <span class="tx-sub">Save this key — lost keys cannot be recovered</span>
+              </div>
+            </div>
+          </details>
           <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
         <div class="auth-footer-links">
-          <button class="text-link" type="button" id="have-server-btn">Already have a server? →</button>
+          ${isNewAdditional ? `<button class="text-link" type="button" id="setup-back-login-btn">← Back to sign in</button>` : `<button class="text-link" type="button" id="have-server-btn">Already have a server? →</button>`}
           <span>Argon2id · AES-256-GCM</span>
         </div>
       </div>`;
@@ -418,16 +459,20 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
     stepHtml = `
       <div class="auth-step-slide">
         <h1 class="auth-title">Welcome back</h1>
-        <p class="auth-sub">Sign in to unlock your encrypted personal finance workspace.</p>
+        <p class="auth-sub">Sign in to unlock your isolated encrypted vault.</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
         <form id="login-form" class="stack" style="gap:14px">
           <label class="auth-field">Username<input name="username" autocomplete="username" required autofocus></label>
           <label class="auth-field">Password<input name="password" type="password" autocomplete="current-password" required></label>
+          <details class="auth-adv">
+            <summary>Have a BYOK vault key?</summary>
+            <label class="auth-field">BYOK 256-bit hex key<input name="byok_key" type="password" autocomplete="off" placeholder="Leave blank unless BYOK mode"></label>
+          </details>
           <button class="ctl primary auth-submit" type="submit">Sign in</button>
         </form>
         <div class="auth-footer-links">
-          <button class="text-link" type="button" id="have-server-btn">Connect another server →</button>
-          <span>${esc(getApiBase() ? getApiBase().replace(/^https?:\/\//, "") : "Local vault")}</span>
+          <button class="text-link" type="button" id="goto-register-btn">Create new account →</button>
+          <button class="text-link" type="button" id="have-server-btn">Another server</button>
         </div>
       </div>`;
   }
@@ -456,6 +501,53 @@ function bindAuthPaneEvents(scope, mode, extra) {
       pwInp.oninput = () => { pwMeter.dataset.score = String(passwordScore(pwInp.value)); };
     }
 
+    const genHex256 = () => {
+      const buf = new Uint8Array(32);
+      crypto.getRandomValues(buf);
+      return Array.from(buf).map(b => b.toString(16).padStart(2, "0")).join("");
+    };
+    const kekSel = document.getElementById("onb-kek-mode");
+    const byokWrap = document.getElementById("onb-byok-wrap");
+    if (kekSel && byokWrap) {
+      kekSel.onchange = () => { byokWrap.hidden = kekSel.value !== "byok"; };
+    }
+    const byokGen = document.getElementById("onb-byok-gen");
+    if (byokGen) {
+      byokGen.onclick = () => {
+        const inp = document.getElementById("onb-byok-input");
+        if (inp) { inp.value = genHex256(); inp.select(); toast("Generated 256-bit key — save it safely!"); }
+      };
+    }
+    const gotoReg = document.getElementById("goto-register-btn");
+    if (gotoReg) gotoReg.onclick = () => renderAuthExperience("setup", "");
+    const backLogin = document.getElementById("setup-back-login-btn");
+    if (backLogin) backLogin.onclick = () => renderAuthExperience("login", "");
+
+    const unlockForm = document.getElementById("vault-unlock-form");
+    if (unlockForm) unlockForm.onsubmit = async e => {
+      e.preventDefault();
+      try {
+        await api("/api/vault/unlock", {
+          method: "POST",
+          body: JSON.stringify({
+            password: e.target.password?.value || null,
+            byok_key: e.target.byok_key?.value?.trim() || null,
+          }),
+        });
+        showWorkspaceShell();
+        toast("Vault unlocked");
+        await loadAll();
+      } catch (err) {
+        renderAuthExperience("unlock", err.message, { kekMode: extra.kekMode || state.authStatus?.kek_mode });
+      }
+    };
+    const unlockOut = document.getElementById("unlock-logout-btn");
+    if (unlockOut) unlockOut.onclick = async () => {
+      await api("/api/auth/logout", { method: "POST" }).catch(() => {});
+      setSessionToken("");
+      renderAuthExperience("login", "");
+    };
+
     const onbForm = document.getElementById("auth-onb-setup");
     if (onbForm) onbForm.onsubmit = async e => {
       e.preventDefault();
@@ -463,17 +555,22 @@ function bindAuthPaneEvents(scope, mode, extra) {
         renderAuthExperience("setup", "Passwords do not match");
         return;
       }
+      const modeVal = e.target.kek_mode?.value || "managed";
+      const byokVal = e.target.byok_key?.value?.trim() || null;
+      const endpoint = state.authStatus?.auth_configured ? "/api/auth/register" : "/api/auth/setup";
       try {
-        const res = await api("/api/auth/setup", {
+        const res = await api(endpoint, {
           method: "POST",
           body: JSON.stringify({
             username: e.target.username.value.trim(),
             password: e.target.password.value,
+            kek_mode: modeVal,
+            byok_key: modeVal === "byok" ? byokVal : null,
             device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
           }),
         });
         setSessionToken(res.session_token);
-        state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: res.username };
+        state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: res.username, vault_locked: false, kek_mode: modeVal };
         const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
         renderAuthExperience("setup-mfa", "", { enroll });
       } catch (err) {
@@ -535,6 +632,7 @@ function bindAuthPaneEvents(scope, mode, extra) {
           body: JSON.stringify({
             username: e.target.username.value.trim(),
             password: e.target.password.value,
+            byok_key: e.target.byok_key?.value?.trim() || null,
             device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
           }),
         });
@@ -678,6 +776,10 @@ async function loadAll() {
       renderAuthExperience("setup", "");
       return;
     }
+    if (authStatus.vault_locked) {
+      renderAuthExperience("unlock", "", { kekMode: authStatus.kek_mode });
+      return;
+    }
     showWorkspaceShell();
 
     const q = new URLSearchParams();
@@ -728,9 +830,15 @@ async function loadAll() {
       history.replaceState(null, "", location.pathname);
     }
     if (state.authStatus?.auth_configured && state.authStatus?.authenticated) {
-      state.authSessions = await api("/api/auth/sessions").catch(() => []);
+      const [authSessions, vaultStatus] = await Promise.all([
+        api("/api/auth/sessions").catch(() => []),
+        api("/api/vault/status").catch(() => null),
+      ]);
+      state.authSessions = authSessions;
+      state.vaultStatus = vaultStatus;
     } else {
       state.authSessions = [];
+      state.vaultStatus = null;
     }
 
     if (state.events.length && !state.events.some(e => e.id === state.selectedEventId)) {
@@ -747,6 +855,10 @@ async function loadAll() {
     render();
   } catch (err) {
     if (err.status === 401) {
+      if (err.vaultLocked) {
+        renderAuthExperience("unlock", err.message, { kekMode: err.kekMode });
+        return;
+      }
       if (state.authStatus?.auth_configured) {
         setSessionToken("");
         renderLoginScreen(err.message, false);
@@ -1611,6 +1723,30 @@ function renderWorkspaceSettings() {
         </div>` : ""}
       `}
     </div>
+    <div class="card" style="margin-bottom:18px">
+      <h3>Vault isolation &amp; BYOK encryption
+        <span class="tag ok">${esc((state.vaultStatus?.kek_mode || auth.kek_mode || "managed").toUpperCase())}</span>
+      </h3>
+      <div class="list-row">
+        <span>Isolated SQLite vault</span>
+        <strong class="num"><code>${esc(state.vaultStatus?.vault_file || "finance-os.sqlite")}</code> · ${((state.vaultStatus?.vault_bytes || 0) / 1024).toFixed(0)} KB</strong>
+      </div>
+      <div class="list-row">
+        <span>DEK fingerprint</span>
+        <code>${esc(state.vaultStatus?.dek_fingerprint || sec.key_fingerprint || "—")}</code>
+      </div>
+      <div class="list-row" style="gap:10px;flex-wrap:wrap">
+        <label class="tx-sub" style="display:flex;align-items:center;gap:8px">Auto-lock after idle
+          <select class="mini-select" id="vault-autolock-sel">
+            ${[[0, "Off"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [60, "60 min"]].map(([v, lbl]) => `<option value="${v}" ${(state.vaultStatus?.auto_lock_minutes || 0) === v ? "selected" : ""}>${lbl}</option>`).join("")}
+          </select>
+        </label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          ${auth.auth_configured ? `<button class="ctl sm" id="btn-rotate-kek" type="button">Rotate / change key mode</button>` : ""}
+          ${auth.auth_configured ? `<button class="ctl sm danger" id="btn-lock-vault" type="button">Lock vault now</button>` : ""}
+        </div>
+      </div>
+    </div>
     <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Security &amp; encryption status</h3>
@@ -2443,6 +2579,68 @@ function bindEvents() {
       toast("Session revoked"); await loadAll();
     };
   });
+
+  const alSel = document.getElementById("vault-autolock-sel");
+  if (alSel) alSel.onchange = async () => {
+    try {
+      await api("/api/vault/settings", { method: "PUT", body: JSON.stringify({ auto_lock_minutes: Number(alSel.value) }) });
+      toast("Auto-lock updated");
+      await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  const lockBtn = document.getElementById("btn-lock-vault");
+  if (lockBtn) lockBtn.onclick = async () => {
+    await api("/api/vault/lock", { method: "POST" });
+    toast("Vault key cleared from memory");
+    await loadAll();
+  };
+  const rotBtn = document.getElementById("btn-rotate-kek");
+  if (rotBtn) rotBtn.onclick = () => openActionDialog(
+    "Rotate / change KEK mode (BYOK)",
+    "Re-wraps your existing DEK instantaneously without rewriting transaction rows",
+    `<form id="f-rot-kek" class="stack" style="gap:10px">
+      <label class="field">New key wrapping mode
+        <select name="mode" id="rot-mode-sel">
+          <option value="managed">Managed (auto-unlocked on host)</option>
+          <option value="password">Password-derived (Argon2id)</option>
+          <option value="byok">BYOK (256-bit hex key)</option>
+        </select>
+      </label>
+      <label class="field" id="rot-pw-wrap" hidden>Password (min 8 chars)<input name="pw" type="password" minlength="8"></label>
+      <div id="rot-byok-wrap" hidden>
+        <label class="field">New BYOK key (64 hex chars)<input name="byok" id="rot-byok-inp" autocomplete="off"></label>
+        <button type="button" class="ctl sm" id="rot-byok-gen" style="margin-top:6px">Generate 256-bit key</button>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Rotate key</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      const ms = document.getElementById("rot-mode-sel");
+      const pwW = document.getElementById("rot-pw-wrap");
+      const bkW = document.getElementById("rot-byok-wrap");
+      ms.onchange = () => { pwW.hidden = ms.value !== "password"; bkW.hidden = ms.value !== "byok"; };
+      document.getElementById("rot-byok-gen").onclick = () => {
+        const buf = new Uint8Array(32); crypto.getRandomValues(buf);
+        const hex = Array.from(buf).map(b => b.toString(16).padStart(2, "0")).join("");
+        const i = document.getElementById("rot-byok-inp"); i.value = hex; i.select();
+        toast("Generated — save this key before rotating!");
+      };
+      document.getElementById("f-rot-kek").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await api("/api/vault/rotate-kek", {
+            method: "POST",
+            body: JSON.stringify({
+              new_mode: ms.value,
+              new_password: e.target.pw.value || null,
+              new_byok_key: e.target.byok.value.trim() || null,
+            }),
+          });
+          closeActionDialog(); toast("KEK rotated successfully"); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
 
   const wsConn = document.getElementById("ws-conn-form");
   if (wsConn) wsConn.onsubmit = async e => {

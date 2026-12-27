@@ -36,6 +36,10 @@ impl Keyring {
         }
     }
 
+    pub fn raw_bytes(&self) -> Zeroizing<[u8; KEY_LEN]> {
+        self.master.clone()
+    }
+
     /// Loads the master key using strict priority:
     /// 1) `FINANCE_MASTER_KEY` (hex or base64, 32 bytes)
     /// 2) `FINANCE_PASSPHRASE` + salt persisted beside master key file (Argon2id)

@@ -21,6 +21,9 @@ use crate::integrations::{
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
 use crate::trip_report::generate_trip_pdf;
+use crate::vault::{
+    load_vault_meta, provision_user_vault, rotate_user_kek, unwrap_user_dek, VaultKeyCache,
+};
 use crate::wealth::{
     compute_yearly_tax_summary, fetch_ecb_xml, record_net_worth_snapshot, store_ecb_xml,
     wealth_dashboard,
@@ -42,15 +45,41 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::limit::RequestBodyLimitLayer;
 
+tokio::task_local! {
+    static ACTIVE_VAULT: (PathBuf, Keyring);
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub config: AppConfig,
     pub keyring: Keyring,
+    pub vault_cache: VaultKeyCache,
 }
 
 impl AppState {
-    fn conn(&self) -> AppResult<Connection> {
+    /// Opens the system auth/metadata database (`users`, `auth_sessions`, `user_vaults`).
+    fn auth_conn(&self) -> AppResult<Connection> {
         open_connection(&self.config.database_path)
+    }
+
+    /// Opens the currently authenticated user's isolated SQLite vault (or primary DB in pre-auth local mode).
+    fn conn(&self) -> AppResult<Connection> {
+        let path = ACTIVE_VAULT
+            .try_with(|v| v.0.clone())
+            .unwrap_or_else(|_| self.config.database_path.clone());
+        open_connection(&path)
+    }
+
+    fn active_keyring(&self) -> Keyring {
+        ACTIVE_VAULT
+            .try_with(|v| v.1.clone())
+            .unwrap_or_else(|_| self.keyring.clone())
+    }
+
+    fn active_db_path(&self) -> PathBuf {
+        ACTIVE_VAULT
+            .try_with(|v| v.0.clone())
+            .unwrap_or_else(|_| self.config.database_path.clone())
     }
 }
 
@@ -139,6 +168,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/discovery/servers", get(discover_lan_servers_api))
         .route("/auth/status", get(auth_status))
         .route("/auth/setup", post(auth_setup))
+        .route("/auth/register", post(auth_register))
         .route("/auth/login", post(auth_login))
         .route("/auth/login/mfa", post(auth_login_mfa))
         .route("/auth/logout", post(auth_logout))
@@ -148,6 +178,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/password", post(auth_change_password))
         .route("/auth/sessions", get(auth_sessions))
         .route("/auth/sessions/:prefix", delete(auth_revoke_session))
+        // Per-user Vault & BYOK Envelope Encryption
+        .route("/vault/status", get(vault_status))
+        .route("/vault/unlock", post(vault_unlock))
+        .route("/vault/lock", post(vault_lock))
+        .route("/vault/rotate-kek", post(vault_rotate_kek))
+        .route("/vault/settings", put(vault_update_settings))
         .route_layer(middleware::from_fn_with_state(state.clone(), optional_auth_middleware));
 
     Router::new()
@@ -313,15 +349,24 @@ fn is_public_api_path(path: &str) -> bool {
         "/api/health"
             | "/api/auth/status"
             | "/api/auth/setup"
+            | "/api/auth/register"
             | "/api/auth/login"
             | "/api/auth/login/mfa"
             | "/api/auth/logout"
             | "/health"
             | "/auth/status"
             | "/auth/setup"
+            | "/auth/register"
             | "/auth/login"
             | "/auth/login/mfa"
             | "/auth/logout"
+    )
+}
+
+fn is_vault_control_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/api/vault/status" | "/api/vault/unlock" | "/api/vault/lock" | "/vault/status" | "/vault/unlock" | "/vault/lock"
     )
 }
 
@@ -330,11 +375,12 @@ async fn optional_auth_middleware(
     req: Request,
     next: Next,
 ) -> Response {
-    if is_public_api_path(req.uri().path()) {
+    let req_path = req.uri().path().to_string();
+    if is_public_api_path(&req_path) {
         return next.run(req).await;
     }
 
-    // 1. Bearer API token always grants access when configured and matched.
+    // 1. Bearer API token grants access when configured and matched (automation / primary vault).
     if let Some(expected) = &state.config.api_token {
         let supplied = req
             .headers()
@@ -347,12 +393,45 @@ async fn optional_auth_middleware(
         }
     }
 
-    // 2. If user accounts are configured, require a valid login session.
-    let has_users = state.conn().map(|c| user_count(&c) > 0).unwrap_or(false);
+    // 2. If user accounts are configured, require a valid login session AND scope to that user's isolated vault!
+    let has_users = state.auth_conn().map(|c| user_count(&c) > 0).unwrap_or(false);
     if has_users {
         if let Some(tok) = extract_session_token(&req) {
-            if let Ok(conn) = state.conn() {
-                if validate_session(&conn, &tok).is_some() {
+            if let Ok(auth_conn) = state.auth_conn() {
+                if let Some(user) = validate_session(&auth_conn, &tok) {
+                    if let Some(meta) = load_vault_meta(&auth_conn, user.id) {
+                        // Resolve unlocked DEK for this user's vault.
+                        let maybe_dek = state
+                            .vault_cache
+                            .get(user.id, meta.auto_lock_minutes)
+                            .or_else(|| {
+                                if meta.kek_mode == "managed" {
+                                    let kr = unwrap_user_dek(&meta, &state.keyring, None, None).ok()?;
+                                    state.vault_cache.store(user.id, kr.clone());
+                                    Some(kr)
+                                } else {
+                                    None
+                                }
+                            });
+                        if let Some(dek_kr) = maybe_dek {
+                            let vault_path = meta.vault_path.clone();
+                            return ACTIVE_VAULT
+                                .scope((vault_path, dek_kr), next.run(req))
+                                .await;
+                        }
+                        if is_vault_control_path(&req_path) || req_path.starts_with("/api/auth/") || req_path.starts_with("/auth/") {
+                            return next.run(req).await;
+                        }
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({
+                                "error": "Vault is locked. Unlock with your password or BYOK key.",
+                                "vault_locked": true,
+                                "kek_mode": meta.kek_mode,
+                            })),
+                        )
+                            .into_response();
+                    }
                     return next.run(req).await;
                 }
             }
@@ -373,7 +452,7 @@ fn current_authenticated_user(
     state: &AppState,
     headers: &axum::http::HeaderMap,
 ) -> AppResult<(crate::auth::AuthUser, Option<String>)> {
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let tok = headers
         .get("x-session-token")
         .and_then(|v| v.to_str().ok())
@@ -439,7 +518,7 @@ async fn auth_status(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
 ) -> AppResult<Json<Value>> {
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let configured = user_count(&conn) > 0;
     if !configured {
         return Ok(Json(json!({
@@ -449,17 +528,32 @@ async fn auth_status(
             "mfa_enabled": false,
             "recovery_codes_remaining": 0,
             "api_token_lock": state.config.api_token.is_some(),
+            "vault_locked": false,
+            "kek_mode": "managed",
         })));
     }
     match current_authenticated_user(&state, &headers) {
-        Ok((u, _)) => Ok(Json(json!({
-            "auth_configured": true,
-            "authenticated": true,
-            "username": u.username,
-            "mfa_enabled": u.mfa_enabled,
-            "recovery_codes_remaining": remaining_recovery_codes(&conn, u.id),
-            "api_token_lock": state.config.api_token.is_some(),
-        }))),
+        Ok((u, _)) => {
+            let meta = load_vault_meta(&conn, u.id);
+            let (vault_locked, kek_mode) = match &meta {
+                Some(m) => {
+                    let unlocked = m.kek_mode == "managed"
+                        || state.vault_cache.get(u.id, m.auto_lock_minutes).is_some();
+                    (!unlocked, m.kek_mode.clone())
+                }
+                None => (false, "managed".to_string()),
+            };
+            Ok(Json(json!({
+                "auth_configured": true,
+                "authenticated": true,
+                "username": u.username,
+                "mfa_enabled": u.mfa_enabled,
+                "recovery_codes_remaining": remaining_recovery_codes(&conn, u.id),
+                "api_token_lock": state.config.api_token.is_some(),
+                "vault_locked": vault_locked,
+                "kek_mode": kek_mode,
+            })))
+        }
         Err(_) => Ok(Json(json!({
             "auth_configured": true,
             "authenticated": false,
@@ -467,6 +561,8 @@ async fn auth_status(
             "mfa_enabled": false,
             "recovery_codes_remaining": 0,
             "api_token_lock": state.config.api_token.is_some(),
+            "vault_locked": false,
+            "kek_mode": "managed",
         }))),
     }
 }
@@ -476,19 +572,25 @@ struct AuthCredsInput {
     username: String,
     password: String,
     device_label: Option<String>,
+    kek_mode: Option<String>,
+    byok_key: Option<String>,
 }
 
-async fn auth_setup(
-    State(state): State<Arc<AppState>>,
-    Json(p): Json<AuthCredsInput>,
-) -> AppResult<Response> {
+async fn create_user_and_vault(state: &AppState, p: AuthCredsInput, require_empty: bool) -> AppResult<Response> {
     let username = p.username.trim().to_lowercase();
     if username.len() < 2 || username.len() > 48 {
         return Err(AppError::bad_request("Username must be 2–48 characters"));
     }
-    let conn = state.conn()?;
-    if user_count(&conn) > 0 {
-        return Err(AppError::bad_request("Login is already configured"));
+    let conn = state.auth_conn()?;
+    let existing = user_count(&conn);
+    if require_empty && existing > 0 {
+        return Err(AppError::bad_request("Use Create new account to register an additional isolated vault"));
+    }
+    let dup: i64 = conn
+        .query_row("SELECT COUNT(*) FROM users WHERE lower(username) = ?1", [&username], |r| r.get(0))
+        .unwrap_or(0);
+    if dup > 0 {
+        return Err(AppError::bad_request("Username already exists"));
     }
     let hash = hash_password(&p.password)?;
     conn.execute(
@@ -496,8 +598,35 @@ async fn auth_setup(
         params![username, hash],
     )?;
     let uid = conn.last_insert_rowid();
+    let mode = p.kek_mode.as_deref().unwrap_or("managed");
+    let is_first = existing == 0;
+    let (_meta, dek_kr) = match provision_user_vault(
+        &conn,
+        &state.config.database_path,
+        &state.keyring,
+        uid,
+        is_first,
+        mode,
+        &p.password,
+        p.byok_key.as_deref(),
+    ) {
+        Ok(res) => res,
+        Err(e) => {
+            let _ = conn.execute("DELETE FROM users WHERE id = ?1", [uid]);
+            return Err(e);
+        }
+    };
+    state.vault_cache.store(uid, dek_kr);
     let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("primary"))?;
     Ok(session_json_response(&username, false, token))
+}
+
+async fn auth_setup(State(state): State<Arc<AppState>>, Json(p): Json<AuthCredsInput>) -> AppResult<Response> {
+    create_user_and_vault(&state, p, true).await
+}
+
+async fn auth_register(State(state): State<Arc<AppState>>, Json(p): Json<AuthCredsInput>) -> AppResult<Response> {
+    create_user_and_vault(&state, p, false).await
 }
 
 async fn auth_login(
@@ -505,7 +634,7 @@ async fn auth_login(
     Json(p): Json<AuthCredsInput>,
 ) -> AppResult<Response> {
     let username = p.username.trim().to_lowercase();
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let (uid, db_user, hash, mfa_enabled): (i64, String, String, i64) = conn
         .query_row(
             "SELECT id, username, password_hash, mfa_enabled FROM users WHERE lower(username) = ?1",
@@ -519,14 +648,32 @@ async fn auth_login(
         return Err(AppError::unauthorized("Invalid username or password"));
     }
     clear_failed_attempts(&conn, uid);
+
+    // Unwrap per-user DEK if vault envelope metadata exists (BYOK waits for unlock step if omitted).
+    let maybe_dek = if let Some(meta) = load_vault_meta(&conn, uid) {
+        match unwrap_user_dek(&meta, &state.keyring, Some(&p.password), p.byok_key.as_deref()) {
+            Ok(kr) => Some(kr),
+            Err(_) if meta.kek_mode == "byok" && p.byok_key.as_deref().unwrap_or("").trim().is_empty() => None,
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+
     if mfa_enabled != 0 {
         let challenge = create_mfa_challenge(&conn, uid)?;
+        if let Some(kr) = maybe_dek {
+            state.vault_cache.store_pending(&challenge, kr);
+        }
         return Ok(Json(json!({
             "authenticated": false,
             "mfa_required": true,
             "challenge_token": challenge,
         }))
         .into_response());
+    }
+    if let Some(kr) = maybe_dek {
+        state.vault_cache.store(uid, kr);
     }
     let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("device"))?;
     Ok(session_json_response(&db_user, false, token))
@@ -543,7 +690,7 @@ async fn auth_login_mfa(
     State(state): State<Arc<AppState>>,
     Json(p): Json<MfaLoginInput>,
 ) -> AppResult<Response> {
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let uid = consume_challenge_user(&conn, p.challenge_token.trim())?;
     check_lockout(&conn, uid)?;
     let ok = verify_mfa_or_recovery(&conn, &state.keyring, uid, &p.code)?;
@@ -552,6 +699,9 @@ async fn auth_login_mfa(
         return Err(AppError::unauthorized("Invalid authenticator or recovery code"));
     }
     clear_failed_attempts(&conn, uid);
+    if let Some(kr) = state.vault_cache.take_pending(p.challenge_token.trim()) {
+        state.vault_cache.store(uid, kr);
+    }
     delete_challenge(&conn, p.challenge_token.trim());
     let username: String =
         conn.query_row("SELECT username FROM users WHERE id = ?1", [uid], |r| r.get(0))?;
@@ -564,7 +714,10 @@ async fn auth_logout(
     req: Request,
 ) -> Response {
     if let Some(tok) = extract_session_token(&req) {
-        if let Ok(conn) = state.conn() {
+        if let Ok(conn) = state.auth_conn() {
+            if let Some(u) = validate_session(&conn, &tok) {
+                state.vault_cache.evict(u.id);
+            }
             revoke_session(&conn, &tok);
         }
     }
@@ -585,7 +738,7 @@ async fn auth_mfa_enroll(
         .keyring
         .encrypt(&secret, &aad)
         .map_err(AppError::internal)?;
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     conn.execute(
         "UPDATE users SET mfa_pending_secret_enc = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
         params![enc, user.id],
@@ -610,7 +763,7 @@ async fn auth_mfa_confirm(
     Json(p): Json<CodeInput>,
 ) -> AppResult<Json<Value>> {
     let (user, _) = current_authenticated_user(&state, &headers)?;
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let pending_enc: String = conn
         .query_row(
             "SELECT mfa_pending_secret_enc FROM users WHERE id = ?1",
@@ -652,7 +805,7 @@ async fn auth_mfa_disable(
     Json(p): Json<DisableMfaInput>,
 ) -> AppResult<Json<Value>> {
     let (user, _) = current_authenticated_user(&state, &headers)?;
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let hash: String =
         conn.query_row("SELECT password_hash FROM users WHERE id = ?1", [user.id], |r| r.get(0))?;
     if !verify_password(&p.password, &hash) {
@@ -681,7 +834,7 @@ async fn auth_change_password(
     Json(p): Json<ChangePasswordInput>,
 ) -> AppResult<Json<Value>> {
     let (user, current_tok) = current_authenticated_user(&state, &headers)?;
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let hash: String =
         conn.query_row("SELECT password_hash FROM users WHERE id = ?1", [user.id], |r| r.get(0))?;
     if !verify_password(&p.current_password, &hash) {
@@ -692,6 +845,14 @@ async fn auth_change_password(
         "UPDATE users SET password_hash = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
         params![new_hash, user.id],
     )?;
+    // If vault uses password-derived KEK, transparently re-wrap the DEK under the new password!
+    if let Some(meta) = load_vault_meta(&conn, user.id) {
+        if meta.kek_mode == "password" {
+            if let Some(unlocked) = state.vault_cache.get(user.id, meta.auto_lock_minutes) {
+                let _ = rotate_user_kek(&conn, &meta, &unlocked, &state.keyring, "password", Some(&p.new_password), None);
+            }
+        }
+    }
     revoke_other_sessions(&conn, user.id, current_tok.as_deref());
     Ok(Json(json!({ "password_updated": true })))
 }
@@ -701,7 +862,7 @@ async fn auth_sessions(
     headers: axum::http::HeaderMap,
 ) -> AppResult<Json<Vec<Value>>> {
     let (user, _) = current_authenticated_user(&state, &headers)?;
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     Ok(Json(list_user_sessions(&conn, user.id)?))
 }
 
@@ -714,13 +875,133 @@ async fn auth_revoke_session(
     if prefix.len() < 8 {
         return Err(AppError::bad_request("Invalid session id"));
     }
-    let conn = state.conn()?;
+    let conn = state.auth_conn()?;
     let pattern = format!("{prefix}%");
     conn.execute(
         "DELETE FROM auth_sessions WHERE user_id = ?1 AND token_hash LIKE ?2",
         params![user.id, pattern],
     )?;
     Ok(Json(json!({ "revoked": prefix })))
+}
+
+/* ================= Per-User Vault & BYOK Management ================= */
+
+async fn vault_status(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    let Some(meta) = load_vault_meta(&auth_conn, user.id) else {
+        let sz = std::fs::metadata(&state.config.database_path).map(|m| m.len()).unwrap_or(0);
+        return Ok(Json(json!({
+            "vault_file": state.config.database_path.file_name().and_then(|n| n.to_str()).unwrap_or("finance-os.sqlite"),
+            "kek_mode": "managed",
+            "dek_fingerprint": state.keyring.key_fingerprint,
+            "unlocked": true,
+            "auto_lock_minutes": 0,
+            "vault_bytes": sz,
+        })));
+    };
+    let unlocked = meta.kek_mode == "managed" || state.vault_cache.get(user.id, meta.auto_lock_minutes).is_some();
+    let sz = std::fs::metadata(&meta.vault_path).map(|m| m.len()).unwrap_or(0);
+    Ok(Json(json!({
+        "vault_file": meta.vault_path.file_name().and_then(|n| n.to_str()).unwrap_or("vault.sqlite"),
+        "kek_mode": meta.kek_mode,
+        "dek_fingerprint": meta.dek_fingerprint,
+        "unlocked": unlocked,
+        "auto_lock_minutes": meta.auto_lock_minutes,
+        "vault_bytes": sz,
+    })))
+}
+
+#[derive(Deserialize)]
+struct VaultUnlockInput {
+    password: Option<String>,
+    byok_key: Option<String>,
+}
+
+async fn vault_unlock(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<VaultUnlockInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    let meta = load_vault_meta(&auth_conn, user.id)
+        .ok_or_else(|| AppError::bad_request("Vault metadata not found"))?;
+    let kr = unwrap_user_dek(&meta, &state.keyring, p.password.as_deref(), p.byok_key.as_deref())?;
+    state.vault_cache.store(user.id, kr);
+    Ok(Json(json!({ "unlocked": true, "kek_mode": meta.kek_mode })))
+}
+
+async fn vault_lock(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    state.vault_cache.evict(user.id);
+    Ok(Json(json!({ "locked": true })))
+}
+
+#[derive(Deserialize)]
+struct RotateKekInput {
+    new_mode: String,
+    new_password: Option<String>,
+    new_byok_key: Option<String>,
+}
+
+async fn vault_rotate_kek(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<RotateKekInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    let meta = load_vault_meta(&auth_conn, user.id)
+        .ok_or_else(|| AppError::bad_request("Vault metadata not found"))?;
+    let unlocked = state
+        .vault_cache
+        .get(user.id, meta.auto_lock_minutes)
+        .or_else(|| {
+            if meta.kek_mode == "managed" {
+                unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| AppError::unauthorized("Unlock your vault before rotating its key"))?;
+    let mode = rotate_user_kek(
+        &auth_conn,
+        &meta,
+        &unlocked,
+        &state.keyring,
+        &p.new_mode,
+        p.new_password.as_deref(),
+        p.new_byok_key.as_deref(),
+    )?;
+    state.vault_cache.store(user.id, unlocked);
+    Ok(Json(json!({ "rotated": true, "kek_mode": mode, "dek_fingerprint": meta.dek_fingerprint })))
+}
+
+#[derive(Deserialize)]
+struct VaultSettingsInput {
+    auto_lock_minutes: i64,
+}
+
+async fn vault_update_settings(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<VaultSettingsInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let mins = p.auto_lock_minutes.clamp(0, 1440);
+    let auth_conn = state.auth_conn()?;
+    auth_conn.execute(
+        "UPDATE user_vaults SET auto_lock_minutes = ?1, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?2",
+        params![mins, user.id],
+    )?;
+    Ok(Json(json!({ "auto_lock_minutes": mins })))
 }
 
 async fn serve_static(State(state): State<Arc<AppState>>, req: Request) -> Response {
@@ -799,11 +1080,12 @@ async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<V
         [],
         |r| r.get(0),
     )?;
+    let active_kr = state.active_keyring();
     Ok(Json(json!({
         "cipher": "AES-256-GCM (AAD-bound)",
         "backup_kdf": "Argon2id (m=64MiB, t=3, p=1)",
-        "key_source": state.keyring.key_source,
-        "key_fingerprint": state.keyring.key_fingerprint,
+        "key_source": active_kr.key_source,
+        "key_fingerprint": active_kr.key_fingerprint,
         "encrypted_credential_rows": enc_creds,
         "encrypted_ai_key_rows": enc_ai,
         "api_token_lock": state.config.api_token.is_some(),
@@ -1654,7 +1936,7 @@ async fn sync_single_account(
         if provider != "enablebanking" {
             return Err(AppError::bad_request("Single-account sync is only supported for linked Enable Banking accounts"));
         }
-        let creds = load_enable_banking_creds(&conn, &state.keyring)?;
+        let creds = load_enable_banking_creds(&conn, &state.active_keyring())?;
         (provider, uid, name, creds)
     };
     let date_from = payload
@@ -2077,7 +2359,7 @@ async fn get_tax_summary(
 
 async fn get_ai_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
-    let providers = list_ai_providers(&conn, &state.keyring)?;
+    let providers = list_ai_providers(&conn, &state.active_keyring())?;
     Ok(Json(json!({ "privacy_mode": "aggregated_only", "providers": providers })))
 }
 
@@ -2104,7 +2386,7 @@ async fn update_ai_provider(
     let conn = state.conn()?;
     save_ai_provider(
         &conn,
-        &state.keyring,
+        &state.active_keyring(),
         &provider,
         &p.model,
         &p.endpoint,
@@ -2163,7 +2445,7 @@ async fn list_credentials(State(state): State<Arc<AppState>>) -> AppResult<Json<
                 match val.as_deref() {
                     Some(s) if !s.is_empty() => {
                         let aad = format!("integration_credentials:{col}:{provider}");
-                        match state.keyring.decrypt(s, &aad) {
+                        match state.active_keyring().decrypt(s, &aad) {
                             Ok(pt) => (!pt.is_empty(), mask_secret(&pt)),
                             Err(_) => (true, "••••(locked)".into()),
                         }
@@ -2209,7 +2491,7 @@ async fn save_credentials(
         match v {
             Some(s) if !s.trim().is_empty() => {
                 let aad = format!("integration_credentials:{col}:{provider}");
-                state.keyring.encrypt(s.trim(), &aad).map(Some).map_err(AppError::internal)
+                state.active_keyring().encrypt(s.trim(), &aad).map(Some).map_err(AppError::internal)
             }
             _ => Ok(None),
         }
@@ -2256,7 +2538,7 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
 
 async fn get_integrations_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
-    let mut overview = integration_overview(&conn, &state.keyring)?;
+    let mut overview = integration_overview(&conn, &state.active_keyring())?;
     if let Some(obj) = overview.as_object_mut() {
         obj.insert("settings".into(), list_integration_settings(&conn));
     }
@@ -2325,7 +2607,7 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
 
     // 2. Enable Banking (only if configured & has active accounts)
     let eb_setup = state.conn().ok().and_then(|conn| {
-        let creds = load_enable_banking_creds(&conn, &state.keyring).ok()?;
+        let creds = load_enable_banking_creds(&conn, &state.active_keyring()).ok()?;
         let lookback: i64 = conn
             .query_row(
                 "SELECT lookback_days FROM integration_settings WHERE provider = 'enablebanking'",
@@ -2389,7 +2671,7 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
     let et_creds = state
         .conn()
         .ok()
-        .and_then(|conn| load_etoro_creds(&conn, &state.keyring).ok());
+        .and_then(|conn| load_etoro_creds(&conn, &state.active_keyring()).ok());
     let et_result = if let Some(creds) = et_creds {
         match fetch_etoro_portfolio(&creds).await {
             Ok(pos) => match state.conn().and_then(|c| replace_etoro_positions(&c, &pos)) {
@@ -2415,7 +2697,7 @@ async fn eb_aspsps(
 ) -> AppResult<Json<Value>> {
     let creds = {
         let conn = state.conn()?;
-        load_enable_banking_creds(&conn, &state.keyring)?
+        load_enable_banking_creds(&conn, &state.active_keyring())?
     };
     let country = q.get("country").map(|s| s.as_str()).unwrap_or("NL");
     let psu = q.get("psu_type").map(|s| s.as_str()).unwrap_or("personal");
@@ -2438,7 +2720,7 @@ async fn eb_authorize(
 ) -> AppResult<Json<Value>> {
     let creds = {
         let conn = state.conn()?;
-        load_enable_banking_creds(&conn, &state.keyring)?
+        load_enable_banking_creds(&conn, &state.active_keyring())?
     };
     let redirect = p
         .redirect_url
@@ -2620,7 +2902,7 @@ async fn eb_confirm_mapping(
     if !to_sync.is_empty() {
         let creds = {
             let conn = state.conn()?;
-            load_enable_banking_creds(&conn, &state.keyring)?
+            load_enable_banking_creds(&conn, &state.active_keyring())?
         };
         let date_from = p
             .date_from
@@ -2665,7 +2947,7 @@ async fn eb_sync(
 ) -> AppResult<Json<Value>> {
     let creds = {
         let conn = state.conn()?;
-        load_enable_banking_creds(&conn, &state.keyring)?
+        load_enable_banking_creds(&conn, &state.active_keyring())?
     };
     let accounts: Vec<(String, String, String)> = {
         let conn = state.conn()?;
@@ -2704,7 +2986,7 @@ async fn eb_sync(
 async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let creds = {
         let conn = state.conn()?;
-        load_etoro_creds(&conn, &state.keyring)?
+        load_etoro_creds(&conn, &state.active_keyring())?
     };
     let positions = fetch_etoro_portfolio(&creds).await?;
     let conn = state.conn()?;
@@ -2715,9 +2997,10 @@ async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>
 /* ================= Encrypted Backups (.fosbak) ================= */
 
 async fn backup_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let size = std::fs::metadata(&state.config.database_path).map(|m| m.len()).unwrap_or(0);
+    let db_path = state.active_db_path();
+    let size = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
     Ok(Json(json!({
-        "database_path": state.config.database_path.display().to_string(),
+        "database_path": db_path.display().to_string(),
         "database_bytes": size,
         "format": "Encrypted .fosbak (Argon2id + AES-256-GCM)",
     })))
@@ -2727,7 +3010,7 @@ async fn backup_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Val
 struct BackupExportInput { passphrase: String }
 
 async fn backup_export(State(state): State<Arc<AppState>>, Json(p): Json<BackupExportInput>) -> AppResult<Json<EncryptedBackupEnvelope>> {
-    let env = export_encrypted_backup(&state.config.database_path, &p.passphrase)?;
+    let env = export_encrypted_backup(&state.active_db_path(), &p.passphrase)?;
     Ok(Json(env))
 }
 
@@ -2743,7 +3026,7 @@ async fn backup_verify(Json(p): Json<BackupVerifyInput>) -> AppResult<Json<Value
 struct BackupRestoreInput { envelope: EncryptedBackupEnvelope, passphrase: String, confirm: String }
 
 async fn backup_restore(State(state): State<Arc<AppState>>, Json(p): Json<BackupRestoreInput>) -> AppResult<Json<Value>> {
-    let (accts, txs) = restore_encrypted_backup(&state.config.database_path, &p.envelope, &p.passphrase, &p.confirm)?;
+    let (accts, txs) = restore_encrypted_backup(&state.active_db_path(), &p.envelope, &p.passphrase, &p.confirm)?;
     Ok(Json(json!({ "restored": true, "account_count": accts, "transaction_count": txs })))
 }
 

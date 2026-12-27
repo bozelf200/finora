@@ -12,6 +12,7 @@ pub mod routes;
 pub mod rules;
 pub mod scheduler;
 pub mod trip_report;
+pub mod vault;
 pub mod wealth;
 
 use std::net::SocketAddr;
@@ -63,7 +64,11 @@ pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
         None
     };
 
-    let state = Arc::new(routes::AppState { config, keyring });
+    let state = Arc::new(routes::AppState {
+        config,
+        keyring,
+        vault_cache: vault::VaultKeyCache::default(),
+    });
     scheduler::spawn_scheduler(state.clone());
     let app = routes::build_router(state);
 

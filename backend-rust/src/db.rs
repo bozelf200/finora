@@ -336,6 +336,18 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             status TEXT NOT NULL DEFAULT 'pending',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        -- Database-per-user isolation + BYOK Envelope Encryption metadata
+        CREATE TABLE IF NOT EXISTS user_vaults (
+            user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+            vault_path TEXT NOT NULL UNIQUE,
+            kek_mode TEXT NOT NULL DEFAULT 'managed',
+            wrapped_dek TEXT NOT NULL,
+            kek_salt TEXT NOT NULL DEFAULT '',
+            dek_fingerprint TEXT NOT NULL,
+            auto_lock_minutes INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         "#,
     )?;
 
