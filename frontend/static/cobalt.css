@@ -1227,6 +1227,49 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   flex: 0 0 auto;
 }
 .setup-step.done .setup-step-cta { color: var(--good); }
+.setup-step-icon.warn { background: var(--warn-soft); color: var(--warn); }
+.todo-rail-btn {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  border: 0;
+  border-radius: var(--radius);
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  margin-bottom: 14px;
+  transition: background 140ms ease;
+}
+.todo-rail-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.nav-badge.warn { background: #f59e0b; color: #0f1c2e; }
+.nav-badge.ok { background: #10b981; color: #052e16; }
+.brand-row-mobile { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.mobile-todo-pill { display: none; }
+@media (max-width: 640px) {
+  .mobile-todo-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    border-radius: 99px;
+    background: rgba(255, 255, 255, 0.14);
+    color: #fff;
+    padding: 5px 11px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .mobile-todo-pill span {
+    background: #f59e0b;
+    color: #0f1c2e;
+    border-radius: 99px;
+    padding: 0 6px;
+    font-size: 11px;
+    font-weight: 700;
+  }
+}
 @media (max-width: 720px) {
   .setup-guide-list { grid-template-columns: 1fr; }
 }

@@ -945,6 +945,110 @@ function openFeatures() {
 }
 
 /* ================= Chrome ================= */
+function computeTodos() {
+  const s = state.dashboard?.summary || {};
+  const uncat = s.uncategorized_count || 0;
+  const pendingBanks = (state.pendingBankAccounts?.pending || []).length;
+  const trCount = (state.transfers || []).length;
+  const rfCount = (state.refunds || []).length;
+
+  const actionItems = [];
+  if (uncat > 0) {
+    actionItems.push({
+      title: `Categorize ${uncat} uncategorized transaction${uncat === 1 ? "" : "s"}`,
+      sub: "Keep your budgets and charts accurate",
+      nav: "review",
+      cta: "Review",
+    });
+  }
+  if (pendingBanks > 0) {
+    actionItems.push({
+      title: `Confirm ${pendingBanks} bank account${pendingBanks === 1 ? "" : "s"}`,
+      sub: "Match discovered bank accounts to avoid duplicates",
+      nav: "accounts",
+      cta: "Confirm",
+    });
+  }
+  if (trCount > 0) {
+    actionItems.push({
+      title: `Review ${trCount} possible internal transfer${trCount === 1 ? "" : "s"}`,
+      sub: "Exclude transfers between your own accounts",
+      nav: "review",
+      cta: "Review",
+    });
+  }
+  if (rfCount > 0) {
+    actionItems.push({
+      title: `Review ${rfCount} possible refund match${rfCount === 1 ? "" : "es"}`,
+      sub: "Link refunds back to the original purchase",
+      nav: "review",
+      cta: "Review",
+    });
+  }
+
+  const txDone = (s.transaction_count || 0) > 0 || (state.accountsList?.length || 0) > 0;
+  const prefsDone = localStorage.getItem("finora_prefs_reviewed") === "1" || (state.settings?.month_start_day || 1) !== 1;
+  const mfaDone = Boolean(state.authStatus?.mfa_enabled);
+  const backupDone = Boolean(state.backupStatus?.backup_public_key);
+  const setupItems = [
+    { done: prefsDone, title: "Confirm currency & payday", sub: `${state.settings?.base_currency || "EUR"} · cycle day ${state.settings?.month_start_day || 1}`, nav: "general", cta: "Open" },
+    { done: txDone, title: "Add or import transactions", sub: "Upload a CSV statement or link a bank", nav: "accounts", cta: "Add" },
+    { done: mfaDone, title: "Turn on 2-step login (2FA)", sub: "Adds a 6-digit phone authenticator check", nav: "settings", cta: "Set up" },
+    { done: backupDone, title: "Save a backup recovery key", sub: "Protect against losing this computer", nav: "settings", cta: "Create" },
+  ];
+
+  const openSetupCount = setupItems.filter(i => !i.done).length;
+  return {
+    actionItems,
+    setupItems,
+    doneSetupCount: setupItems.length - openSetupCount,
+    openCount: actionItems.length + openSetupCount,
+  };
+}
+
+function openTodoModal() {
+  const { actionItems, setupItems, doneSetupCount, openCount } = computeTodos();
+  openActionDialog(
+    openCount ? `To-do (${openCount})` : "All caught up",
+    openCount ? "Review items that need attention and finish setting up Finora" : "No uncategorized transactions or setup steps left",
+    `<div class="stack" style="gap:14px">
+      ${actionItems.length ? `<div>
+        <div class="tx-sub" style="margin-bottom:6px"><strong>Needs attention</strong></div>
+        <div class="stack" style="gap:6px">
+          ${actionItems.map(it => `<button type="button" class="setup-step" data-todo-nav="${it.nav}" style="background:var(--surface)">
+            <span class="setup-step-icon warn">!</span>
+            <span class="setup-step-text"><strong>${esc(it.title)}</strong><small>${esc(it.sub)}</small></span>
+            <span class="setup-step-cta">${esc(it.cta)} →</span>
+          </button>`).join("")}
+        </div>
+      </div>` : ""}
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <span class="tx-sub"><strong>Setup guide</strong></span>
+          <span class="tx-sub num">${doneSetupCount} of ${setupItems.length} done</span>
+        </div>
+        <div class="setup-guide-bar" style="margin-bottom:10px"><i style="width:${(doneSetupCount / setupItems.length) * 100}%"></i></div>
+        <div class="stack" style="gap:6px">
+          ${setupItems.map((it, idx) => `<button type="button" class="setup-step ${it.done ? "done" : ""}" data-todo-nav="${it.nav}" style="background:var(--surface)">
+            <span class="setup-step-icon">${it.done ? "✓" : idx + 1}</span>
+            <span class="setup-step-text"><strong>${esc(it.title)}</strong><small>${esc(it.sub)}</small></span>
+            <span class="setup-step-cta">${it.done ? "Done" : `${esc(it.cta)} →`}</span>
+          </button>`).join("")}
+        </div>
+      </div>
+    </div>`,
+    () => {
+      document.querySelectorAll("[data-todo-nav]").forEach(btn => {
+        btn.onclick = () => {
+          closeActionDialog();
+          state.page = btn.dataset.todoNav;
+          render();
+        };
+      });
+    },
+  );
+}
+
 function renderChrome() {
   const s = state.dashboard?.summary || {};
   const cap = Number(s.monthly_budget_cap || 0);
@@ -961,8 +1065,13 @@ function renderChrome() {
     { id: "general", match: ["general", "accounts", "categorySettings", "aiSettings", "devices", "settings"], label: "Settings" },
   ];
 
+  const todos = computeTodos();
+
   document.getElementById("sidebar").innerHTML = `
-    <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
+    <div class="brand-row-mobile" data-tauri-drag-region>
+      <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
+      <button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">To-do${todos.openCount ? ` <span>${todos.openCount}</span>` : ""}</button>
+    </div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">
       <div><span class="anchor-lbl">Cashflow</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
       <div><span class="anchor-lbl">Budget</span><strong class="num">${pct.toFixed(0)}%</strong></div>
@@ -984,6 +1093,10 @@ function renderChrome() {
       ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}"><span>${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
     </nav>
     <div class="anchor-foot">
+      <button type="button" class="todo-rail-btn" id="open-todo">
+        <span>To-do</span>
+        <span class="nav-badge ${todos.openCount ? "warn" : "ok"}">${todos.openCount ? todos.openCount : "✓"}</span>
+      </button>
       <div class="anchor-lbl">Net worth (Assets − Debt)</div>
       <strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong>
       <div class="anchor-foot-links">
@@ -1075,47 +1188,8 @@ function renderDashboard() {
   const wTrip = (s.trip_spend / scale) * 100;
   const capLeft = (s.monthly_budget_cap / scale) * 100;
 
-  const buildSetupGuide = (forceShow = false) => {
-    if (!forceShow && localStorage.getItem("finora_setup_dismissed") === "1") return "";
-    const txDone = (s.transaction_count || 0) > 0 || (state.accountsList?.length || 0) > 0;
-    const prefsDone = localStorage.getItem("finora_prefs_reviewed") === "1" || (state.settings?.month_start_day || 1) !== 1;
-    const mfaDone = Boolean(state.authStatus?.mfa_enabled);
-    const backupDone = Boolean(state.backupStatus?.backup_public_key);
-    const items = [
-      { done: prefsDone, title: "Confirm currency & payday", sub: `${state.settings?.base_currency || "EUR"} · cycle day ${state.settings?.month_start_day || 1}`, nav: "general", cta: "Open" },
-      { done: txDone, title: "Add or import transactions", sub: "Upload a CSV statement or link a bank", nav: "accounts", cta: "Add" },
-      { done: mfaDone, title: "Turn on 2-step login (2FA)", sub: "Adds a 6-digit phone authenticator check", nav: "settings", cta: "Set up" },
-      { done: backupDone, title: "Save a backup recovery key", sub: "Protect against losing this computer", nav: "settings", cta: "Create" },
-    ];
-    const doneCount = items.filter(i => i.done).length;
-    if (!forceShow && doneCount === items.length) return "";
-    return `
-      <section class="setup-guide" aria-label="Setup guide">
-        <div class="setup-guide-head">
-          <div>
-            <strong>Setup guide <span class="tx-sub num" style="font-weight:500;margin-left:6px">${doneCount} of ${items.length} done</span></strong>
-            <div class="tx-sub">Quick steps to get started — skip anything you don't need yet.</div>
-          </div>
-          ${forceShow ? "" : `<button class="ctl sm ghost" type="button" id="btn-dismiss-guide">Dismiss</button>`}
-        </div>
-        <div class="setup-guide-bar"><i style="width:${(doneCount / items.length) * 100}%"></i></div>
-        <div class="setup-guide-list">
-          ${items.map((it, idx) => `<button type="button" class="setup-step ${it.done ? "done" : ""}" data-nav="${it.nav}">
-            <span class="setup-step-icon">${it.done ? "✓" : idx + 1}</span>
-            <span class="setup-step-text">
-              <strong>${esc(it.title)}</strong>
-              <small>${esc(it.sub)}</small>
-            </span>
-            <span class="setup-step-cta">${it.done ? "Done" : `${esc(it.cta)} →`}</span>
-          </button>`).join("")}
-        </div>
-      </section>
-    `;
-  };
-
   if (s.transaction_count === 0 && !state.wealth?.positions?.length && !state.wealth?.cash_accounts?.length) {
     return `
-      ${buildSetupGuide(true)}
       <div class="card onboarding">
         <h2>Welcome to ${BRAND_NAME}</h2>
         <p>Start by adding a transaction, importing a CSV export from your bank, or recording your current cash and investments.</p>
@@ -1164,10 +1238,7 @@ function renderDashboard() {
         <button class="text-link" data-nav="travel" type="button">Open Trips &amp; events →</button>
       </div>`;
 
-  const setupGuide = buildSetupGuide(false);
-
   return `
-    ${setupGuide}
     <div class="grid-3 kpi-grid" style="margin-bottom:18px">
       <div class="card kpi-card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows ${state.dateMode === "custom" ? "in range" : `in ${esc(state.month)}`}</div></div>
       <div class="card kpi-card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
@@ -2470,6 +2541,8 @@ function openTxDrawer(id) {
 function bindEvents() {
   document.querySelectorAll("[data-nav]").forEach(b => { b.onclick = () => { state.page = b.dataset.nav; render(); }; });
   const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
+  const ot = document.getElementById("open-todo"); if (ot) ot.onclick = openTodoModal;
+  const otm = document.getElementById("open-todo-mobile"); if (otm) otm.onclick = openTodoModal;
   const sl = document.getElementById("sidebar-logout");
   if (sl) sl.onclick = async () => {
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
