@@ -245,6 +245,26 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             purchase_id INTEGER NOT NULL,
             PRIMARY KEY(refund_id, purchase_id)
         );
+
+        -- Encrypted provider sessions & sync audit trail
+        CREATE TABLE IF NOT EXISTS provider_sessions (
+            session_id TEXT PRIMARY KEY,
+            provider TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active',
+            aspsp_name TEXT NOT NULL DEFAULT '',
+            aspsp_country TEXT NOT NULL DEFAULT '',
+            accounts_json TEXT NOT NULL DEFAULT '[]',
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            provider TEXT NOT NULL,
+            status TEXT NOT NULL,
+            imported_count INTEGER NOT NULL DEFAULT 0,
+            detail TEXT NOT NULL DEFAULT '',
+            finished_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         "#,
     )?;
 

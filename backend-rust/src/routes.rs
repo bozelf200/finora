@@ -5,6 +5,11 @@ use crate::crypto::{constant_time_eq, mask_secret, EncryptedBackupEnvelope, Keyr
 use crate::csv_import::{commit_csv, preview_csv};
 use crate::db::{normalize_key, open_connection, slugify};
 use crate::error::{AppError, AppResult};
+use crate::integrations::{
+    eb_exchange_code, eb_fetch_balances, eb_fetch_transactions, eb_list_aspsps, eb_start_auth,
+    fetch_etoro_portfolio, integration_overview, load_enable_banking_creds, load_etoro_creds,
+    replace_etoro_positions, store_eb_balance, store_eb_session, store_eb_transactions,
+};
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
 use crate::wealth::{
     compute_yearly_tax_summary, fetch_ecb_xml, record_net_worth_snapshot, store_ecb_xml,
@@ -93,6 +98,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // CSV Import
         .route("/imports/csv/preview", post(csv_preview))
         .route("/imports/csv/commit", post(csv_commit))
+        // Direct Integrations (Enable Banking RS256 + eToro Read-Only)
+        .route("/integrations/status", get(get_integrations_status))
+        .route("/integrations/enable-banking/aspsps", get(eb_aspsps))
+        .route("/integrations/enable-banking/authorize", post(eb_authorize))
+        .route("/integrations/enable-banking/sync", post(eb_sync))
+        .route("/integrations/etoro/sync", post(etoro_sync))
         // Passphrase-encrypted SQLite Backups (.fosbak)
         .route("/backups/status", get(backup_status))
         .route("/backups/export", post(backup_export))
@@ -103,6 +114,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), optional_auth_middleware));
 
     Router::new()
+        .route("/callback", get(eb_oauth_callback))
         .nest("/api", api)
         .fallback(get(serve_static))
         .layer(RequestBodyLimitLayer::new(12 * 1024 * 1024))
@@ -1367,6 +1379,149 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
     let conn = state.conn()?;
     let (imported, skipped) = commit_csv(&conn, &p.account_name, &p.content)?;
     Ok(Json(json!({ "imported": imported, "skipped_duplicates": skipped })))
+}
+
+/* ================= Direct Integrations: Enable Banking & eToro ================= */
+
+async fn get_integrations_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    Ok(Json(integration_overview(&conn, &state.keyring)?))
+}
+
+async fn eb_aspsps(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let creds = {
+        let conn = state.conn()?;
+        load_enable_banking_creds(&conn, &state.keyring)?
+    };
+    let country = q.get("country").map(|s| s.as_str()).unwrap_or("NL");
+    let psu = q.get("psu_type").map(|s| s.as_str()).unwrap_or("personal");
+    let list = eb_list_aspsps(&creds, country, psu).await?;
+    Ok(Json(list))
+}
+
+#[derive(Deserialize)]
+struct EbAuthInput {
+    aspsp_name: String,
+    country: String,
+    redirect_url: Option<String>,
+    psu_type: Option<String>,
+    valid_days: Option<i64>,
+}
+
+async fn eb_authorize(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<EbAuthInput>,
+) -> AppResult<Json<Value>> {
+    let creds = {
+        let conn = state.conn()?;
+        load_enable_banking_creds(&conn, &state.keyring)?
+    };
+    let redirect = p
+        .redirect_url
+        .unwrap_or_else(|| format!("http://{}:{}/callback", state.config.bind_host, state.config.port));
+    let body = eb_start_auth(
+        &creds,
+        &p.aspsp_name,
+        &p.country,
+        &redirect,
+        p.psu_type.as_deref().unwrap_or("personal"),
+        p.valid_days.unwrap_or(89),
+    )
+    .await?;
+    Ok(Json(body))
+}
+
+async fn eb_oauth_callback(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let Some(code) = q.get("code").filter(|s| !s.is_empty()) else {
+        return axum::response::Redirect::temporary("/?cb=missing_code").into_response();
+    };
+    let creds = match state.conn().and_then(|c| load_enable_banking_creds(&c, &state.keyring)) {
+        Ok(c) => c,
+        Err(_) => return axum::response::Redirect::temporary("/?cb=not_configured").into_response(),
+    };
+    let session = match eb_exchange_code(&creds, code).await {
+        Ok(s) => s,
+        Err(_) => return axum::response::Redirect::temporary("/?cb=exchange_failed").into_response(),
+    };
+    if let Ok(conn) = state.conn() {
+        if let Ok((_sid, count)) = store_eb_session(&conn, &state.keyring, &session) {
+            let _ = conn.execute(
+                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, 'Bank authorized')",
+                params![count as i64],
+            );
+        }
+    }
+    axum::response::Redirect::temporary("/?cb=connected").into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct EbSyncInput {
+    date_from: Option<String>,
+}
+
+async fn eb_sync(
+    State(state): State<Arc<AppState>>,
+    payload: Option<Json<EbSyncInput>>,
+) -> AppResult<Json<Value>> {
+    let creds = {
+        let conn = state.conn()?;
+        load_enable_banking_creds(&conn, &state.keyring)?
+    };
+    let accounts: Vec<(String, String, String)> = {
+        let conn = state.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1",
+        )?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    if accounts.is_empty() {
+        return Err(AppError::bad_request("No connected Enable Banking accounts yet. Authorize a bank first."));
+    }
+    let date_from = payload
+        .and_then(|p| p.date_from.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).format("%Y-%m-%d").to_string());
+
+    let mut total_inserted = 0usize;
+    let mut total_skipped = 0usize;
+    for (acct_id, uid, name) in accounts {
+        let txs = eb_fetch_transactions(&creds, &uid, Some(&date_from)).await?;
+        let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
+        let conn = state.conn()?;
+        let (ins, sk) = store_eb_transactions(&conn, &acct_id, &txs)?;
+        store_eb_balance(&conn, &acct_id, &name, &bals)?;
+        total_inserted += ins;
+        total_skipped += sk;
+    }
+    {
+        let conn = state.conn()?;
+        let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+        let _ = conn.execute(
+            "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, ?2)",
+            params![total_inserted as i64, format!("from {date_from}, {total_skipped} duplicates skipped")],
+        );
+    }
+    Ok(Json(json!({ "status": "ok", "inserted": total_inserted, "skipped": total_skipped, "date_from": date_from })))
+}
+
+async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let creds = {
+        let conn = state.conn()?;
+        load_etoro_creds(&conn, &state.keyring)?
+    };
+    let positions = fetch_etoro_portfolio(&creds).await?;
+    let conn = state.conn()?;
+    let count = replace_etoro_positions(&conn, &positions)?;
+    Ok(Json(json!({ "status": "ok", "position_count": count })))
 }
 
 /* ================= Encrypted Backups (.fosbak) ================= */

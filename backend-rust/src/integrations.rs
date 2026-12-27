@@ -1,0 +1,621 @@
+use crate::crypto::{mask_secret, sha256_hex, Keyring};
+use crate::error::{AppError, AppResult};
+use crate::rules::match_category;
+use crate::wealth::record_net_worth_snapshot;
+use chrono::{Duration, Utc};
+use jsonwebtoken::{encode, Algorithm, EncodingKey, Header};
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+const ENABLE_BANKING_API: &str = "https://api.enablebanking.com";
+const ETORO_API: &str = "https://public-api.etoro.com";
+
+#[derive(Serialize)]
+struct EbClaims {
+    iss: String,
+    aud: String,
+    iat: usize,
+    exp: usize,
+}
+
+pub struct EnableBankingCreds {
+    pub app_id: Zeroizing<String>,
+    pub pem: Zeroizing<String>,
+}
+
+pub struct EtoroCreds {
+    pub public_key: Zeroizing<String>,
+    pub user_key: Zeroizing<String>,
+    pub environment: String,
+}
+
+fn decrypt_col(keyring: &Keyring, provider: &str, col: &str, raw: Option<String>) -> AppResult<Zeroizing<String>> {
+    let val = raw.ok_or_else(|| AppError::bad_request(format!("Configure {provider} credentials in Settings first")))?;
+    if val.trim().is_empty() {
+        return Err(AppError::bad_request(format!("Configure {provider} credentials in Settings first")));
+    }
+    let aad = format!("integration_credentials:{col}:{provider}");
+    keyring.decrypt(&val, &aad).map_err(|_| AppError::internal("Failed decrypting provider credentials"))
+}
+
+pub fn load_enable_banking_creds(conn: &Connection, keyring: &Keyring) -> AppResult<EnableBankingCreds> {
+    let (app_id_raw, pem_raw): (Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT application_id, private_key_pem FROM integration_credentials WHERE provider = 'enablebanking'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| AppError::bad_request("Enable Banking is not configured yet"))?;
+    Ok(EnableBankingCreds {
+        app_id: decrypt_col(keyring, "enablebanking", "application_id", app_id_raw)?,
+        pem: decrypt_col(keyring, "enablebanking", "private_key_pem", pem_raw)?,
+    })
+}
+
+pub fn load_etoro_creds(conn: &Connection, keyring: &Keyring) -> AppResult<EtoroCreds> {
+    let (pub_raw, sec_raw, env): (Option<String>, Option<String>, Option<String>) = conn
+        .query_row(
+            "SELECT public_key, secret_key, environment FROM integration_credentials WHERE provider = 'etoro'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|_| AppError::bad_request("eToro is not configured yet"))?;
+    let environment = env.unwrap_or_else(|| "real".into()).to_lowercase();
+    if environment != "real" && environment != "demo" {
+        return Err(AppError::bad_request("eToro environment must be real or demo"));
+    }
+    Ok(EtoroCreds {
+        public_key: decrypt_col(keyring, "etoro", "public_key", pub_raw)?,
+        user_key: decrypt_col(keyring, "etoro", "secret_key", sec_raw)?,
+        environment,
+    })
+}
+
+/// Pure-Rust RS256 JWT signer (never writes PEM to temp files or spawns openssl).
+pub fn sign_enable_banking_jwt(app_id: &str, pem: &str) -> AppResult<String> {
+    let now = Utc::now().timestamp() as usize;
+    let mut header = Header::new(Algorithm::RS256);
+    header.kid = Some(app_id.trim().to_string());
+    let claims = EbClaims {
+        iss: "enablebanking.com".into(),
+        aud: "api.enablebanking.com".into(),
+        iat: now,
+        exp: now + 900,
+    };
+    let key = EncodingKey::from_rsa_pem(pem.trim().as_bytes())
+        .map_err(|_| AppError::bad_request("Invalid RSA PEM private key"))?;
+    encode(&header, &claims, &key).map_err(|_| AppError::bad_request("Failed signing Enable Banking JWT"))
+}
+
+fn http_client() -> AppResult<reqwest::Client> {
+    reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .map_err(|e| AppError::internal(format!("http client error: {e}")))
+}
+
+/* ================= Enable Banking API ================= */
+
+pub async fn eb_list_aspsps(creds: &EnableBankingCreds, country: &str, psu_type: &str) -> AppResult<Value> {
+    let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
+    let client = http_client()?;
+    let res = client
+        .get(format!("{ENABLE_BANKING_API}/aspsps"))
+        .bearer_auth(jwt)
+        .query(&[
+            ("country", country.to_uppercase()),
+            ("psu_type", psu_type.to_string()),
+            ("service", "AIS".to_string()),
+        ])
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching Enable Banking API"))?;
+    if !res.status().is_success() {
+        let code = res.status().as_u16();
+        let txt = res.text().await.unwrap_or_default();
+        return Err(AppError::bad_request(format!("Enable Banking error {code}: {txt}")));
+    }
+    let body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid Enable Banking response"))?;
+    Ok(body.get("aspsps").cloned().unwrap_or_else(|| json!([])))
+}
+
+pub async fn eb_start_auth(
+    creds: &EnableBankingCreds,
+    aspsp_name: &str,
+    country: &str,
+    redirect_url: &str,
+    psu_type: &str,
+    valid_days: i64,
+) -> AppResult<Value> {
+    let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
+    let state = Uuid::new_v4().to_string();
+    let valid_until = (Utc::now() + Duration::days(valid_days.clamp(1, 180))).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let payload = json!({
+        "access": { "valid_until": valid_until },
+        "aspsp": { "name": aspsp_name, "country": country.to_uppercase() },
+        "state": state,
+        "redirect_url": redirect_url,
+        "psu_type": psu_type,
+    });
+    let client = http_client()?;
+    let res = client
+        .post(format!("{ENABLE_BANKING_API}/auth"))
+        .bearer_auth(jwt)
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching Enable Banking API"))?;
+    if !res.status().is_success() {
+        let code = res.status().as_u16();
+        let txt = res.text().await.unwrap_or_default();
+        return Err(AppError::bad_request(format!("Enable Banking auth error {code}: {txt}")));
+    }
+    let mut body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid auth response"))?;
+    if let Some(obj) = body.as_object_mut() {
+        obj.insert("state".into(), json!(state));
+    }
+    Ok(body)
+}
+
+pub async fn eb_exchange_code(creds: &EnableBankingCreds, code: &str) -> AppResult<Value> {
+    let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
+    let client = http_client()?;
+    let res = client
+        .post(format!("{ENABLE_BANKING_API}/sessions"))
+        .bearer_auth(jwt)
+        .json(&json!({ "code": code }))
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed exchanging Enable Banking code"))?;
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        let txt = res.text().await.unwrap_or_default();
+        return Err(AppError::bad_request(format!("Session exchange failed ({status}): {txt}")));
+    }
+    res.json().await.map_err(|_| AppError::bad_request("Invalid session payload"))
+}
+
+pub async fn eb_fetch_transactions(
+    creds: &EnableBankingCreds,
+    account_uid: &str,
+    date_from: Option<&str>,
+) -> AppResult<Vec<Value>> {
+    let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
+    let client = http_client()?;
+    let mut all = Vec::new();
+    let mut continuation: Option<String> = None;
+
+    loop {
+        let mut req = client
+            .get(format!("{ENABLE_BANKING_API}/accounts/{account_uid}/transactions"))
+            .bearer_auth(&jwt)
+            .query(&[("transaction_status", "BOOK")]);
+        if let Some(df) = date_from {
+            req = req.query(&[("date_from", df)]);
+        }
+        if let Some(ref ck) = continuation {
+            req = req.query(&[("continuation_key", ck)]);
+        }
+        let res = req
+            .send()
+            .await
+            .map_err(|_| AppError::bad_request("Failed fetching bank transactions"))?;
+        if !res.status().is_success() {
+            let status = res.status().as_u16();
+            let txt = res.text().await.unwrap_or_default();
+            return Err(AppError::bad_request(format!("Transactions fetch error {status}: {txt}")));
+        }
+        let body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid transactions JSON"))?;
+        if let Some(arr) = body.get("transactions").and_then(|v| v.as_array()) {
+            all.extend(arr.iter().cloned());
+        }
+        continuation = body
+            .get("continuation_key")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        if continuation.is_none() {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+pub async fn eb_fetch_balances(creds: &EnableBankingCreds, account_uid: &str) -> AppResult<Vec<Value>> {
+    let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
+    let client = http_client()?;
+    let res = client
+        .get(format!("{ENABLE_BANKING_API}/accounts/{account_uid}/balances"))
+        .bearer_auth(jwt)
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed fetching bank balances"))?;
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        let txt = res.text().await.unwrap_or_default();
+        return Err(AppError::bad_request(format!("Balances fetch error {status}: {txt}")));
+    }
+    let body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid balances JSON"))?;
+    Ok(body.get("balances").and_then(|v| v.as_array()).cloned().unwrap_or_default())
+}
+
+pub fn store_eb_session(conn: &Connection, keyring: &Keyring, session: &Value) -> AppResult<(String, usize)> {
+    let session_id = session
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| AppError::bad_request("Enable Banking session missing session_id"))?;
+    let aspsp = session.get("aspsp");
+    let aspsp_name = aspsp.and_then(|a| a.get("name")).and_then(|v| v.as_str()).unwrap_or("");
+    let aspsp_country = aspsp.and_then(|a| a.get("country")).and_then(|v| v.as_str()).unwrap_or("");
+    let accounts = session.get("accounts").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+
+    let mut acct_refs = Vec::new();
+    for acc in &accounts {
+        let uid = acc.get("uid").and_then(|v| v.as_str()).unwrap_or("");
+        if uid.is_empty() {
+            continue;
+        }
+        let name = acc
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| acc.get("product").and_then(|v| v.as_str()))
+            .unwrap_or(aspsp_name);
+        let currency = acc.get("currency").and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
+        let acct_id = format!("eb-{uid}");
+        conn.execute(
+            "INSERT INTO accounts(id, provider, external_id, name, currency, account_type)
+             VALUES (?1, 'enablebanking', ?2, ?3, ?4, 'current')
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, currency=excluded.currency, is_active=1",
+            params![acct_id, uid, name, currency],
+        )?;
+        acct_refs.push(json!({ "id": acct_id, "uid": uid, "name": name, "currency": currency }));
+    }
+
+    let enc_accounts = keyring
+        .encrypt(&json!(acct_refs).to_string(), &format!("provider_sessions:accounts_json:{session_id}"))
+        .map_err(AppError::internal)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO provider_sessions(session_id, provider, status, aspsp_name, aspsp_country, accounts_json, updated_at)
+         VALUES (?1, 'enablebanking', 'active', ?2, ?3, ?4, CURRENT_TIMESTAMP)",
+        params![session_id, aspsp_name, aspsp_country, enc_accounts],
+    )?;
+    Ok((session_id.to_string(), acct_refs.len()))
+}
+
+pub fn store_eb_transactions(conn: &Connection, account_id: &str, rows: &[Value]) -> AppResult<(usize, usize)> {
+    let mut inserted = 0usize;
+    let mut skipped = 0usize;
+    for row in rows {
+        let amt_obj = row.get("transaction_amount");
+        let raw_amt: f64 = amt_obj
+            .and_then(|a| a.get("amount"))
+            .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64()))
+            .unwrap_or(0.0);
+        let indicator = row.get("credit_debit_indicator").and_then(|v| v.as_str()).unwrap_or("");
+        let amount = match indicator {
+            "DBIT" => -raw_amt.abs(),
+            "CRDT" => raw_amt.abs(),
+            _ => raw_amt,
+        };
+        let currency = amt_obj.and_then(|a| a.get("currency")).and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
+        let booked_at = row
+            .get("booking_date")
+            .or_else(|| row.get("transaction_date"))
+            .or_else(|| row.get("value_date"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if booked_at.is_empty() {
+            continue;
+        }
+        let external_id = row
+            .get("transaction_id")
+            .or_else(|| row.get("entry_reference"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| sha256_hex(&row.to_string())[..32].to_string());
+        let counterparty = if indicator == "DBIT" { row.get("creditor") } else { row.get("debtor") };
+        let merchant = counterparty
+            .and_then(|c| c.get("name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| row.get("note").and_then(|v| v.as_str()))
+            .unwrap_or("Unknown");
+        let description = row
+            .get("remittance_information")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(" | "))
+            .filter(|s| !s.is_empty())
+            .or_else(|| row.get("note").and_then(|v| v.as_str()).map(|s| s.to_string()))
+            .unwrap_or_default();
+
+        // NO hardcoded rules: purely user-defined match_category!
+        let cat = match_category(conn, merchant, &description)?.unwrap_or_else(|| "other".into());
+        let n = conn.execute(
+            "INSERT OR IGNORE INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, base_amount, base_currency, category_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?7, ?8)",
+            params![account_id, external_id, booked_at, merchant, description, amount, currency, cat],
+        )?;
+        if n > 0 { inserted += 1; } else { skipped += 1; }
+    }
+    Ok((inserted, skipped))
+}
+
+pub fn store_eb_balance(conn: &Connection, account_id: &str, account_name: &str, balances: &[Value]) -> AppResult<()> {
+    let pick = balances
+        .iter()
+        .find(|b| b.get("balance_type").and_then(|v| v.as_str()) == Some("CLBD"))
+        .or_else(|| balances.first());
+    if let Some(b) = pick {
+        let bal_obj = b.get("balance_amount");
+        let amt: f64 = bal_obj
+            .and_then(|a| a.get("amount"))
+            .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_f64()))
+            .unwrap_or(0.0);
+        let cur = bal_obj.and_then(|a| a.get("currency")).and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
+        let today = Utc::now().format("%Y-%m-%d").to_string();
+        conn.execute(
+            "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'enablebanking')",
+            params![account_id, account_name, today, amt, cur],
+        )?;
+    }
+    Ok(())
+}
+
+/* ================= eToro Read-Only API ================= */
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NormalizedEtoroPosition {
+    pub symbol: String,
+    pub name: String,
+    pub asset_class: String,
+    pub quantity: f64,
+    pub avg_cost: f64,
+    pub current_price: f64,
+    pub currency: String,
+}
+
+fn val_f64(v: &Value, key: &str) -> f64 {
+    v.get(key)
+        .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0.0)
+}
+
+fn pos_pnl(pos: &Value) -> f64 {
+    if let Some(u) = pos.get("unrealizedPnL") {
+        if let Some(v) = u.get("pnL").or_else(|| u.get("pnl")) {
+            return v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())).unwrap_or(0.0);
+        }
+    }
+    pos.get("pnL")
+        .or_else(|| pos.get("pnl"))
+        .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+        .unwrap_or(0.0)
+}
+
+pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<NormalizedEtoroPosition> {
+    let portfolio = raw.get("clientPortfolio").unwrap_or(raw);
+    let mut all_pos: Vec<&Value> = Vec::new();
+    if let Some(arr) = portfolio.get("positions").and_then(|v| v.as_array()) {
+        all_pos.extend(arr.iter());
+    }
+    if let Some(mirrors) = portfolio.get("mirrors").and_then(|v| v.as_array()) {
+        for m in mirrors {
+            if let Some(arr) = m.get("positions").and_then(|v| v.as_array()) {
+                all_pos.extend(arr.iter());
+            }
+        }
+    }
+
+    let mut grouped: HashMap<String, (f64, f64, f64)> = HashMap::new(); // id -> (qty, invested, mkt_val)
+    for pos in all_pos {
+        let id = pos
+            .get("instrumentID")
+            .or_else(|| pos.get("instrumentId"))
+            .map(|v| v.to_string().trim_matches('"').to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let qty = val_f64(pos, "units");
+        let invested = val_f64(pos, "amount");
+        let mkt = (invested + pos_pnl(pos)).max(0.0);
+        let entry = grouped.entry(id).or_insert((0.0, 0.0, 0.0));
+        entry.0 += qty;
+        entry.1 += invested;
+        entry.2 += mkt;
+    }
+
+    grouped
+        .into_iter()
+        .map(|(id, (qty, invested, mkt))| {
+            let avg_cost = if qty > 0.0 { invested / qty } else { 0.0 };
+            let current_price = if qty > 0.0 { mkt / qty } else { 0.0 };
+            NormalizedEtoroPosition {
+                symbol: format!("ETORO-{id}"),
+                name: format!("eToro Instrument {id}"),
+                asset_class: "Stock".into(),
+                quantity: qty,
+                avg_cost,
+                current_price,
+                currency: "USD".into(),
+            }
+        })
+        .collect()
+}
+
+pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<NormalizedEtoroPosition>> {
+    let client = http_client()?;
+    let res = client
+        .get(format!("{ETORO_API}/api/v1/trading/info/{}/pnl", creds.environment))
+        .header("Accept", "application/json")
+        .header("User-Agent", "FinanceOS/0.2")
+        .header("x-request-id", Uuid::new_v4().to_string())
+        .header("x-api-key", creds.public_key.as_str())
+        .header("x-user-key", creds.user_key.as_str())
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching eToro public API"))?;
+    if !res.status().is_success() {
+        let code = res.status().as_u16();
+        let txt = res.text().await.unwrap_or_default();
+        return Err(AppError::bad_request(format!("eToro API error {code}: {txt}")));
+    }
+    let body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid eToro JSON response"))?;
+    let mut positions = normalize_etoro_portfolio(&body);
+
+    // Best-effort ticker/name enrichment
+    for p in &mut positions {
+        if let Some(id_str) = p.symbol.strip_prefix("ETORO-") {
+            if let Ok(resp) = client
+                .get(format!("{ETORO_API}/api/v1/market-data/instruments"))
+                .header("Accept", "application/json")
+                .header("x-request-id", Uuid::new_v4().to_string())
+                .header("x-api-key", creds.public_key.as_str())
+                .header("x-user-key", creds.user_key.as_str())
+                .query(&[("instrumentIds", id_str)])
+                .send()
+                .await
+            {
+                if let Ok(meta) = resp.json::<Value>().await {
+                    if let Some(item) = meta.get("instrumentDisplayDatas").and_then(|v| v.as_array()).and_then(|a| a.first()) {
+                        if let Some(sym) = item.get("symbolFull").and_then(|v| v.as_str()) {
+                            p.symbol = sym.to_uppercase();
+                        }
+                        if let Some(name) = item.get("instrumentDisplayName").and_then(|v| v.as_str()) {
+                            p.name = name.to_string();
+                        }
+                        if let Some(t) = item.get("instrumentTypeID").and_then(|v| v.as_i64()) {
+                            p.asset_class = match t {
+                                6 => "ETF".into(),
+                                10 => "Crypto".into(),
+                                _ => "Stock".into(),
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(positions)
+}
+
+pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPosition]) -> AppResult<usize> {
+    conn.execute("DELETE FROM portfolio_positions WHERE account_name = 'eToro'", [])?;
+    for p in positions {
+        conn.execute(
+            "INSERT INTO portfolio_positions(symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency)
+             VALUES (?1, ?2, ?3, 'eToro', ?4, ?5, ?6, ?7)",
+            params![p.symbol, p.name, p.asset_class, p.quantity, p.avg_cost, p.current_price, p.currency],
+        )?;
+    }
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let _ = record_net_worth_snapshot(conn, &today);
+    conn.execute(
+        "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('etoro', 'success', ?1, 'Read-only portfolio synced')",
+        params![positions.len() as i64],
+    )?;
+    Ok(positions.len())
+}
+
+pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<Value> {
+    let creds = |provider: &str| -> (bool, String, bool, String) {
+        let row = conn
+            .query_row(
+                "SELECT application_id, private_key_pem, public_key, secret_key, environment FROM integration_credentials WHERE provider = ?1",
+                [provider],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .ok();
+        let Some((app, pem, pk, sk, env)) = row else {
+            return (false, String::new(), false, "real".into());
+        };
+        if provider == "enablebanking" {
+            let masked = app
+                .as_deref()
+                .and_then(|s| keyring.decrypt(s, "integration_credentials:application_id:enablebanking").ok())
+                .map(|p| mask_secret(&p))
+                .unwrap_or_default();
+            ( !masked.is_empty(), masked, pem.is_some(), "ais".into() )
+        } else {
+            let masked = pk
+                .as_deref()
+                .and_then(|s| keyring.decrypt(s, "integration_credentials:public_key:etoro").ok())
+                .map(|p| mask_secret(&p))
+                .unwrap_or_default();
+            ( !masked.is_empty(), masked, sk.is_some(), env.unwrap_or_else(|| "real".into()) )
+        }
+    };
+
+    let (eb_has_app, eb_masked, eb_has_pem, _) = creds("enablebanking");
+    let (et_has_pub, et_masked, et_has_sec, et_env) = creds("etoro");
+    let eb_sessions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM provider_sessions WHERE provider = 'enablebanking' AND status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut stmt = conn.prepare(
+        "SELECT provider, status, imported_count, detail, finished_at FROM sync_runs ORDER BY id DESC LIMIT 8",
+    )?;
+    let runs: Vec<Value> = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "provider": r.get::<_, String>(0)?,
+                "status": r.get::<_, String>(1)?,
+                "imported_count": r.get::<_, i64>(2)?,
+                "detail": r.get::<_, String>(3)?,
+                "finished_at": r.get::<_, String>(4)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    Ok(json!({
+        "enable_banking": {
+            "configured": eb_has_app && eb_has_pem,
+            "has_application_id": eb_has_app,
+            "application_id_masked": eb_masked,
+            "has_private_key": eb_has_pem,
+            "active_sessions": eb_sessions,
+        },
+        "etoro": {
+            "configured": et_has_pub && et_has_sec,
+            "has_public_key": et_has_pub,
+            "public_key_masked": et_masked,
+            "has_user_key": et_has_sec,
+            "environment": et_env,
+        },
+        "recent_syncs": runs,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_etoro_portfolio_positions() {
+        let sample = json!({
+            "clientPortfolio": {
+                "positions": [
+                    { "instrumentID": 1001, "units": 2.5, "amount": 500.0, "unrealizedPnL": { "pnL": 75.0 } },
+                    { "instrumentID": 1001, "units": 1.5, "amount": 300.0, "unrealizedPnL": { "pnL": 25.0 } }
+                ]
+            }
+        });
+        let out = normalize_etoro_portfolio(&sample);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].symbol, "ETORO-1001");
+        assert!((out[0].quantity - 4.0).abs() < 0.001);
+        assert!((out[0].avg_cost - 200.0).abs() < 0.001);
+        assert!((out[0].current_price - 225.0).abs() < 0.001);
+    }
+}

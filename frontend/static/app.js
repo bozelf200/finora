@@ -34,6 +34,8 @@ const state = {
   aiStatus: { providers: [] },
   settings: { base_currency: "EUR", month_start_day: 1, recurring_tolerance_pct: 10 },
   credentials: [],
+  integrations: { enable_banking: {}, etoro: {}, recent_syncs: [] },
+  aspsps: [],
   backupStatus: null,
   accessLog: [],
   csvPreview: null,
@@ -47,7 +49,7 @@ const WORKSPACE_TABS = {
   activity: [["transactions", "Transactions"], ["review", "Needs review"]],
   plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"]],
   wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["taxStatements", "Tax & Statements"]],
-  settings: [["accounts", "Imports"], ["categorySettings", "Categories & rules"], ["aiSettings", "AI models"], ["settings", "Security & workspace"]],
+  settings: [["accounts", "Connections & imports"], ["categorySettings", "Categories & rules"], ["aiSettings", "AI models"], ["settings", "Security & workspace"]],
 };
 
 const PAGE_META = {
@@ -61,7 +63,7 @@ const PAGE_META = {
   holdings: ["Wealth", "ETF, stock, and crypto positions with live FX P&L"],
   wealthAccounts: ["Wealth", "Cash snapshots, liabilities/debt, and ECB FX rates"],
   taxStatements: ["Wealth", "FIFO realized gains, dividends, withholding tax & year-end snapshot"],
-  accounts: ["Settings", "Idempotent CSV preview and import"],
+  accounts: ["Settings", "Enable Banking RS256, eToro read-only sync & idempotent CSV import"],
   categorySettings: ["Settings", "Create/edit categories and user-defined classification rules"],
   aiSettings: ["Settings", "Encrypted provider keys and aggregated-only context"],
   settings: ["Settings", "AES-256-GCM status, encrypted backups (.fosbak), and audit log"],
@@ -135,7 +137,7 @@ async function loadAll() {
     const [
       health, security, dashboard, txData, categories, rules,
       transfers, refunds, events, wealth, tax, aiStatus, settings,
-      credentials, backupStatus, accessLog,
+      credentials, backupStatus, accessLog, integrations,
     ] = await Promise.all([
       api("/api/health"),
       api("/api/security/status"),
@@ -153,12 +155,13 @@ async function loadAll() {
       api("/api/credentials"),
       api("/api/backups/status"),
       api("/api/access-log"),
+      api("/api/integrations/status"),
     ]);
 
     Object.assign(state, {
       health, security, dashboard, txData, categories, rules,
       transfers, refunds, events, wealth, tax, aiStatus, settings,
-      credentials, backupStatus, accessLog,
+      credentials, backupStatus, accessLog, integrations,
     });
 
     if (state.events.length && !state.events.some(e => e.id === state.selectedEventId)) {
@@ -772,20 +775,59 @@ function renderTaxStatements() {
 
 /* ================= Settings ================= */
 function renderAccounts() {
+  const eb = state.integrations?.enable_banking || {};
+  const et = state.integrations?.etoro || {};
+  const runs = state.integrations?.recent_syncs || [];
   return `
-    <div class="card">
-      <h3>Idempotent CSV import <span class="sub">SHA-256 deduplicated · 10 MB max</span></h3>
-      <form id="csv-form" class="stack" style="gap:10px">
-        <div class="grid-2">
+    <div class="grid-2" style="margin-bottom:18px">
+      <div class="card">
+        <h3>Enable Banking (RS256 · AES-256-GCM) <span class="tag ${eb.configured ? "ok" : ""}">${eb.configured ? "Configured" : "Not set"}</span></h3>
+        <form id="eb-cred-form" class="stack" style="gap:9px;margin-bottom:12px">
+          <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
+          <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="2" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ctl sm primary" type="submit">Save encrypted</button>
+            <button class="ctl sm" id="eb-find-btn" type="button" ${eb.configured ? "" : "disabled"}>Find banks (NL)</button>
+            <button class="ctl sm" id="eb-sync-btn" type="button" ${eb.configured ? "" : "disabled"}>Sync 90d</button>
+          </div>
+        </form>
+        ${state.aspsps.length ? `<div class="inline-form" style="margin-bottom:0">
+          <select id="eb-bank-select" style="flex:1">${state.aspsps.map(b => `<option value="${esc(b.name)}|${esc(b.country)}">${esc(b.name)} (${esc(b.country)})</option>`).join("")}</select>
+          <button class="ctl sm primary" id="eb-auth-btn" type="button">Connect bank →</button>
+        </div>` : `<div class="tx-sub">Active sessions: ${eb.active_sessions || 0} · Redirect URL: <code>${esc(location.origin)}/callback</code></div>`}
+      </div>
+
+      <div class="card">
+        <h3>eToro Read-Only Portfolio <span class="tag ${et.configured ? "ok" : ""}">${et.configured ? esc(et.environment) : "Not set"}</span></h3>
+        <form id="et-cred-form" class="stack" style="gap:9px">
+          <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
+          <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
+          <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="ctl sm primary" type="submit">Save encrypted</button>
+            <button class="ctl sm" id="et-sync-btn" type="button" ${et.configured ? "" : "disabled"}>Sync eToro now</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Idempotent CSV import <span class="sub">SHA-256 deduplicated · 10 MB max</span></h3>
+        <form id="csv-form" class="stack" style="gap:10px">
           <label class="field">Account name<input id="csv-acct" value="Main Checking" required></label>
           <label class="field">CSV file<input id="csv-file" type="file" accept=".csv,text/csv"></label>
-        </div>
-        <div style="display:flex;gap:8px">
-          <button class="ctl" id="csv-prev-btn" type="button">Preview CSV</button>
-          <button class="ctl primary" id="csv-commit-btn" type="button" ${state.csvPreview ? "" : "disabled"}>Commit import</button>
-        </div>
-      </form>
-      ${state.csvPreview ? `<div class="banner" style="margin-top:14px"><strong>${state.csvPreview.transaction_count} rows</strong> (${esc(state.csvPreview.date_from)} → ${esc(state.csvPreview.date_to)}) · In ${fmt(state.csvPreview.total_inflow)} / Out ${fmt(state.csvPreview.total_outflow)}</div>` : ""}
+          <div style="display:flex;gap:8px">
+            <button class="ctl sm" id="csv-prev-btn" type="button">Preview CSV</button>
+            <button class="ctl sm primary" id="csv-commit-btn" type="button" ${state.csvPreview ? "" : "disabled"}>Commit import</button>
+          </div>
+        </form>
+        ${state.csvPreview ? `<div class="banner" style="margin-top:12px;margin-bottom:0"><strong>${state.csvPreview.transaction_count} rows</strong> (${esc(state.csvPreview.date_from)} → ${esc(state.csvPreview.date_to)}) · In ${fmt(state.csvPreview.total_inflow)} / Out ${fmt(state.csvPreview.total_outflow)}</div>` : ""}
+      </div>
+      <div class="card">
+        <h3>Recent sync history</h3>
+        ${runs.map(r => `<div class="list-row"><div><strong>${esc(r.provider)}</strong> <span class="tx-sub">· ${esc(r.detail)}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No bank or broker sync runs yet.</p>`}
+      </div>
     </div>
   `;
 }
@@ -1197,6 +1239,54 @@ function bindEvents() {
       closeActionDialog(); toast("Investment event saved"); await loadAll();
     };
   });
+
+  /* Direct Integrations: Enable Banking & eToro */
+  const ebf = document.getElementById("eb-cred-form");
+  if (ebf) ebf.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api("/api/credentials/enablebanking", { method: "PUT", body: JSON.stringify({ application_id: ebf.elements.app_id.value || null, private_key_pem: ebf.elements.pem.value || null }) });
+      toast("Enable Banking credentials encrypted & saved"); await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  const ebfind = document.getElementById("eb-find-btn");
+  if (ebfind) ebfind.onclick = async () => {
+    try {
+      state.aspsps = await api("/api/integrations/enable-banking/aspsps?country=NL&psu_type=personal");
+      toast(`Found ${state.aspsps.length} banks`); render();
+    } catch (err) { toast(err.message); }
+  };
+  const ebauth = document.getElementById("eb-auth-btn");
+  if (ebauth) ebauth.onclick = async () => {
+    try {
+      const [name, country] = document.getElementById("eb-bank-select").value.split("|");
+      const res = await api("/api/integrations/enable-banking/authorize", { method: "POST", body: JSON.stringify({ aspsp_name: name, country, redirect_url: `${location.origin}/callback` }) });
+      if (res.url) location.assign(res.url);
+      else toast("No authorization URL returned");
+    } catch (err) { toast(err.message); }
+  };
+  const ebsync = document.getElementById("eb-sync-btn");
+  if (ebsync) ebsync.onclick = async () => {
+    try {
+      const res = await api("/api/integrations/enable-banking/sync", { method: "POST", body: JSON.stringify({}) });
+      toast(`Synced ${res.inserted} new transactions (${res.skipped} duplicates skipped)`); await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  const etf = document.getElementById("et-cred-form");
+  if (etf) etf.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: etf.elements.env.value, public_key: etf.elements.pub.value || null, secret_key: etf.elements.sec.value || null }) });
+      toast("eToro credentials encrypted & saved"); await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  const etsync = document.getElementById("et-sync-btn");
+  if (etsync) etsync.onclick = async () => {
+    try {
+      const res = await api("/api/integrations/etoro/sync", { method: "POST" });
+      toast(`Synced ${res.position_count} eToro positions`); await loadAll();
+    } catch (err) { toast(err.message); }
+  };
 
   /* CSV */
   const cf = document.getElementById("csv-file");
