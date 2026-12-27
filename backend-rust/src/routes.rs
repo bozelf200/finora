@@ -2,9 +2,10 @@ use crate::ai::{aggregated_summary, list_ai_providers, save_ai_provider};
 use crate::auth::{
     build_otpauth_uri, check_lockout, clear_failed_attempts, consume_challenge_user,
     create_mfa_challenge, create_session, delete_challenge, generate_totp_secret, hash_password,
-    list_user_sessions, record_failed_attempt, remaining_recovery_codes, render_qr_svg,
-    replace_recovery_codes, revoke_other_sessions, revoke_session, user_count, validate_session,
-    verify_mfa_or_recovery, verify_password, verify_totp_code, SESSION_COOKIE_NAME,
+    is_session_locked, list_user_sessions, record_failed_attempt, remaining_recovery_codes,
+    render_qr_svg, replace_recovery_codes, revoke_other_sessions, revoke_session,
+    set_session_locked, user_count, validate_session, verify_mfa_or_recovery, verify_password,
+    verify_totp_code, SESSION_COOKIE_NAME,
 };
 use crate::backups::{
     export_encrypted_backup, export_encrypted_backup_asymmetric, restore_encrypted_backup,
@@ -190,6 +191,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/login", post(auth_login))
         .route("/auth/login/mfa", post(auth_login_mfa))
         .route("/auth/logout", post(auth_logout))
+        .route("/auth/lock", post(auth_screen_lock))
+        .route("/auth/unlock", post(auth_screen_unlock))
         .route("/auth/mfa/enroll", post(auth_mfa_enroll))
         .route("/auth/mfa/confirm", post(auth_mfa_confirm))
         .route("/auth/mfa/disable", post(auth_mfa_disable))
@@ -477,6 +480,20 @@ async fn optional_auth_middleware(
         if let Some(tok) = extract_session_token(&req) {
             if let Ok(auth_conn) = state.auth_conn() {
                 if let Some(user) = validate_session(&auth_conn, &tok) {
+                    if is_session_locked(&auth_conn, &tok)
+                        && !req_path.starts_with("/api/auth/")
+                        && !req_path.starts_with("/auth/")
+                    {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({
+                                "error": "Screen is locked. Enter your password to continue.",
+                                "screen_locked": true,
+                                "username": user.username,
+                            })),
+                        )
+                            .into_response();
+                    }
                     if let Some(meta) = load_vault_meta(&auth_conn, user.id) {
                         // Resolve unlocked DEK for this user's vault.
                         let maybe_dek = state
@@ -611,15 +628,16 @@ async fn auth_status(
         })));
     }
     match current_authenticated_user(&state, &headers) {
-        Ok((u, _)) => {
+        Ok((u, tok)) => {
+            let screen_locked = tok.as_deref().map(|t| is_session_locked(&conn, t)).unwrap_or(false);
             let meta = load_vault_meta(&conn, u.id);
-            let (vault_locked, kek_mode) = match &meta {
+            let (vault_locked, kek_mode, auto_lock_minutes) = match &meta {
                 Some(m) => {
                     let unlocked = m.kek_mode == "managed"
                         || state.vault_cache.get(u.id, m.auto_lock_minutes).is_some();
-                    (!unlocked, m.kek_mode.clone())
+                    (!unlocked, m.kek_mode.clone(), m.auto_lock_minutes)
                 }
-                None => (false, "managed".to_string()),
+                None => (false, "managed".to_string(), 0),
             };
             Ok(Json(json!({
                 "auth_configured": true,
@@ -628,8 +646,10 @@ async fn auth_status(
                 "mfa_enabled": u.mfa_enabled,
                 "recovery_codes_remaining": remaining_recovery_codes(&conn, u.id),
                 "api_token_lock": state.config.api_token.is_some(),
+                "screen_locked": screen_locked,
                 "vault_locked": vault_locked,
                 "kek_mode": kek_mode,
+                "auto_lock_minutes": auto_lock_minutes,
             })))
         }
         Err(_) => Ok(Json(json!({
@@ -803,6 +823,62 @@ async fn auth_logout(
     res.headers_mut()
         .insert(header::SET_COOKIE, build_session_cookie("", 0, state.is_tls_listener));
     res
+}
+
+async fn auth_screen_lock(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, tok) = current_authenticated_user(&state, &headers)?;
+    let conn = state.auth_conn()?;
+    if let Some(t) = tok.as_deref() {
+        set_session_locked(&conn, t, true);
+    }
+    state.vault_cache.evict(user.id);
+    Ok(Json(json!({ "screen_locked": true })))
+}
+
+#[derive(Deserialize)]
+struct ScreenUnlockInput {
+    password: String,
+    byok_key: Option<String>,
+}
+
+async fn auth_screen_unlock(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<ScreenUnlockInput>,
+) -> AppResult<Json<Value>> {
+    let (user, tok) = current_authenticated_user(&state, &headers)?;
+    let conn = state.auth_conn()?;
+    let pw_hash: String = conn.query_row(
+        "SELECT password_hash FROM users WHERE id = ?1",
+        [user.id],
+        |r| r.get(0),
+    )?;
+    check_lockout(&conn, user.id)?;
+    if !verify_password(&p.password, &pw_hash) {
+        record_failed_attempt(&conn, user.id);
+        return Err(AppError::unauthorized("Incorrect password"));
+    }
+    clear_failed_attempts(&conn, user.id);
+
+    if let Some(meta) = load_vault_meta(&conn, user.id) {
+        if meta.kek_mode == "byok" {
+            let kr = unwrap_user_dek(&meta, &state.keyring, Some(&p.password), p.byok_key.as_deref())?;
+            state.vault_cache.store(user.id, kr);
+        } else if meta.kek_mode == "password" {
+            let kr = unwrap_user_dek(&meta, &state.keyring, Some(&p.password), None)?;
+            state.vault_cache.store(user.id, kr);
+        } else if let Ok(kr) = unwrap_user_dek(&meta, &state.keyring, None, None) {
+            state.vault_cache.store(user.id, kr);
+        }
+    }
+
+    if let Some(t) = tok.as_deref() {
+        set_session_locked(&conn, t, false);
+    }
+    Ok(Json(json!({ "screen_locked": false, "unlocked": true })))
 }
 
 async fn auth_mfa_enroll(

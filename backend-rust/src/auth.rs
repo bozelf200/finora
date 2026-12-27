@@ -235,6 +235,25 @@ pub fn revoke_session(conn: &Connection, raw_token: &str) {
     let _ = conn.execute("DELETE FROM auth_sessions WHERE token_hash = ?1", [hash]);
 }
 
+pub fn is_session_locked(conn: &Connection, raw_token: &str) -> bool {
+    let hash = sha256_hex(raw_token);
+    conn.query_row(
+        "SELECT COALESCE(is_locked, 0) FROM auth_sessions WHERE token_hash = ?1",
+        [&hash],
+        |r| r.get::<_, i64>(0),
+    )
+    .map(|v| v != 0)
+    .unwrap_or(false)
+}
+
+pub fn set_session_locked(conn: &Connection, raw_token: &str, locked: bool) {
+    let hash = sha256_hex(raw_token);
+    let _ = conn.execute(
+        "UPDATE auth_sessions SET is_locked = ?1, last_seen_at = CURRENT_TIMESTAMP WHERE token_hash = ?2",
+        params![if locked { 1 } else { 0 }, &hash],
+    );
+}
+
 pub fn revoke_other_sessions(conn: &Connection, user_id: i64, keep_raw_token: Option<&str>) {
     if let Some(tok) = keep_raw_token {
         let keep_hash = sha256_hex(tok);

@@ -293,6 +293,7 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             token_hash TEXT PRIMARY KEY,
             user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
             label TEXT NOT NULL DEFAULT 'web',
+            is_locked INTEGER NOT NULL DEFAULT 0,
             expires_at TEXT NOT NULL,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             last_seen_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -375,9 +376,13 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         "#,
     )?;
 
-    // Idempotent migration for existing databases
+    // Idempotent migrations for existing databases
     let _ = conn.execute(
         "ALTER TABLE user_settings ADD COLUMN backup_public_key TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE auth_sessions ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
         [],
     );
 

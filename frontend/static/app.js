@@ -183,8 +183,14 @@ async function api(url, opts = {}) {
   const res = await fetch(`${base}${url}`, { credentials: "include", ...opts, headers });
   const data = await res.json().catch(() => ({}));
   if (res.status === 401) {
+    if (data.screen_locked) {
+      state.authStatus.screen_locked = true;
+      if (data.username) state.authStatus.username = data.username;
+      showLockScreen("Locked");
+    }
     const err = new Error(data.error || "Sign in required");
     err.status = 401;
+    err.screenLocked = Boolean(data.screen_locked);
     err.vaultLocked = Boolean(data.vault_locked);
     err.kekMode = data.kek_mode || "managed";
     throw err;
@@ -853,6 +859,10 @@ async function loadAll() {
       renderAuthExperience("setup", "");
       return;
     }
+    if (authStatus.screen_locked) {
+      showLockScreen("Locked");
+      return;
+    }
     if (authStatus.vault_locked) {
       renderAuthExperience("unlock", "", { kekMode: authStatus.kek_mode });
       return;
@@ -1165,7 +1175,9 @@ function renderChrome() {
       <strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong>
       <div class="anchor-foot-links">
         <button class="sidebar-link" id="open-features" type="button">What’s included</button>
-        ${state.authStatus?.auth_configured && state.authStatus?.authenticated ? `<button class="sidebar-link" id="sidebar-logout" type="button">Sign out</button>` : `<span class="enc-pill">AES-256-GCM</span>`}
+        ${state.authStatus?.auth_configured && state.authStatus?.authenticated
+          ? `<span style="display:flex;gap:10px;align-items:center"><button class="sidebar-link" id="sidebar-lock" type="button" title="Lock screen (⌘L)">Lock</button><button class="sidebar-link" id="sidebar-logout" type="button">Sign out</button></span>`
+          : `<span class="enc-pill">AES-256-GCM</span>`}
       </div>
     </div>
   `;
@@ -2357,7 +2369,17 @@ function renderWorkspaceSettings() {
                 ? `<button class="ctl sm danger" id="btn-mfa-disable" type="button">Turn off 2FA</button>`
                 : `<button class="ctl sm primary" id="btn-mfa-enroll" type="button">Set up 2FA</button>`}
               <button class="ctl sm" id="btn-change-pw" type="button">Change password</button>
+              <button class="ctl sm ghost" id="btn-lock-screen" type="button">Lock now</button>
             </div>
+          </div>
+          <div class="list-row" style="margin-top:10px;border-top:1px solid var(--line-soft);padding-top:10px;gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>Auto-lock when idle</strong>
+              <div class="tx-sub">Locks the screen automatically and asks for your password after inactivity.</div>
+            </div>
+            <select class="mini-select" id="screen-autolock-sel">
+              ${[[0, "Off"], [1, "1 min"], [5, "5 min"], [15, "15 min"], [30, "30 min"], [60, "60 min"]].map(([v, lbl]) => `<option value="${v}" ${(state.vaultStatus?.auto_lock_minutes ?? state.authStatus?.auto_lock_minutes ?? 0) === v ? "selected" : ""}>${lbl}</option>`).join("")}
+            </select>
           </div>
           ${state.authSessions.length ? `<div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:10px">
             <div class="tx-sub" style="margin-bottom:4px"><strong>Signed-in devices (${state.authSessions.length})</strong></div>
@@ -2619,6 +2641,21 @@ function bindEvents() {
   const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
   const ot = document.getElementById("open-todo"); if (ot) ot.onclick = openTodoModal;
   const otm = document.getElementById("open-todo-mobile"); if (otm) otm.onclick = openTodoModal;
+  const sLock = document.getElementById("sidebar-lock");
+  if (sLock) sLock.onclick = () => triggerScreenLock("Locked");
+  const btnLockScreen = document.getElementById("btn-lock-screen");
+  if (btnLockScreen) btnLockScreen.onclick = () => triggerScreenLock("Locked");
+  const salSel = document.getElementById("screen-autolock-sel");
+  if (salSel) salSel.onchange = async () => {
+    try {
+      const mins = Number(salSel.value);
+      await api("/api/vault/settings", { method: "PUT", body: JSON.stringify({ auto_lock_minutes: mins }) });
+      state.authStatus.auto_lock_minutes = mins;
+      if (state.vaultStatus) state.vaultStatus.auto_lock_minutes = mins;
+      lastActivityMs = Date.now();
+      toast(mins ? `Auto-lock set to ${mins} min` : "Auto-lock turned off");
+    } catch (err) { toast(err.message); }
+  };
   const sl = document.getElementById("sidebar-logout");
   if (sl) sl.onclick = async () => {
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
@@ -4047,6 +4084,9 @@ document.addEventListener("keydown", e => {
   } else if (e.key.toLowerCase() === "n" && state.dashboard) {
     e.preventDefault();
     openAddTxModal();
+  } else if (e.key.toLowerCase() === "l" && state.authStatus?.auth_configured && state.authStatus?.authenticated) {
+    e.preventDefault();
+    triggerScreenLock("Locked");
   } else if (e.key.toLowerCase() === "r" && IS_MAC_APP && state.dashboard) {
     e.preventDefault();
     const sa = document.getElementById("btn-sync-all");
@@ -4054,5 +4094,176 @@ document.addEventListener("keydown", e => {
     else loadAll();
   }
 });
+
+let lockClockTimer = null;
+let lastActivityMs = Date.now();
+let isScreenLockedUi = false;
+
+function formatLockClock() {
+  const now = new Date();
+  const time = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+  const date = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  return { time, date };
+}
+
+function showLockScreen(reason = "Locked") {
+  const root = document.getElementById("lock-screen");
+  const shell = document.getElementById("app-shell");
+  if (!root) return;
+  isScreenLockedUi = true;
+  if (shell) shell.classList.add("is-locked");
+  const user = state.authStatus?.username || "Finora";
+  const needByok = (state.authStatus?.kek_mode || state.vaultStatus?.kek_mode) === "byok";
+  const { time, date } = formatLockClock();
+
+  root.classList.remove("is-unlocking");
+  root.hidden = false;
+  root.innerHTML = `
+    <div class="lock-orb a" aria-hidden="true"></div>
+    <div class="lock-orb b" aria-hidden="true"></div>
+    <svg class="lock-lines" viewBox="0 0 1200 800" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <linearGradient id="lockRibbonGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#7cb3ff" stop-opacity="0"/>
+          <stop offset="48%" stop-color="#93c5fd" stop-opacity="0.95"/>
+          <stop offset="76%" stop-color="#e2c59c" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <path class="lock-ribbon" d="M-80 610 C 260 510, 440 280, 740 310 S 1060 140, 1280 90"/>
+      <path class="lock-ribbon slow" d="M-60 720 C 240 620, 480 560, 780 430 S 1040 260, 1280 220"/>
+      <path class="lock-ribbon fast" d="M-80 240 C 210 180, 420 420, 760 220 S 1050 90, 1280 150"/>
+    </svg>
+    <div class="lock-stage">
+      <div class="lock-clock-wrap">
+        <div class="lock-time num" id="lock-time-el">${esc(time)}</div>
+        <div class="lock-date" id="lock-date-el">${esc(date)}</div>
+      </div>
+      <div class="lock-emblem-wrap" aria-hidden="true">
+        <div class="lock-orbit"></div>
+        <div class="lock-emblem">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect width="64" height="64" rx="16" fill="#f2ece1"/>
+            <path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/>
+            <path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/>
+            <path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/>
+          </svg>
+        </div>
+      </div>
+      <form class="lock-card" id="lock-unlock-form" autocomplete="off">
+        <span class="lock-pill">🔒 ${esc(reason)}</span>
+        <h2 class="lock-user">${esc(user)}</h2>
+        <p class="lock-sub">Enter your password to resume ${BRAND_NAME}</p>
+        <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="Password" required autofocus>
+        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK 64-hex key" style="margin-top:8px" required>` : ""}
+        <div class="lock-err" id="lock-err-el" role="alert"></div>
+        <button class="lock-unlock-btn" type="submit">Unlock</button>
+        <div class="lock-footer">
+          <span>${esc(BRAND_NAME)}</span>
+          <button class="lock-link" type="button" id="lock-signout-btn">Sign out instead</button>
+        </div>
+      </form>
+    </div>
+  `;
+
+  if (lockClockTimer) clearInterval(lockClockTimer);
+  lockClockTimer = setInterval(() => {
+    const t = document.getElementById("lock-time-el");
+    const d = document.getElementById("lock-date-el");
+    if (!t || !d) return;
+    const c = formatLockClock();
+    t.textContent = c.time;
+    d.textContent = c.date;
+  }, 1000);
+
+  const pwEl = document.getElementById("lock-pw-input");
+  setTimeout(() => pwEl?.focus(), 120);
+
+  const form = document.getElementById("lock-unlock-form");
+  const errEl = document.getElementById("lock-err-el");
+  form.onsubmit = async e => {
+    e.preventDefault();
+    errEl.textContent = "";
+    const password = form.elements.password.value;
+    const byok_key = form.elements.byok?.value?.trim() || null;
+    try {
+      const res = await fetch(`${getApiBase()}/api/auth/unlock`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...authHeaders() },
+        credentials: "include",
+        body: JSON.stringify({ password, byok_key }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        errEl.textContent = data.error || "Incorrect password";
+        form.classList.remove("shake");
+        void form.offsetWidth;
+        form.classList.add("shake");
+        pwEl.select();
+        return;
+      }
+      state.authStatus.screen_locked = false;
+      state.authStatus.vault_locked = false;
+      lastActivityMs = Date.now();
+      hideLockScreen();
+      await loadAll();
+    } catch {
+      errEl.textContent = "Unable to reach backend";
+    }
+  };
+
+  document.getElementById("lock-signout-btn").onclick = async () => {
+    try { await fetch(`${getApiBase()}/api/auth/logout`, { method: "POST", headers: authHeaders(), credentials: "include" }); } catch {}
+    localStorage.removeItem("finance_os_session_token");
+    hideLockScreen(true);
+    renderAuthExperience("login", "");
+  };
+}
+
+function hideLockScreen(instant = false) {
+  const root = document.getElementById("lock-screen");
+  const shell = document.getElementById("app-shell");
+  if (lockClockTimer) { clearInterval(lockClockTimer); lockClockTimer = null; }
+  isScreenLockedUi = false;
+  if (shell) shell.classList.remove("is-locked");
+  if (!root) return;
+  if (instant) {
+    root.hidden = true;
+    root.innerHTML = "";
+    return;
+  }
+  root.classList.add("is-unlocking");
+  setTimeout(() => {
+    root.hidden = true;
+    root.classList.remove("is-unlocking");
+    root.innerHTML = "";
+  }, 420);
+}
+
+async function triggerScreenLock(reason = "Locked") {
+  if (isScreenLockedUi || !state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
+  try {
+    await fetch(`${getApiBase()}/api/auth/lock`, {
+      method: "POST",
+      headers: authHeaders(),
+      credentials: "include",
+    });
+  } catch { /* show lock overlay even if network blips */ }
+  state.authStatus.screen_locked = true;
+  showLockScreen(reason);
+}
+
+// Idle auto-lock watcher
+["pointerdown", "keydown", "mousemove", "scroll", "touchstart"].forEach(ev => {
+  window.addEventListener(ev, () => { lastActivityMs = Date.now(); }, { passive: true });
+});
+setInterval(() => {
+  if (isScreenLockedUi) return;
+  if (!state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
+  const mins = Number(state.vaultStatus?.auto_lock_minutes ?? state.authStatus?.auto_lock_minutes ?? 0);
+  if (mins > 0 && Date.now() - lastActivityMs >= mins * 60_000) {
+    triggerScreenLock(`Locked after ${mins} min idle`);
+  }
+}, 5000);
 
 loadAll();

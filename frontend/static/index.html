@@ -6,10 +6,11 @@
   <meta name="theme-color" content="#132b52">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <title>财序 · Finora — Local-First Encrypted Ledger</title>
-  <link rel="stylesheet" href="/cobalt.css?v=2.12.0">
+  <link rel="stylesheet" href="/cobalt.css?v=2.14.0">
 </head>
 <body>
   <div id="auth-root" hidden></div>
+  <div id="lock-screen" hidden aria-modal="true" role="dialog" aria-label="Screen locked"></div>
   <div class="app" id="app-shell">
     <aside class="sidebar" id="sidebar"></aside>
     <div class="content">
@@ -70,6 +71,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status"></div>
-  <script type="module" src="/app.js?v=2.12.0"></script>
+  <script type="module" src="/app.js?v=2.14.0"></script>
 </body>
 </html>
