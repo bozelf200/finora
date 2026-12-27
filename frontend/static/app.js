@@ -1075,11 +1075,50 @@ function renderDashboard() {
   const wTrip = (s.trip_spend / scale) * 100;
   const capLeft = (s.monthly_budget_cap / scale) * 100;
 
+  const buildSetupGuide = (forceShow = false) => {
+    if (!forceShow && localStorage.getItem("finora_setup_dismissed") === "1") return "";
+    const txDone = (s.transaction_count || 0) > 0 || (state.accountsList?.length || 0) > 0;
+    const prefsDone = localStorage.getItem("finora_prefs_reviewed") === "1" || (state.settings?.month_start_day || 1) !== 1;
+    const mfaDone = Boolean(state.authStatus?.mfa_enabled);
+    const backupDone = Boolean(state.backupStatus?.backup_public_key);
+    const items = [
+      { done: prefsDone, title: "Confirm currency & payday", sub: `${state.settings?.base_currency || "EUR"} · cycle day ${state.settings?.month_start_day || 1}`, nav: "general", cta: "Open" },
+      { done: txDone, title: "Add or import transactions", sub: "Upload a CSV statement or link a bank", nav: "accounts", cta: "Add" },
+      { done: mfaDone, title: "Turn on 2-step login (2FA)", sub: "Adds a 6-digit phone authenticator check", nav: "settings", cta: "Set up" },
+      { done: backupDone, title: "Save a backup recovery key", sub: "Protect against losing this computer", nav: "settings", cta: "Create" },
+    ];
+    const doneCount = items.filter(i => i.done).length;
+    if (!forceShow && doneCount === items.length) return "";
+    return `
+      <section class="setup-guide" aria-label="Setup guide">
+        <div class="setup-guide-head">
+          <div>
+            <strong>Setup guide <span class="tx-sub num" style="font-weight:500;margin-left:6px">${doneCount} of ${items.length} done</span></strong>
+            <div class="tx-sub">Quick steps to get started — skip anything you don't need yet.</div>
+          </div>
+          ${forceShow ? "" : `<button class="ctl sm ghost" type="button" id="btn-dismiss-guide">Dismiss</button>`}
+        </div>
+        <div class="setup-guide-bar"><i style="width:${(doneCount / items.length) * 100}%"></i></div>
+        <div class="setup-guide-list">
+          ${items.map((it, idx) => `<button type="button" class="setup-step ${it.done ? "done" : ""}" data-nav="${it.nav}">
+            <span class="setup-step-icon">${it.done ? "✓" : idx + 1}</span>
+            <span class="setup-step-text">
+              <strong>${esc(it.title)}</strong>
+              <small>${esc(it.sub)}</small>
+            </span>
+            <span class="setup-step-cta">${it.done ? "Done" : `${esc(it.cta)} →`}</span>
+          </button>`).join("")}
+        </div>
+      </section>
+    `;
+  };
+
   if (s.transaction_count === 0 && !state.wealth?.positions?.length && !state.wealth?.cash_accounts?.length) {
     return `
+      ${buildSetupGuide(true)}
       <div class="card onboarding">
-        <h2>Welcome to ${BRAND_NAME} (Rust · Encrypted)</h2>
-        <p>Your local SQLite ledger is initialized with AES-256-GCM encryption and zero hardcoded rules. Start by importing a CSV bank export, recording a transaction, or adding your cash/investment positions.</p>
+        <h2>Welcome to ${BRAND_NAME}</h2>
+        <p>Start by adding a transaction, importing a CSV export from your bank, or recording your current cash and investments.</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
           <button class="ctl primary" id="onb-add-tx" type="button">+ Add transaction</button>
           <button class="ctl" data-nav="accounts" type="button">Import CSV</button>
@@ -1125,7 +1164,10 @@ function renderDashboard() {
         <button class="text-link" data-nav="travel" type="button">Open Trips &amp; events →</button>
       </div>`;
 
+  const setupGuide = buildSetupGuide(false);
+
   return `
+    ${setupGuide}
     <div class="grid-3 kpi-grid" style="margin-bottom:18px">
       <div class="card kpi-card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows ${state.dateMode === "custom" ? "in range" : `in ${esc(state.month)}`}</div></div>
       <div class="card kpi-card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
@@ -1834,110 +1876,110 @@ function renderAccounts() {
   const runs = state.integrations?.recent_syncs || [];
   const pendingAccts = state.pendingBankAccounts?.pending || [];
   const localAccts = state.pendingBankAccounts?.local_accounts || [];
+  const activeConns = [];
+  if (eb.configured) activeConns.push({ id: "eb", title: "Enable Banking", sub: `Bank sync · ${eb.active_sessions || 0} active session(s)`, badge: "Connected" });
+  if (et.configured) activeConns.push({ id: "et", title: "eToro Portfolio", sub: `Read-only · ${et.environment || "real"}`, badge: "Connected" });
+
   return `
-    ${pendingAccts.length ? `<div class="card" style="margin-bottom:18px;border-color:#bfd4fa;background:var(--trip-soft)">
-      <h3>Confirm bank account mapping (${pendingAccts.length}) <span class="sub">Cross-source deduplication enabled</span></h3>
-      <p class="tx-sub" style="margin:0 0 10px">Match each discovered bank account to an existing local account (prevents duplicate CSV + bank rows), create a new account, or skip syncing it.</p>
-      <form id="eb-mapping-form" class="stack" style="gap:10px">
-        ${pendingAccts.map(p => `<div class="list-row" style="gap:10px;align-items:center;flex-wrap:wrap">
-          <div style="flex:1;min-width:200px">
-            <strong>${esc(p.aspsp_name || "Bank")} · ${esc(p.account_name)}</strong>
-            <div class="tx-sub">${esc(p.currency)} ${p.iban_masked ? `· ${esc(p.iban_masked)}` : ""} ${p.match_reason ? `· <span class="tag ok">Suggested: ${esc(p.match_reason)}</span>` : ""}</div>
-          </div>
-          <select class="select" data-map-uid="${esc(p.external_uid)}" style="min-width:240px">
-            ${localAccts.map(la => `<option value="link:${esc(la.id)}" ${p.suggested_account_id === la.id ? "selected" : ""}>Link to existing: ${esc(la.name)} (${esc(la.currency)})</option>`).join("")}
-            <option value="create" ${p.suggested_account_id ? "" : "selected"}>Create new account: ${esc(p.account_name)}</option>
-            <option value="skip">Skip (do not sync)</option>
-          </select>
-        </div>`).join("")}
-        <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
-          <button class="ctl sm primary" type="submit">Confirm mapping &amp; sync 90d</button>
+    <div class="settings-col">
+      ${pendingAccts.length ? `<div class="settings-sheet" style="background:var(--trip-soft)">
+        <div class="settings-head">
+          <h2>Confirm bank accounts (${pendingAccts.length})</h2>
+          <p class="tx-sub">Match each discovered bank account to an existing account so nothing gets duplicated.</p>
         </div>
-      </form>
-    </div>` : ""}
-    <div class="grid-2" style="margin-bottom:18px">
-      <div class="card">
-        <h3>Enable Banking (RS256 · AES-256-GCM) <span class="tag ${eb.configured ? "ok" : ""}">${eb.configured ? "Configured" : "Not set"}</span></h3>
-        <form id="eb-cred-form" class="stack" style="gap:9px;margin-bottom:12px">
-          <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
-          <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="2" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-            <button class="ctl sm primary" type="submit">Save encrypted</button>
-            <button class="ctl sm" id="eb-find-btn" type="button" ${eb.configured ? "" : "disabled"}>Find banks (NL)</button>
-            <input class="input" id="eb-date-from" type="date" value="${esc(state.ebBackfillDate)}" title="Optional backfill start date (default 90d)" style="height:30px;padding:0 8px;width:142px;min-width:0">
-            <button class="ctl sm" id="eb-sync-btn" type="button" ${eb.configured ? "" : "disabled"}>Sync</button>
+        <form id="eb-mapping-form" class="stack" style="gap:10px">
+          ${pendingAccts.map(p => `<div class="list-row" style="gap:10px;align-items:center;flex-wrap:wrap">
+            <div style="flex:1;min-width:200px">
+              <strong>${esc(p.aspsp_name || "Bank")} · ${esc(p.account_name)}</strong>
+              <div class="tx-sub">${esc(p.currency)} ${p.iban_masked ? `· ${esc(p.iban_masked)}` : ""} ${p.match_reason ? `· <span class="tag ok">Suggested: ${esc(p.match_reason)}</span>` : ""}</div>
+            </div>
+            <select class="select" data-map-uid="${esc(p.external_uid)}" style="min-width:240px">
+              ${localAccts.map(la => `<option value="link:${esc(la.id)}" ${p.suggested_account_id === la.id ? "selected" : ""}>Link to existing: ${esc(la.name)} (${esc(la.currency)})</option>`).join("")}
+              <option value="create" ${p.suggested_account_id ? "" : "selected"}>Create new account: ${esc(p.account_name)}</option>
+              <option value="skip">Skip (do not sync)</option>
+            </select>
+          </div>`).join("")}
+          <div style="display:flex;justify-content:flex-end;margin-top:4px">
+            <button class="ctl sm primary" type="submit">Confirm &amp; sync</button>
           </div>
         </form>
-        ${state.aspsps.length ? `<div class="inline-form" style="margin-bottom:0">
-          <select id="eb-bank-select" style="flex:1">${state.aspsps.map(b => `<option value="${esc(b.name)}|${esc(b.country)}">${esc(b.name)} (${esc(b.country)})</option>`).join("")}</select>
-          <button class="ctl sm primary" id="eb-auth-btn" type="button">Connect bank →</button>
-        </div>` : `<div class="tx-sub">Active sessions: ${eb.active_sessions || 0} · Redirect URL: <code>${esc(location.origin)}/callback</code></div>`}
-      </div>
+      </div>` : ""}
 
-      <div class="card">
-        <h3>eToro Read-Only Portfolio <span class="tag ${et.configured ? "ok" : ""}">${et.configured ? esc(et.environment) : "Not set"}</span></h3>
-        <form id="et-cred-form" class="stack" style="gap:9px">
-          <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
-          <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
-          <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+      <div class="settings-sheet">
+        <div class="settings-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+          <div>
+            <h2>Connected services</h2>
+            <p class="tx-sub">Add a bank, broker, or import a CSV statement whenever you need one.</p>
+          </div>
+          <button class="ctl sm primary" type="button" id="btn-add-connection">+ Add connection</button>
+        </div>
+
+        ${activeConns.length ? activeConns.map(c => `<div class="list-row" style="gap:10px;flex-wrap:wrap">
+          <div>
+            <strong>${esc(c.title)} <span class="tag ok" style="margin-left:6px">${esc(c.badge)}</span></strong>
+            <div class="tx-sub">${esc(c.sub)}</div>
+          </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="ctl sm primary" type="submit">Save encrypted</button>
-            <button class="ctl sm" id="et-sync-btn" type="button" ${et.configured ? "" : "disabled"}>Sync eToro now</button>
+            ${c.id === "eb" ? `<button class="ctl sm" id="eb-find-btn" type="button">Link bank</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
+            ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
           </div>
-        </form>
+        </div>`).join("") : `
+          <div class="guide-box" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <div>
+              <strong>No bank or broker linked yet</strong>
+              <p class="tx-sub" style="margin:3px 0 0">Most people start with a simple CSV export from their bank. You can connect automatically anytime.</p>
+            </div>
+            <button class="ctl sm" type="button" id="btn-quick-csv">Import CSV</button>
+          </div>
+        `}
+        ${state.aspsps.length ? `<div class="inline-form" style="margin-top:12px;margin-bottom:0">
+          <select id="eb-bank-select" style="flex:1">${state.aspsps.map(b => `<option value="${esc(b.name)}|${esc(b.country)}">${esc(b.name)} (${esc(b.country)})</option>`).join("")}</select>
+          <button class="ctl sm primary" id="eb-auth-btn" type="button">Continue to bank →</button>
+        </div>` : ""}
       </div>
-    </div>
 
-    <div class="grid-2" style="margin-bottom:18px">
-      <div class="card">
-        <h3>Auto-sync scheduler <span class="sub">Background Tokio loop (5m tick)</span></h3>
-        ${[
-          ["ecb_fx", "ECB FX rates", false],
-          ["enablebanking", "Enable Banking", true],
-          ["etoro", "eToro portfolio", false],
-        ].map(([prov, label, hasLookback]) => {
-          const cfg = state.integrations?.settings?.[prov] || { auto_sync_enabled: false, interval_minutes: 1440, lookback_days: hasLookback ? 90 : 0 };
-          return `<form class="sched-form list-row" data-sched-prov="${prov}" style="gap:8px;flex-wrap:wrap;align-items:center">
-            <label class="switch" style="color:var(--ink);min-width:140px"><input name="enabled" type="checkbox" ${cfg.auto_sync_enabled ? "checked" : ""}><strong>${label}</strong></label>
-            <label class="tx-sub" style="display:flex;align-items:center;gap:4px">Every <input class="input num" name="interval" type="number" min="5" max="10080" value="${cfg.interval_minutes}" style="width:74px;min-width:0;height:28px;padding:0 6px"> min</label>
-            ${hasLookback ? `<label class="tx-sub" style="display:flex;align-items:center;gap:4px">Lookback <input class="input num" name="lookback" type="number" min="7" max="365" value="${cfg.lookback_days || 90}" style="width:62px;min-width:0;height:28px;padding:0 6px"> d</label>` : ""}
-            <button class="ctl sm" type="submit">Save</button>
-          </form>`;
-        }).join("")}
-      </div>
-      <div class="card">
-        <h3>Connected accounts (${state.accountsList.length})</h3>
+      ${state.accountsList.length ? `<div class="settings-sheet">
+        <div class="settings-head">
+          <h2>Your accounts (${state.accountsList.length})</h2>
+          <p class="tx-sub">Rename, sync, or archive accounts you no longer use.</p>
+        </div>
         ${state.accountsList.map(a => `<div class="list-row" style="gap:8px;flex-wrap:wrap">
-          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:180px">
-            <input class="input" data-acct-name="${esc(a.id)}" value="${esc(a.name)}" style="height:28px;padding:0 8px;flex:1;min-width:110px">
+          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px">
+            <input class="input" data-acct-name="${esc(a.id)}" value="${esc(a.name)}" style="height:32px;padding:0 10px;flex:1;min-width:110px">
             <span class="tag ${a.is_active ? "" : "warn"}">${esc(a.provider)}${a.is_active ? "" : " · archived"}</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
-            <button class="ctl sm" data-acct-save="${esc(a.id)}" type="button">Rename</button>
+            <button class="ctl sm" data-acct-save="${esc(a.id)}" type="button">Save</button>
             ${a.provider === "enablebanking" && a.is_active ? `<button class="ctl sm" data-acct-sync="${esc(a.id)}" type="button">Sync</button>` : ""}
-            <button class="ctl sm ${a.is_active ? "ghost" : "primary"}" data-acct-archive="${esc(a.id)}" data-acct-next="${a.is_active ? "0" : "1"}" type="button">${a.is_active ? "Archive" : "Restore"}</button>
+            <button class="ctl sm ghost" data-acct-archive="${esc(a.id)}" data-acct-next="${a.is_active ? "0" : "1"}" type="button">${a.is_active ? "Archive" : "Restore"}</button>
           </div>
-        </div>`).join("") || `<p class="tx-sub">No accounts yet. Import a CSV or connect a bank.</p>`}
-      </div>
-    </div>
+        </div>`).join("")}
+      </div>` : ""}
 
-    <div class="grid-2">
-      <div class="card">
-        <h3>Idempotent CSV import <span class="sub">SHA-256 deduplicated · 10 MB max</span></h3>
-        <form id="csv-form" class="stack" style="gap:10px">
-          <label class="field">Account name<input id="csv-acct" value="Main Checking" required></label>
-          <label class="field">CSV file<input id="csv-file" type="file" accept=".csv,text/csv"></label>
-          <div style="display:flex;gap:8px">
-            <button class="ctl sm" id="csv-prev-btn" type="button">Preview CSV</button>
-            <button class="ctl sm primary" id="csv-commit-btn" type="button" ${state.csvPreview ? "" : "disabled"}>Commit import</button>
+      <details class="settings-adv">
+        <summary>Automatic updates &amp; sync history <span class="tx-sub">(${runs.length} recent)</span></summary>
+        <div class="settings-adv-body stack" style="gap:14px">
+          <div>
+            ${[
+              ["ecb_fx", "Exchange rates (ECB)", false],
+              ["enablebanking", "Enable Banking", true],
+              ["etoro", "eToro portfolio", false],
+            ].map(([prov, label, hasLookback]) => {
+              const cfg = state.integrations?.settings?.[prov] || { auto_sync_enabled: false, interval_minutes: 1440, lookback_days: hasLookback ? 90 : 0 };
+              return `<form class="sched-form list-row" data-sched-prov="${prov}" style="gap:8px;flex-wrap:wrap;align-items:center">
+                <label class="switch" style="color:var(--ink);min-width:170px"><input name="enabled" type="checkbox" ${cfg.auto_sync_enabled ? "checked" : ""}><strong>${label}</strong></label>
+                <label class="tx-sub" style="display:flex;align-items:center;gap:4px">Every <input class="input num" name="interval" type="number" min="5" max="10080" value="${cfg.interval_minutes}" style="width:74px;min-width:0;height:28px;padding:0 6px"> min</label>
+                ${hasLookback ? `<label class="tx-sub" style="display:flex;align-items:center;gap:4px">Lookback <input class="input num" name="lookback" type="number" min="7" max="365" value="${cfg.lookback_days || 90}" style="width:62px;min-width:0;height:28px;padding:0 6px"> d</label>` : ""}
+                <button class="ctl sm" type="submit">Save</button>
+              </form>`;
+            }).join("")}
           </div>
-        </form>
-        ${state.csvPreview ? `<div class="banner" style="margin-top:12px;margin-bottom:0"><strong>${state.csvPreview.transaction_count} rows</strong> (${esc(state.csvPreview.date_from)} → ${esc(state.csvPreview.date_to)}) · In ${fmt(state.csvPreview.total_inflow)} / Out ${fmt(state.csvPreview.total_outflow)}</div>` : ""}
-      </div>
-      <div class="card">
-        <h3>Recent sync history</h3>
-        ${runs.map(r => `<div class="list-row"><div><strong>${esc(r.provider)}</strong> <span class="tx-sub">· ${esc(r.detail)}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No bank or broker sync runs yet.</p>`}
-      </div>
+          <div style="border-top:1px solid var(--line-soft);padding-top:10px">
+            <strong style="display:block;margin-bottom:6px">Recent sync history</strong>
+            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc(r.provider)}</strong> <span class="tx-sub">· ${esc(r.detail)}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
+          </div>
+        </div>
+      </details>
     </div>
   `;
 }
@@ -1987,19 +2029,45 @@ function renderCategorySettings() {
   `;
 }
 
+const AI_LABELS = {
+  openai: ["OpenAI", "GPT models via OpenAI"],
+  gemini: ["Google Gemini", "Fast, low-cost summaries"],
+  deepseek: ["DeepSeek", "Affordable reasoning models"],
+  openrouter: ["OpenRouter", "One key for many models"],
+  local: ["Local model", "Ollama / LM Studio / MLX on this device"],
+};
+
 function renderAiSettings() {
+  const configured = (state.aiStatus?.providers || []).filter(p => p.is_enabled || p.has_saved_key);
   return `
-    <div class="banner">All AI API keys are encrypted at rest with <strong>AES-256-GCM (AAD-bound)</strong>. Prompts strictly receive aggregated financial summaries only.</div>
-    <div class="grid-2">
-      ${state.aiStatus.providers.map(p => `<form class="card ai-prov-form" data-prov="${esc(p.id)}">
-        <h3>${esc(p.id.toUpperCase())} <label class="switch"><input name="enabled" type="checkbox" ${p.is_enabled ? "checked" : ""}> Enabled</label></h3>
-        <div class="stack" style="gap:10px">
-          <label class="field">Model<input name="model" value="${esc(p.model)}" required></label>
-          <label class="field">Endpoint<input name="endpoint" value="${esc(p.endpoint)}" required></label>
-          ${p.requires_api_key ? `<label class="field">API Key (${p.has_saved_key ? `Saved: ${esc(p.masked_key)}` : "Not set"})<input name="api_key" type="password" placeholder="Leave blank to keep saved key"></label>` : ""}
-          <button class="ctl sm primary" type="submit">Save encrypted</button>
+    <div class="settings-col">
+      <div class="settings-sheet">
+        <div class="settings-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
+          <div style="flex:1;min-width:220px">
+            <h2>AI assistants</h2>
+            <p class="tx-sub">Optional. Finora only ever shares summarized totals — never your raw transactions, merchant names, or account numbers.</p>
+          </div>
+          <button class="ctl sm primary" type="button" id="btn-add-ai" style="flex:0 0 auto;white-space:nowrap">+ Add AI assistant</button>
         </div>
-      </form>`).join("")}
+
+        ${configured.length ? configured.map(p => {
+          const [title] = AI_LABELS[p.id] || [p.id.toUpperCase(), ""];
+          return `<div class="list-row" style="gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>${esc(title)} <span class="tag ${p.is_enabled ? "ok" : ""}" style="margin-left:6px">${p.is_enabled ? "Active" : "Paused"}</span></strong>
+              <div class="tx-sub">${esc(p.model)}${p.has_saved_key ? ` · key ${esc(p.masked_key)}` : ""}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="ctl sm" type="button" data-ai-edit="${esc(p.id)}">Edit</button>
+            </div>
+          </div>`;
+        }).join("") : `
+          <div class="guide-box">
+            <strong>No AI assistant added yet</strong>
+            <p class="tx-sub" style="margin:3px 0 0">You do not need AI to track budgets, savings goals, or charts. Add one later if you want plain-language spending summaries.</p>
+          </div>
+        `}
+      </div>
     </div>
   `;
 }
@@ -2043,53 +2111,63 @@ function renderDevicesSettings() {
   return `
     <div class="settings-col">
       <div class="settings-sheet">
-        <div class="settings-head">
-          <h2>Connect your phone or tablet
-            ${ns ? `<span class="tag ${active ? (ns.tls_enabled ? "ok" : "warn") : ""}">${active ? (ns.tls_enabled ? "Ready to pair (HTTPS)" : "Open (HTTP)") : "Off (this computer only)"}</span>` : ""}
-          </h2>
-          <p class="tx-sub">Your data stays on this computer. Turn on sharing below only when you want the Finora mobile app to sync with it.</p>
+        <div class="settings-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap">
+          <div>
+            <h2>Devices
+              ${ns ? `<span class="tag ${active ? (ns.tls_enabled ? "ok" : "warn") : ""}">${active ? (ns.tls_enabled ? "Sharing on (HTTPS)" : "Sharing on (HTTP)") : "This computer only"}</span>` : ""}
+            </h2>
+            <p class="tx-sub">By default everything stays on this computer. Pair a phone or tablet only when you want to sync on the go.</p>
+          </div>
+          <button class="ctl sm primary" type="button" id="btn-pair-device-modal">${active ? "Show pairing QR" : "+ Pair device"}</button>
         </div>
 
-        <div class="guide-steps" aria-label="How device pairing works">
-          <div class="guide-step"><span>1</span><div><strong>Turn on phone access</strong><div class="tx-sub">Requires an account login first.</div></div></div>
-          <div class="guide-step"><span>2</span><div><strong>Join same Wi-Fi</strong><div class="tx-sub">Or use Tailscale away from home.</div></div></div>
-          <div class="guide-step"><span>3</span><div><strong>Scan QR code</strong><div class="tx-sub">Opens directly in the phone app.</div></div></div>
-        </div>
-
-        ${ns ? `<form id="lan-settings-form" class="stack" style="gap:14px;margin-top:16px">
-          <label class="switch"><input type="checkbox" name="lan_enabled" ${ns.lan_enabled ? "checked" : ""}> Allow phones &amp; tablets on my Wi-Fi to connect</label>
-          <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
-            <label class="switch"><input type="checkbox" name="tls_enabled" ${ns.tls_enabled ? "checked" : ""}> Encrypt connection (HTTPS · recommended)</label>
-            <label class="tx-sub" style="display:flex;align-items:center;gap:6px">Port
-              <input class="input" name="port" type="number" min="1024" max="65535" value="${ns.port}" style="width:94px">
-            </label>
+        ${active ? `
+          <div class="list-row" style="gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>Wi-Fi pairing active</strong>
+              <div class="tx-sub">Address: <code>${esc(ns.url)}</code> · ${ns.tls_enabled ? "Encrypted HTTPS" : "Plain HTTP (Tailscale only)"}</div>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="ctl sm" id="ws-pair-qr-btn" type="button">Show QR</button>
+              <button class="ctl sm ghost" id="btn-stop-lan" type="button">Turn off</button>
+            </div>
           </div>
-          ${ns.lan_enabled && !ns.tls_enabled ? `<div class="banner warn">Unencrypted HTTP should only be used inside Tailscale, WireGuard, or a trusted home proxy — never on public Wi-Fi.</div>` : ""}
-          ${!ns.auth_configured ? `<div class="banner warn">Create an account in <button class="text-link" type="button" data-nav="settings">Security</button> first before opening phone access.</div>` : ""}
-          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-            <button class="ctl ${active ? "" : "primary"}" type="submit">${ns.lan_enabled ? "Save changes" : "Turn on & save"}</button>
-            <button class="ctl ${active ? "primary" : ""}" id="ws-pair-qr-btn" type="button">Show pairing QR</button>
+        ` : `
+          <div class="guide-box">
+            <strong>No extra devices paired yet</strong>
+            <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Pair device</strong> when you want to connect the Finora mobile app over your home Wi-Fi or Tailscale.</p>
           </div>
-          ${active ? `<div class="settings-kv">
-            <span class="tx-sub">Address on your Wi-Fi</span><code>${esc(ns.url)}</code>
-          </div>` : ""}
-        </form>` : `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:12px">
-          <button class="ctl primary" id="ws-pair-qr-btn" type="button">Show pairing QR</button>
-        </div>`}
+        `}
       </div>
 
       <details class="settings-adv">
-        <summary>Advanced: connect this app to a different host</summary>
-        <div class="settings-adv-body">
-          <p class="tx-sub" style="margin:0 0 10px">Only needed on the mobile app or when connecting to a Finora instance running on another computer or NAS.</p>
-          <form id="ws-conn-form" class="inline-form" style="margin-bottom:8px">
-            <input name="base" type="url" placeholder="Same origin (this device)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
-            <input name="token" type="password" placeholder="Optional API token" value="${esc(getApiToken())}" style="flex:1;min-width:160px">
-            <button class="ctl sm" type="submit">Connect</button>
-            <button class="ctl sm ghost" id="ws-conn-clear" type="button">Use local</button>
-          </form>
-          ${ns?.tls_cert_fingerprint ? `<div class="tx-sub" style="margin-top:6px">TLS certificate fingerprint: <code style="font-size:11.5px;word-break:break-all">${esc(ns.tls_cert_fingerprint)}</code></div>` : ""}
-          <div class="tx-sub" style="margin-top:6px">Active endpoint: <code>${esc(getApiBase() || location.origin)}</code> · Mac shortcuts: <code>⌘1–⌘5</code> switch tabs, <code>⌘N</code> add transaction, <code>⌘R</code> sync.</div>
+        <summary>Advanced: port, encryption &amp; connecting to another host</summary>
+        <div class="settings-adv-body stack" style="gap:16px">
+          ${ns ? `<form id="lan-settings-form" class="stack" style="gap:10px">
+            <strong style="display:block">Phone access settings</strong>
+            <label class="switch"><input type="checkbox" name="lan_enabled" ${ns.lan_enabled ? "checked" : ""}> Allow phones &amp; tablets on my Wi-Fi to connect</label>
+            <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
+              <label class="switch"><input type="checkbox" name="tls_enabled" ${ns.tls_enabled ? "checked" : ""}> Encrypt connection (HTTPS · recommended)</label>
+              <label class="tx-sub" style="display:flex;align-items:center;gap:6px">Port
+                <input class="input" name="port" type="number" min="1024" max="65535" value="${ns.port}" style="width:94px">
+              </label>
+            </div>
+            ${ns.lan_enabled && !ns.tls_enabled ? `<div class="banner warn">Unencrypted HTTP should only be used inside Tailscale, WireGuard, or a trusted home proxy.</div>` : ""}
+            ${!ns.auth_configured ? `<div class="banner warn">Create an account in <button class="text-link" type="button" data-nav="settings">Security</button> first before opening phone access.</div>` : ""}
+            <div><button class="ctl sm" type="submit">Save &amp; apply</button></div>
+            ${ns.tls_cert_fingerprint ? `<div class="tx-sub">TLS certificate fingerprint: <code style="font-size:11.5px;word-break:break-all">${esc(ns.tls_cert_fingerprint)}</code></div>` : ""}
+          </form>` : ""}
+          <div style="${ns ? "border-top:1px solid var(--line-soft);padding-top:12px" : ""}">
+            <strong style="display:block;margin-bottom:6px">Connect this app to a different host</strong>
+            <p class="tx-sub" style="margin:0 0 8px">Only needed on the mobile app or when syncing with Finora on a NAS or another computer.</p>
+            <form id="ws-conn-form" class="inline-form" style="margin-bottom:8px">
+              <input name="base" type="url" placeholder="Same origin (this device)" value="${esc(getApiBase())}" style="flex:1;min-width:200px">
+              <input name="token" type="password" placeholder="Optional API token" value="${esc(getApiToken())}" style="flex:1;min-width:160px">
+              <button class="ctl sm" type="submit">Connect</button>
+              <button class="ctl sm ghost" id="ws-conn-clear" type="button">Use local</button>
+            </form>
+            <div class="tx-sub">Active endpoint: <code>${esc(getApiBase() || location.origin)}</code> · Mac shortcuts: <code>⌘1–⌘5</code> workspaces, <code>⌘N</code> add tx, <code>⌘R</code> sync.</div>
+          </div>
         </div>
       </details>
     </div>
@@ -2676,6 +2754,12 @@ function bindEvents() {
     };
   });
 
+  const dismissGuide = document.getElementById("btn-dismiss-guide");
+  if (dismissGuide) dismissGuide.onclick = () => {
+    localStorage.setItem("finora_setup_dismissed", "1");
+    render();
+  };
+
   /* Savings goals */
   const openGoalModal = (existing = null) => openActionDialog(
     existing ? "Edit savings goal" : "New savings goal",
@@ -2857,6 +2941,250 @@ function bindEvents() {
       closeActionDialog(); toast("Investment event saved"); await loadAll();
     };
   });
+
+  /* Add-on-demand Connections modals (CSV / Enable Banking / eToro) */
+  const openCsvModal = () => openActionDialog(
+    "Import CSV statement",
+    "Duplicates are skipped automatically using SHA-256 fingerprints",
+    `<form id="m-csv-form" class="stack" style="gap:12px">
+      <label class="field">Account name<input id="m-csv-acct" value="Main Checking" required></label>
+      <label class="field">CSV file<input id="m-csv-file" type="file" accept=".csv,text/csv" required></label>
+      <div id="m-csv-preview"></div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+        <button class="ctl" type="button" id="m-csv-prev-btn">Preview</button>
+        <button class="ctl primary" type="submit" id="m-csv-commit-btn" disabled>Import rows</button>
+      </div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      let csvText = "", csvName = "";
+      const fileEl = document.getElementById("m-csv-file");
+      const prevBtn = document.getElementById("m-csv-prev-btn");
+      const commitBtn = document.getElementById("m-csv-commit-btn");
+      const prevBox = document.getElementById("m-csv-preview");
+      fileEl.onchange = async () => {
+        const f = fileEl.files[0]; if (!f) return;
+        csvName = f.name; csvText = await f.text();
+        commitBtn.disabled = true; prevBox.innerHTML = "";
+      };
+      prevBtn.onclick = async () => {
+        try {
+          if (!csvText) { const f = fileEl.files[0]; if (!f) return toast("Choose a CSV file first"); csvName = f.name; csvText = await f.text(); }
+          const r = await api("/api/imports/csv/preview", { method: "POST", body: JSON.stringify({ csv_content: csvText, account_name: document.getElementById("m-csv-acct").value }) });
+          prevBox.innerHTML = `<div class="banner" style="margin:0"><strong>${r.transaction_count} rows</strong> (${esc(r.date_from)} → ${esc(r.date_to)}) · In ${fmt(r.total_inflow)} / Out ${fmt(r.total_outflow)}</div>`;
+          commitBtn.disabled = false;
+        } catch (err) { toast(err.message); }
+      };
+      document.getElementById("m-csv-form").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          const r = await api("/api/imports/csv/commit", { method: "POST", body: JSON.stringify({ csv_content: csvText, account_name: document.getElementById("m-csv-acct").value, filename: csvName }) });
+          closeActionDialog(); toast(`Imported ${r.inserted} rows (${r.skipped_duplicates} skipped)`); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  const openEbModal = () => {
+    const eb = state.integrations?.enable_banking || {};
+    openActionDialog("Enable Banking", "Direct EU bank sync (credentials stored encrypted on this device)", `
+      <form id="m-eb-form" class="stack" style="gap:10px">
+        <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
+        <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="4" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
+        <div class="tx-sub">Redirect URL: <code>${esc(location.origin)}/callback</code></div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl primary" type="submit">Save connection</button>
+        </div>
+      </form>`, () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("m-eb-form").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await api("/api/credentials/enablebanking", { method: "PUT", body: JSON.stringify({ application_id: e.target.app_id.value || null, private_key_pem: e.target.pem.value || null }) });
+          closeActionDialog(); toast("Enable Banking saved"); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    });
+  };
+  const openEtModal = () => {
+    const et = state.integrations?.etoro || {};
+    openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
+      <form id="m-et-form" class="stack" style="gap:10px">
+        <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
+        <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
+        <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl primary" type="submit">Save connection</button>
+        </div>
+      </form>`, () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("m-et-form").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: e.target.env.value, public_key: e.target.pub.value || null, user_key: e.target.sec.value || null }) });
+          closeActionDialog(); toast("eToro saved"); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    });
+  };
+  const btnAddConn = document.getElementById("btn-add-connection");
+  if (btnAddConn) btnAddConn.onclick = () => openActionDialog(
+    "Add a connection",
+    "Choose how you want to bring transactions or holdings into Finora",
+    `<div class="stack" style="gap:10px">
+      <button type="button" class="event-card" id="pick-conn-csv" style="text-align:left;padding:12px 14px">
+        <strong>Import CSV statement</strong>
+        <div class="tx-sub">Recommended — upload an export from any bank in seconds</div>
+      </button>
+      <button type="button" class="event-card" id="pick-conn-eb" style="text-align:left;padding:12px 14px">
+        <strong>Bank sync (Enable Banking)</strong>
+        <div class="tx-sub">Automatic European bank sync using your own developer key</div>
+      </button>
+      <button type="button" class="event-card" id="pick-conn-et" style="text-align:left;padding:12px 14px">
+        <strong>eToro portfolio (read-only)</strong>
+        <div class="tx-sub">Sync stock, ETF, and crypto holdings</div>
+      </button>
+    </div>`,
+    () => {
+      document.getElementById("pick-conn-csv").onclick = openCsvModal;
+      document.getElementById("pick-conn-eb").onclick = openEbModal;
+      document.getElementById("pick-conn-et").onclick = openEtModal;
+    },
+  );
+  const btnQuickCsv = document.getElementById("btn-quick-csv");
+  if (btnQuickCsv) btnQuickCsv.onclick = openCsvModal;
+  const btnEditEb = document.getElementById("btn-edit-eb");
+  if (btnEditEb) btnEditEb.onclick = openEbModal;
+  const btnEditEt = document.getElementById("btn-edit-et");
+  if (btnEditEt) btnEditEt.onclick = openEtModal;
+
+  /* Add-on-demand AI assistant modal */
+  const openAiProviderModal = p => {
+    const [title, desc] = AI_LABELS[p.id] || [p.id.toUpperCase(), ""];
+    openActionDialog(title, desc || "Only summarized totals are ever shared", `
+      <form id="m-ai-form" class="stack" style="gap:10px">
+        <label class="switch"><input name="enabled" type="checkbox" ${p.is_enabled || !p.has_saved_key ? "checked" : ""}> Active</label>
+        ${p.requires_api_key ? `<label class="field">API Key ${p.has_saved_key ? `(Saved: ${esc(p.masked_key)})` : ""}<input name="api_key" type="password" placeholder="${p.has_saved_key ? "Leave blank to keep saved key" : "Paste your API key"}" ${p.has_saved_key ? "" : "required"} autofocus></label>` : ""}
+        <details class="auth-adv">
+          <summary>Advanced: model &amp; endpoint</summary>
+          <div class="stack" style="gap:8px;margin-top:8px">
+            <label class="field">Model<input name="model" value="${esc(p.model)}" required></label>
+            <label class="field">Endpoint<input name="endpoint" value="${esc(p.endpoint)}" required></label>
+          </div>
+        </details>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl primary" type="submit">Save assistant</button>
+        </div>
+      </form>`, () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("m-ai-form").onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          await api(`/api/ai/providers/${encodeURIComponent(p.id)}`, {
+            method: "PUT",
+            body: JSON.stringify({
+              model: f.model.value,
+              endpoint: f.endpoint.value,
+              is_enabled: f.enabled.checked,
+              api_key: f.api_key?.value || null,
+            }),
+          });
+          closeActionDialog(); toast(`${title} saved`); await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    });
+  };
+  const btnAddAi = document.getElementById("btn-add-ai");
+  if (btnAddAi) btnAddAi.onclick = () => openActionDialog(
+    "Add an AI assistant",
+    "Optional — pick a provider to unlock spending summaries",
+    `<div class="stack" style="gap:8px">
+      ${(state.aiStatus?.providers || []).map(p => {
+        const [title, desc] = AI_LABELS[p.id] || [p.id.toUpperCase(), ""];
+        return `<button type="button" class="event-card" data-pick-ai="${esc(p.id)}" style="text-align:left;padding:11px 14px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>${esc(title)}</strong>
+            ${p.is_enabled ? `<span class="tag ok">Active</span>` : (p.has_saved_key ? `<span class="tag">Saved</span>` : "")}
+          </div>
+          <div class="tx-sub">${esc(desc)}</div>
+        </button>`;
+      }).join("")}
+    </div>`,
+    () => {
+      document.querySelectorAll("[data-pick-ai]").forEach(b => {
+        b.onclick = () => {
+          const p = (state.aiStatus?.providers || []).find(x => x.id === b.dataset.pickAi);
+          if (p) openAiProviderModal(p);
+        };
+      });
+    },
+  );
+  document.querySelectorAll("[data-ai-edit]").forEach(b => {
+    b.onclick = () => {
+      const p = (state.aiStatus?.providers || []).find(x => x.id === b.dataset.aiEdit);
+      if (p) openAiProviderModal(p);
+    };
+  });
+
+  /* Add-on-demand Device Pairing modal */
+  const btnPairModal = document.getElementById("btn-pair-device-modal");
+  if (btnPairModal) btnPairModal.onclick = async () => {
+    const ns = state.networkStatus;
+    if (!ns || ns.lan_running) {
+      document.getElementById("ws-pair-qr-btn")?.click();
+      return;
+    }
+    if (!ns.auth_configured) {
+      toast("Create an account in Security first");
+      return;
+    }
+    openActionDialog(
+      "Pair a phone or tablet",
+      "3 quick steps — encrypted over your home Wi-Fi or Tailscale",
+      `<div class="stack" style="gap:12px">
+        <div class="guide-steps" style="grid-template-columns:1fr;gap:10px">
+          <div class="guide-step"><span>1</span><div><strong>Turn on encrypted sharing (HTTPS)</strong><div class="tx-sub">Opens port ${ns.port} on your Wi-Fi only (your Mac app stays on loopback).</div></div></div>
+          <div class="guide-step"><span>2</span><div><strong>Join the same Wi-Fi</strong><div class="tx-sub">Or use Tailscale when away from home.</div></div></div>
+          <div class="guide-step"><span>3</span><div><strong>Scan the QR code</strong><div class="tx-sub">Pairs automatically with the Finora mobile app.</div></div></div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl primary" type="button" id="m-enable-lan">Turn on &amp; show QR</button>
+        </div>
+      </div>`,
+      () => {
+        document.getElementById("ad-cancel").onclick = closeActionDialog;
+        document.getElementById("m-enable-lan").onclick = async () => {
+          try {
+            const res = await api("/api/network/settings", {
+              method: "PUT",
+              body: JSON.stringify({ lan_enabled: true, tls_enabled: true, port: ns.port }),
+            });
+            state.networkStatus = res;
+            closeActionDialog();
+            render();
+            document.getElementById("ws-pair-qr-btn")?.click();
+          } catch (err) { toast(err.message); }
+        };
+      },
+    );
+  };
+  const btnStopLan = document.getElementById("btn-stop-lan");
+  if (btnStopLan) btnStopLan.onclick = async () => {
+    try {
+      const res = await api("/api/network/settings", {
+        method: "PUT",
+        body: JSON.stringify({ lan_enabled: false, tls_enabled: state.networkStatus?.tls_enabled ?? true, port: state.networkStatus?.port || 17421 }),
+      });
+      state.networkStatus = res;
+      toast("Phone sharing turned off");
+      render();
+    } catch (err) { toast(err.message); }
+  };
 
   /* Direct Integrations: Enable Banking & eToro */
   const ebMapForm = document.getElementById("eb-mapping-form");
@@ -3059,8 +3387,11 @@ function bindEvents() {
   const wsForm = document.getElementById("ws-settings-form");
   if (wsForm) wsForm.onsubmit = async e => {
     e.preventDefault();
-    await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: wsForm.elements.base.value, month_start_day: Number(wsForm.elements.start.value), recurring_tolerance_pct: Number(wsForm.elements.tol.value) }) });
-    toast("Preferences saved"); await loadAll();
+    try {
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: wsForm.elements.base.value.toUpperCase(), month_start_day: Number(wsForm.elements.start.value), recurring_tolerance_pct: Number(wsForm.elements.tol.value) }) });
+      localStorage.setItem("finora_prefs_reviewed", "1");
+      toast("Preferences saved"); await loadAll();
+    } catch (err) { toast(err.message); }
   };
 
   const authSetup = document.getElementById("auth-setup-form");
