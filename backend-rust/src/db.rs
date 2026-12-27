@@ -265,6 +265,14 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             detail TEXT NOT NULL DEFAULT '',
             finished_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        CREATE TABLE IF NOT EXISTS integration_settings (
+            provider TEXT PRIMARY KEY,
+            auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+            interval_minutes INTEGER NOT NULL DEFAULT 1440,
+            lookback_days INTEGER NOT NULL DEFAULT 90,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         "#,
     )?;
 

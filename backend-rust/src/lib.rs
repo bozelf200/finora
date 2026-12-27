@@ -8,4 +8,6 @@ pub mod error;
 pub mod integrations;
 pub mod routes;
 pub mod rules;
+pub mod scheduler;
+pub mod trip_report;
 pub mod wealth;

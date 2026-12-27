@@ -16,6 +16,9 @@ Your ledger stays on your machine. Sensitive credentials and API keys are encryp
   - Passphrase-encrypted `.fosbak` SQLite backups with SHA-256 & schema verification before atomic restore.
   - Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, optional constant-time Bearer token auth (`FINANCE_API_TOKEN`), and `127.0.0.1` default binding.
 - **Idempotent CSV import:** preview and SHA-256 deduplicated import.
+- **Direct connectors & background scheduler:** pure-Rust Enable Banking RS256 OAuth + initial 90-day sync + custom backfill `date_from`, eToro read-only portfolio sync, per-integration auto-sync scheduler (`ecb_fx`, `enablebanking`, `etoro`), unified **Sync all**, and account rename / archive / single-account sync.
+- **Trip PDF reports:** dependency-free Cobalt-styled `GET /api/events/:id/report.pdf` summary export.
+- **Refund & reimbursement linking:** automatic candidate matching plus manual purchase lookup and unlink from the transaction drawer.
 - **Privacy-aware AI:** encrypted provider keys (OpenAI, Gemini, OpenRouter, DeepSeek, local OpenAI-compatible) and strictly aggregated summaries.
 
 ## Quick Start
@@ -46,11 +49,23 @@ Docker publishes to `127.0.0.1:3000` by default and runs as non-root user `finan
 ## Repository Layout
 
 ```text
-backend-rust/     Rust API, AEAD crypto, SQLite schema, CSV import, wealth & tax engine
+backend-rust/     Rust API, AEAD crypto, SQLite schema, scheduler, PDF generator, CSV import, wealth & tax engine
 frontend/static/  Cobalt Studio responsive web client (CSP-clean, zero dependencies)
 docs/             Product requirements and design notes
 data/             Local runtime database & master key (ignored by Git)
 ```
+
+## TODO
+
+Planned and remaining unmigrated items:
+
+- **AI Copilot live integration:** live chat Q&A (`POST /api/ai/ask`), AI merchant category suggestions & batch apply (`POST /api/ai/category-suggestions`, `POST /api/review/category-suggestions/apply`), AI recurring charge review (`POST /api/ai/recurring-review`), and provider model list refresh (`GET /api/ai/providers/:id/models`).
+- **Broker yearly tax statement importers:** dedicated parsers for eToro XLSX/CSV account statements, Interactive Brokers (IBKR) Activity Flex Query XML/CSV, and DEGIRO / Trade Republic CSV exports feeding `investment_events`.
+- **Merchant-grouped review queue:** group uncategorized transactions by merchant for faster one-click categorization and rule creation.
+- **Monthly-scoped historical budgets:** store budget caps per month (`budget_month`) and add historical average budget suggestions.
+- **Backend transaction pagination:** server-side `limit`/`offset` pagination for large multi-year ledgers.
+- **ECB historical FX backfill:** 90-day and full historical ECB XML reference rates (`eurofxref-hist-90d.xml` / `eurofxref-hist.xml`) for accurate trade-date FX valuation.
+- **Multi-user authentication:** optional user accounts and session management for shared/remote deployments.
 
 ## License
 

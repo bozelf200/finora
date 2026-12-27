@@ -11,6 +11,8 @@ use crate::integrations::{
     replace_etoro_positions, store_eb_balance, store_eb_session, store_eb_transactions,
 };
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
+use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
+use crate::trip_report::generate_trip_pdf;
 use crate::wealth::{
     compute_yearly_tax_summary, fetch_ecb_xml, record_net_worth_snapshot, store_ecb_xml,
     wealth_dashboard,
@@ -56,12 +58,19 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/transactions", get(list_transactions).post(create_transaction))
         .route("/transactions/:id", put(update_transaction).delete(delete_transaction))
         .route("/transactions/:id/splits", put(set_transaction_splits))
+        // Accounts management
+        .route("/accounts", get(list_accounts))
+        .route("/accounts/:id", put(rename_account))
+        .route("/accounts/:id/archive", post(archive_account))
+        .route("/accounts/:id/sync", post(sync_single_account))
         // Transfers & Refunds (generic symmetry matching — zero bank hacks)
         .route("/transfers/candidates", get(transfer_candidates))
         .route("/transfers/confirm", post(confirm_transfer))
         .route("/refunds/candidates", get(refund_candidates))
         .route("/refunds/confirm", post(confirm_refund))
         .route("/refunds/reject", post(reject_refund))
+        .route("/refunds/unlink", post(unlink_refund))
+        .route("/reimbursements/purchases", get(list_reimbursement_purchases))
         // Rules (purely user-defined + preview hit count)
         .route("/rules", get(list_rules))
         .route("/rules/merchant", post(create_merchant_rule))
@@ -74,6 +83,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/events/:id", get(get_event_detail).delete(delete_event))
         .route("/events/:id/complete", post(complete_event))
         .route("/events/:id/transactions", put(set_event_transactions))
+        .route("/events/:id/report.pdf", get(download_event_pdf))
         // P0 Wealth: Holdings, Liabilities, Targets, Stacked History, FX, Tax Statements
         .route("/wealth", get(get_wealth))
         .route("/wealth/positions", post(create_position))
@@ -98,8 +108,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // CSV Import
         .route("/imports/csv/preview", post(csv_preview))
         .route("/imports/csv/commit", post(csv_commit))
-        // Direct Integrations (Enable Banking RS256 + eToro Read-Only)
+        // Direct Integrations (Enable Banking RS256 + eToro Read-Only + Scheduler)
         .route("/integrations/status", get(get_integrations_status))
+        .route("/integrations/settings", get(get_integration_settings))
+        .route("/integrations/settings/:provider", put(update_integration_settings))
+        .route("/integrations/sync-all", post(sync_all_integrations))
         .route("/integrations/enable-banking/aspsps", get(eb_aspsps))
         .route("/integrations/enable-banking/authorize", post(eb_authorize))
         .route("/integrations/enable-banking/sync", post(eb_sync))
@@ -651,6 +664,7 @@ struct UpdateTxInput {
     category_id: Option<String>,
     event_id: Option<Option<i64>>,
     is_recurring: Option<bool>,
+    refund_of_transaction_id: Option<Option<i64>>,
 }
 
 async fn update_transaction(
@@ -679,6 +693,21 @@ async fn update_transaction(
     }
     if let Some(rec) = p.is_recurring {
         conn.execute("UPDATE transactions SET is_recurring = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![if rec { 1 } else { 0 }, id])?;
+    }
+    if let Some(refund_opt) = p.refund_of_transaction_id {
+        if let Some(pid) = refund_opt {
+            if pid == id {
+                return Err(AppError::bad_request("A transaction cannot be linked as a refund of itself"));
+            }
+            let exists: i64 = conn.query_row("SELECT COUNT(*) FROM transactions WHERE id = ?1", [pid], |r| r.get(0))?;
+            if exists == 0 {
+                return Err(AppError::not_found("Target purchase transaction not found"));
+            }
+        }
+        conn.execute(
+            "UPDATE transactions SET refund_of_transaction_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            params![refund_opt, id],
+        )?;
     }
     Ok(Json(json!({ "id": id, "updated": true, "outside_trip_dates": outside_trip_dates })))
 }
@@ -829,6 +858,184 @@ async fn reject_refund(State(state): State<Arc<AppState>>, Json(p): Json<RefundP
     let conn = state.conn()?;
     conn.execute("INSERT OR IGNORE INTO rejected_refund_pairs(refund_id, purchase_id) VALUES (?1, ?2)", params![p.refund_id, p.purchase_id])?;
     Ok(Json(json!({ "rejected": true })))
+}
+
+#[derive(Deserialize)]
+struct RefundUnlinkInput {
+    refund_id: i64,
+}
+
+async fn unlink_refund(State(state): State<Arc<AppState>>, Json(p): Json<RefundUnlinkInput>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let updated = conn.execute(
+        "UPDATE transactions SET refund_of_transaction_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+        params![p.refund_id],
+    )?;
+    if updated == 0 {
+        return Err(AppError::not_found("Transaction not found"));
+    }
+    Ok(Json(json!({ "unlinked": true, "refund_id": p.refund_id })))
+}
+
+async fn list_reimbursement_purchases(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let search = q
+        .get("search")
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{s}%"));
+    let account_id = q
+        .get("account_id")
+        .filter(|s| !s.is_empty() && *s != "all")
+        .cloned();
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.booked_at, t.merchant_name, t.note, t.amount, t.currency, t.account_id, a.name, COALESCE(t.category_id, 'other')
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE t.amount < 0 AND t.is_transfer = 0
+           AND (?1 IS NULL OR t.account_id = ?1)
+           AND (?2 IS NULL OR lower(t.merchant_name || ' ' || t.note || ' ' || t.description) LIKE ?2)
+         ORDER BY t.booked_at DESC, t.id DESC
+         LIMIT 100",
+    )?;
+    let rows = stmt
+        .query_map(params![account_id, search], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "booked_at": r.get::<_, String>(1)?,
+                "merchant_name": r.get::<_, String>(2)?,
+                "note": r.get::<_, String>(3)?,
+                "amount": r.get::<_, f64>(4)?,
+                "currency": r.get::<_, String>(5)?,
+                "account_id": r.get::<_, String>(6)?,
+                "account_name": r.get::<_, String>(7)?,
+                "category_id": r.get::<_, String>(8)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+/* ================= Accounts Management ================= */
+
+async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT a.id, a.provider, a.external_id, a.name, a.currency, a.account_type, a.is_active, COUNT(t.id) AS tx_count
+         FROM accounts a
+         LEFT JOIN transactions t ON t.account_id = a.id
+         GROUP BY a.id
+         ORDER BY a.is_active DESC, a.provider ASC, a.name ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "provider": r.get::<_, String>(1)?,
+                "external_id": r.get::<_, String>(2)?,
+                "name": r.get::<_, String>(3)?,
+                "currency": r.get::<_, String>(4)?,
+                "account_type": r.get::<_, String>(5)?,
+                "is_active": r.get::<_, i64>(6)? != 0,
+                "transaction_count": r.get::<_, i64>(7)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct RenameAccountInput {
+    name: String,
+}
+
+async fn rename_account(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(p): Json<RenameAccountInput>,
+) -> AppResult<Json<Value>> {
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Account name cannot be empty"));
+    }
+    let conn = state.conn()?;
+    let updated = conn.execute("UPDATE accounts SET name = ?1 WHERE id = ?2", params![name, id])?;
+    if updated == 0 {
+        return Err(AppError::not_found("Account not found"));
+    }
+    Ok(Json(json!({ "id": id, "name": name })))
+}
+
+#[derive(Deserialize, Default)]
+struct ArchiveAccountInput {
+    is_active: Option<bool>,
+}
+
+async fn archive_account(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Option<Json<ArchiveAccountInput>>,
+) -> AppResult<Json<Value>> {
+    let active = payload.and_then(|p| p.is_active).unwrap_or(false);
+    let conn = state.conn()?;
+    let updated = conn.execute(
+        "UPDATE accounts SET is_active = ?1 WHERE id = ?2",
+        params![if active { 1 } else { 0 }, id],
+    )?;
+    if updated == 0 {
+        return Err(AppError::not_found("Account not found"));
+    }
+    Ok(Json(json!({ "id": id, "is_active": active })))
+}
+
+async fn sync_single_account(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    payload: Option<Json<EbSyncInput>>,
+) -> AppResult<Json<Value>> {
+    let (provider, uid, name, creds) = {
+        let conn = state.conn()?;
+        let (provider, uid, name): (String, String, String) = conn
+            .query_row(
+                "SELECT provider, external_id, name FROM accounts WHERE id = ?1",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .map_err(|_| AppError::not_found("Account not found"))?;
+        if provider != "enablebanking" {
+            return Err(AppError::bad_request("Single-account sync is only supported for Enable Banking accounts"));
+        }
+        let creds = load_enable_banking_creds(&conn, &state.keyring)?;
+        (provider, uid, name, creds)
+    };
+    let date_from = payload
+        .and_then(|p| p.date_from.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).format("%Y-%m-%d").to_string());
+    let txs = eb_fetch_transactions(&creds, &uid, Some(&date_from)).await?;
+    let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
+    let (inserted, skipped) = {
+        let conn = state.conn()?;
+        let (ins, sk) = store_eb_transactions(&conn, &id, &txs)?;
+        store_eb_balance(&conn, &id, &name, &bals)?;
+        let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+        let _ = conn.execute(
+            "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES (?1, 'success', ?2, ?3)",
+            params![provider, ins as i64, format!("account {name}, from {date_from}, {sk} duplicates skipped")],
+        );
+        (ins, sk)
+    };
+    Ok(Json(json!({
+        "status": "ok",
+        "account_id": id,
+        "account_name": name,
+        "inserted": inserted,
+        "skipped": skipped,
+        "date_from": date_from,
+    })))
 }
 
 /* ================= Rules CRUD + Preview ================= */
@@ -1012,6 +1219,20 @@ async fn set_event_transactions(State(state): State<Arc<AppState>>, Path(id): Pa
     Ok(Json(json!({ "event_id": id, "assigned": p.transaction_ids.len() })))
 }
 
+async fn download_event_pdf(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Response> {
+    let conn = state.conn()?;
+    let (filename, pdf_bytes) = generate_trip_pdf(&conn, id)?;
+    let disp = format!("attachment; filename=\"{filename}\"");
+    let res = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/pdf")
+        .header(header::CONTENT_DISPOSITION, disp)
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(pdf_bytes))
+        .map_err(|e| AppError::internal(format!("pdf response error: {e}")))?;
+    Ok(res)
+}
+
 /* ================= P0 Wealth Routes ================= */
 
 async fn get_wealth(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
@@ -1155,6 +1376,10 @@ async fn sync_ecb(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> 
     let xml = fetch_ecb_xml(&state.config.ecb_fx_url).await?;
     let conn = state.conn()?;
     let count = store_ecb_xml(&conn, &xml)?;
+    let _ = conn.execute(
+        "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('ecb_fx', 'success', ?1, 'Manual FX refresh')",
+        params![count as i64],
+    );
     Ok(Json(json!({ "synced": count })))
 }
 
@@ -1385,7 +1610,164 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
 
 async fn get_integrations_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
-    Ok(Json(integration_overview(&conn, &state.keyring)?))
+    let mut overview = integration_overview(&conn, &state.keyring)?;
+    if let Some(obj) = overview.as_object_mut() {
+        obj.insert("settings".into(), list_integration_settings(&conn));
+    }
+    Ok(Json(overview))
+}
+
+async fn get_integration_settings(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    Ok(Json(list_integration_settings(&conn)))
+}
+
+#[derive(Deserialize)]
+struct IntegrationSettingInput {
+    auto_sync_enabled: bool,
+    interval_minutes: i64,
+    lookback_days: Option<i64>,
+}
+
+async fn update_integration_settings(
+    State(state): State<Arc<AppState>>,
+    Path(provider): Path<String>,
+    Json(p): Json<IntegrationSettingInput>,
+) -> AppResult<Json<Value>> {
+    if !matches!(provider.as_str(), "ecb_fx" | "enablebanking" | "etoro") {
+        return Err(AppError::bad_request("Unsupported integration provider"));
+    }
+    let conn = state.conn()?;
+    seed_default_integration_settings(&conn);
+    let interval = p.interval_minutes.clamp(5, 10080);
+    let lookback = p.lookback_days.unwrap_or(if provider == "enablebanking" { 90 } else { 0 });
+    let lookback = if provider == "enablebanking" { lookback.clamp(7, 365) } else { 0 };
+    conn.execute(
+        "INSERT INTO integration_settings(provider, auto_sync_enabled, interval_minutes, lookback_days, updated_at)
+         VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
+         ON CONFLICT(provider) DO UPDATE SET
+           auto_sync_enabled = excluded.auto_sync_enabled,
+           interval_minutes = excluded.interval_minutes,
+           lookback_days = excluded.lookback_days,
+           updated_at = CURRENT_TIMESTAMP",
+        params![provider, if p.auto_sync_enabled { 1 } else { 0 }, interval, lookback],
+    )?;
+    Ok(Json(json!({
+        "provider": provider,
+        "auto_sync_enabled": p.auto_sync_enabled,
+        "interval_minutes": interval,
+        "lookback_days": lookback,
+    })))
+}
+
+async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    // 1. ECB FX
+    let ecb_result = match fetch_ecb_xml(&state.config.ecb_fx_url).await {
+        Ok(xml) => match state.conn().and_then(|c| {
+            let n = store_ecb_xml(&c, &xml)?;
+            let _ = c.execute(
+                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('ecb_fx', 'success', ?1, 'Unified sync-all')",
+                params![n as i64],
+            );
+            Ok(n)
+        }) {
+            Ok(n) => json!({ "status": "ok", "synced": n }),
+            Err(e) => json!({ "status": "error", "error": e.message }),
+        },
+        Err(e) => json!({ "status": "error", "error": e.message }),
+    };
+
+    // 2. Enable Banking (only if configured & has active accounts)
+    let eb_setup = state.conn().ok().and_then(|conn| {
+        let creds = load_enable_banking_creds(&conn, &state.keyring).ok()?;
+        let lookback: i64 = conn
+            .query_row(
+                "SELECT lookback_days FROM integration_settings WHERE provider = 'enablebanking'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(90);
+        let mut stmt = conn
+            .prepare("SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1")
+            .ok()?;
+        let accts: Vec<(String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .ok()?
+            .flatten()
+            .collect();
+        if accts.is_empty() {
+            None
+        } else {
+            Some((creds, accts, lookback.clamp(7, 365)))
+        }
+    });
+    let eb_result = if let Some((creds, accts, lookback)) = eb_setup {
+        let date_from = (chrono::Utc::now() - chrono::Duration::days(lookback))
+            .format("%Y-%m-%d")
+            .to_string();
+        let mut ins_total = 0usize;
+        let mut sk_total = 0usize;
+        let mut errors: Vec<String> = Vec::new();
+        for (aid, uid, name) in accts {
+            match eb_fetch_transactions(&creds, &uid, Some(&date_from)).await {
+                Ok(txs) => {
+                    let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
+                    if let Ok(conn) = state.conn() {
+                        match store_eb_transactions(&conn, &aid, &txs) {
+                            Ok((ins, sk)) => {
+                                ins_total += ins;
+                                sk_total += sk;
+                            }
+                            Err(e) => errors.push(format!("{name}: {}", e.message)),
+                        }
+                        let _ = store_eb_balance(&conn, &aid, &name, &bals);
+                    }
+                }
+                Err(e) => errors.push(format!("{name}: {}", e.message)),
+            }
+        }
+        if let Ok(conn) = state.conn() {
+            let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+            let _ = conn.execute(
+                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', ?1, ?2, ?3)",
+                params![
+                    if errors.is_empty() { "success" } else { "partial" },
+                    ins_total as i64,
+                    format!("sync-all from {date_from}, {sk_total} duplicates skipped")
+                ],
+            );
+        }
+        if errors.is_empty() {
+            json!({ "status": "ok", "inserted": ins_total, "skipped": sk_total })
+        } else {
+            json!({ "status": "partial", "inserted": ins_total, "skipped": sk_total, "errors": errors })
+        }
+    } else {
+        json!({ "status": "skipped", "reason": "not configured or no connected accounts" })
+    };
+
+    // 3. eToro (only if configured)
+    let et_creds = state
+        .conn()
+        .ok()
+        .and_then(|conn| load_etoro_creds(&conn, &state.keyring).ok());
+    let et_result = if let Some(creds) = et_creds {
+        match fetch_etoro_portfolio(&creds).await {
+            Ok(pos) => match state.conn().and_then(|c| replace_etoro_positions(&c, &pos)) {
+                Ok(n) => json!({ "status": "ok", "position_count": n }),
+                Err(e) => json!({ "status": "error", "error": e.message }),
+            },
+            Err(e) => json!({ "status": "error", "error": e.message }),
+        }
+    } else {
+        json!({ "status": "skipped", "reason": "not configured" })
+    };
+
+    Ok(Json(json!({
+        "ecb_fx": ecb_result,
+        "enablebanking": eb_result,
+        "etoro": et_result,
+    })))
 }
 
 async fn eb_aspsps(
@@ -1454,6 +1836,58 @@ async fn eb_oauth_callback(
             let _ = conn.execute(
                 "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, 'Bank authorized')",
                 params![count as i64],
+            );
+        }
+    }
+    // Auto-run initial 90-day sync for newly authorized accounts (best-effort)
+    let initial_accounts: Vec<(String, String, String)> = session
+        .get("accounts")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|acc| {
+                    let uid = acc.get("uid")?.as_str()?;
+                    if uid.is_empty() {
+                        return None;
+                    }
+                    let name = acc
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .or_else(|| acc.get("product").and_then(|v| v.as_str()))
+                        .unwrap_or("Bank Account")
+                        .to_string();
+                    Some((format!("eb-{uid}"), uid.to_string(), name))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if !initial_accounts.is_empty() {
+        let date_from = (chrono::Utc::now() - chrono::Duration::days(90))
+            .format("%Y-%m-%d")
+            .to_string();
+        let mut ins_total = 0usize;
+        for (aid, uid, name) in initial_accounts {
+            match eb_fetch_transactions(&creds, &uid, Some(&date_from)).await {
+                Ok(txs) => {
+                    let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
+                    if let Ok(conn) = state.conn() {
+                        if let Ok((ins, _)) = store_eb_transactions(&conn, &aid, &txs) {
+                            ins_total += ins;
+                        }
+                        if let Err(e) = store_eb_balance(&conn, &aid, &name, &bals) {
+                            eprintln!("[oauth-callback] balance store failed for {name}: {}", e.message);
+                        }
+                    }
+                }
+                Err(e) => eprintln!("[oauth-callback] initial tx sync failed for {name}: {}", e.message),
+            }
+        }
+        if let Ok(conn) = state.conn() {
+            let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+            let _ = conn.execute(
+                "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, 'Initial 90d sync after OAuth')",
+                params![ins_total as i64],
             );
         }
     }

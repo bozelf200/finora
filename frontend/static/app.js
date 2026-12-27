@@ -34,7 +34,11 @@ const state = {
   aiStatus: { providers: [] },
   settings: { base_currency: "EUR", month_start_day: 1, recurring_tolerance_pct: 10 },
   credentials: [],
-  integrations: { enable_banking: {}, etoro: {}, recent_syncs: [] },
+  accountsList: [],
+  reimbursementPurchases: [],
+  ebBackfillDate: "",
+  syncingAll: false,
+  integrations: { enable_banking: {}, etoro: {}, recent_syncs: [], settings: {} },
   aspsps: [],
   backupStatus: null,
   accessLog: [],
@@ -137,7 +141,7 @@ async function loadAll() {
     const [
       health, security, dashboard, txData, categories, rules,
       transfers, refunds, events, wealth, tax, aiStatus, settings,
-      credentials, backupStatus, accessLog, integrations,
+      credentials, accountsList, backupStatus, accessLog, integrations,
     ] = await Promise.all([
       api("/api/health"),
       api("/api/security/status"),
@@ -153,6 +157,7 @@ async function loadAll() {
       api("/api/ai/status"),
       api("/api/settings"),
       api("/api/credentials"),
+      api("/api/accounts"),
       api("/api/backups/status"),
       api("/api/access-log"),
       api("/api/integrations/status"),
@@ -161,7 +166,7 @@ async function loadAll() {
     Object.assign(state, {
       health, security, dashboard, txData, categories, rules,
       transfers, refunds, events, wealth, tax, aiStatus, settings,
-      credentials, backupStatus, accessLog, integrations,
+      credentials, accountsList, backupStatus, accessLog, integrations,
     });
 
     if (state.events.length && !state.events.some(e => e.id === state.selectedEventId)) {
@@ -280,6 +285,7 @@ function renderChrome() {
         </select>
         <input class="month-input" id="month-filter" type="month" value="${esc(state.month)}" aria-label="Month">
       ` : ""}
+      <button class="ctl" id="btn-sync-all" type="button" ${state.syncingAll ? "disabled" : ""}>${state.syncingAll ? "Syncing…" : "Sync all"}</button>
       <button class="ctl" id="btn-ai" type="button">AI summary</button>
       <button class="ctl primary" id="btn-quick-add" type="button">+ Add transaction</button>
     </div>
@@ -556,7 +562,8 @@ function renderTravel() {
       <div class="card">
         ${ev ? `
           <h3><span>${esc(ev.name)} <span class="sub">${esc(ev.date_from)} → ${esc(ev.date_to)}</span></span>
-            <span style="display:flex;gap:8px">
+            <span style="display:flex;gap:8px;flex-wrap:wrap">
+              <a class="ctl sm" href="/api/events/${ev.id}/report.pdf" download>Download PDF</a>
               <button class="ctl sm" id="ev-complete" type="button">${ev.is_completed ? "Completed ✓" : "Mark complete"}</button>
               <button class="ctl sm danger" id="ev-delete" type="button">Delete</button>
             </span>
@@ -785,10 +792,11 @@ function renderAccounts() {
         <form id="eb-cred-form" class="stack" style="gap:9px;margin-bottom:12px">
           <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
           <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="2" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
             <button class="ctl sm primary" type="submit">Save encrypted</button>
             <button class="ctl sm" id="eb-find-btn" type="button" ${eb.configured ? "" : "disabled"}>Find banks (NL)</button>
-            <button class="ctl sm" id="eb-sync-btn" type="button" ${eb.configured ? "" : "disabled"}>Sync 90d</button>
+            <input class="input" id="eb-date-from" type="date" value="${esc(state.ebBackfillDate)}" title="Optional backfill start date (default 90d)" style="height:30px;padding:0 8px;width:142px;min-width:0">
+            <button class="ctl sm" id="eb-sync-btn" type="button" ${eb.configured ? "" : "disabled"}>Sync</button>
           </div>
         </form>
         ${state.aspsps.length ? `<div class="inline-form" style="margin-bottom:0">
@@ -808,6 +816,39 @@ function renderAccounts() {
             <button class="ctl sm" id="et-sync-btn" type="button" ${et.configured ? "" : "disabled"}>Sync eToro now</button>
           </div>
         </form>
+      </div>
+    </div>
+
+    <div class="grid-2" style="margin-bottom:18px">
+      <div class="card">
+        <h3>Auto-sync scheduler <span class="sub">Background Tokio loop (5m tick)</span></h3>
+        ${[
+          ["ecb_fx", "ECB FX rates", false],
+          ["enablebanking", "Enable Banking", true],
+          ["etoro", "eToro portfolio", false],
+        ].map(([prov, label, hasLookback]) => {
+          const cfg = state.integrations?.settings?.[prov] || { auto_sync_enabled: false, interval_minutes: 1440, lookback_days: hasLookback ? 90 : 0 };
+          return `<form class="sched-form list-row" data-sched-prov="${prov}" style="gap:8px;flex-wrap:wrap;align-items:center">
+            <label class="switch" style="color:var(--ink);min-width:140px"><input name="enabled" type="checkbox" ${cfg.auto_sync_enabled ? "checked" : ""}><strong>${label}</strong></label>
+            <label class="tx-sub" style="display:flex;align-items:center;gap:4px">Every <input class="input num" name="interval" type="number" min="5" max="10080" value="${cfg.interval_minutes}" style="width:74px;min-width:0;height:28px;padding:0 6px"> min</label>
+            ${hasLookback ? `<label class="tx-sub" style="display:flex;align-items:center;gap:4px">Lookback <input class="input num" name="lookback" type="number" min="7" max="365" value="${cfg.lookback_days || 90}" style="width:62px;min-width:0;height:28px;padding:0 6px"> d</label>` : ""}
+            <button class="ctl sm" type="submit">Save</button>
+          </form>`;
+        }).join("")}
+      </div>
+      <div class="card">
+        <h3>Connected accounts (${state.accountsList.length})</h3>
+        ${state.accountsList.map(a => `<div class="list-row" style="gap:8px;flex-wrap:wrap">
+          <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:180px">
+            <input class="input" data-acct-name="${esc(a.id)}" value="${esc(a.name)}" style="height:28px;padding:0 8px;flex:1;min-width:110px">
+            <span class="tag ${a.is_active ? "" : "warn"}">${esc(a.provider)}${a.is_active ? "" : " · archived"}</span>
+          </div>
+          <div style="display:flex;gap:6px;flex-wrap:wrap">
+            <button class="ctl sm" data-acct-save="${esc(a.id)}" type="button">Rename</button>
+            ${a.provider === "enablebanking" && a.is_active ? `<button class="ctl sm" data-acct-sync="${esc(a.id)}" type="button">Sync</button>` : ""}
+            <button class="ctl sm ${a.is_active ? "ghost" : "primary"}" data-acct-archive="${esc(a.id)}" data-acct-next="${a.is_active ? "0" : "1"}" type="button">${a.is_active ? "Archive" : "Restore"}</button>
+          </div>
+        </div>`).join("") || `<p class="tx-sub">No accounts yet. Import a CSV or connect a bank.</p>`}
       </div>
     </div>
 
@@ -1007,6 +1048,43 @@ function openTxDrawer(id) {
   document.getElementById("tx-trip").innerHTML = `<option value="">No trip</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
   document.getElementById("tx-rec").checked = !!tx.is_recurring;
 
+  const refundBox = document.getElementById("tx-refund-container");
+  if (tx.amount > 0) {
+    refundBox.style.display = "";
+    refundBox.innerHTML = `<div class="tx-sub">Loading purchase candidates…</div>`;
+    api("/api/reimbursements/purchases").then(purchases => {
+      state.reimbursementPurchases = purchases || [];
+      if (state.activeTxId !== id) return;
+      refundBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <strong style="font-size:12.5px">Linked purchase (refund / reimbursement)</strong>
+          ${tx.refund_of_transaction_id ? `<button type="button" class="ctl sm ghost" id="tx-refund-unlink">Unlink</button>` : ""}
+        </div>
+        <select class="mini-select" id="tx-refund-select" style="width:100%">
+          <option value="">Not linked to a purchase</option>
+          ${state.reimbursementPurchases.map(p => `<option value="${p.id}" ${tx.refund_of_transaction_id === p.id ? "selected" : ""}>${esc(p.booked_at)} · ${esc(p.note || p.merchant_name)} (${fmt(p.amount, true, p.currency)})</option>`).join("")}
+        </select>
+      `;
+      const unlinkBtn = document.getElementById("tx-refund-unlink");
+      if (unlinkBtn) {
+        unlinkBtn.onclick = async () => {
+          try {
+            await api("/api/refunds/unlink", { method: "POST", body: JSON.stringify({ refund_id: tx.id }) });
+            toast("Refund link removed");
+            tx.refund_of_transaction_id = null;
+            openTxDrawer(tx.id);
+            await loadAll();
+          } catch (err) { toast(err.message); }
+        };
+      }
+    }).catch(() => {
+      if (state.activeTxId === id) refundBox.innerHTML = `<div class="tx-sub">Could not load purchase candidates.</div>`;
+    });
+  } else {
+    refundBox.style.display = "none";
+    refundBox.innerHTML = "";
+  }
+
   state.splitMode = !!(tx.splits && tx.splits.length);
   state.splitDraft = state.splitMode
     ? tx.splits.map(s => ({ category_id: s.category_id, amount: s.amount }))
@@ -1049,6 +1127,26 @@ function bindEvents() {
   const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
   const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; loadAll(); };
   const qa = document.getElementById("btn-quick-add"); if (qa) qa.onclick = openAddTxModal;
+  const sa = document.getElementById("btn-sync-all");
+  if (sa) sa.onclick = async () => {
+    state.syncingAll = true;
+    renderChrome();
+    try {
+      const r = await api("/api/integrations/sync-all", { method: "POST" });
+      const parts = [];
+      if (r.ecb_fx?.status === "ok") parts.push(`FX ${r.ecb_fx.synced}`);
+      if (r.enablebanking?.status === "ok" || r.enablebanking?.status === "partial") parts.push(`Bank +${r.enablebanking.inserted}`);
+      if (r.etoro?.status === "ok") parts.push(`eToro ${r.etoro.position_count}`);
+      toast(parts.length ? `Synced: ${parts.join(" · ")}` : "Sync complete (no active bank/broker connections)");
+      await loadAll();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      state.syncingAll = false;
+      renderChrome();
+      bindEvents();
+    }
+  };
   const ob = document.getElementById("onb-add-tx"); if (ob) ob.onclick = openAddTxModal;
   const ti = document.getElementById("tx-add-inline"); if (ti) ti.onclick = openAddTxModal;
   const aiBtn = document.getElementById("btn-ai");
@@ -1265,13 +1363,67 @@ function bindEvents() {
       else toast("No authorization URL returned");
     } catch (err) { toast(err.message); }
   };
+  const ebdf = document.getElementById("eb-date-from");
+  if (ebdf) ebdf.onchange = () => { state.ebBackfillDate = ebdf.value; };
   const ebsync = document.getElementById("eb-sync-btn");
   if (ebsync) ebsync.onclick = async () => {
     try {
-      const res = await api("/api/integrations/enable-banking/sync", { method: "POST", body: JSON.stringify({}) });
+      const body = state.ebBackfillDate ? { date_from: state.ebBackfillDate } : {};
+      const res = await api("/api/integrations/enable-banking/sync", { method: "POST", body: JSON.stringify(body) });
       toast(`Synced ${res.inserted} new transactions (${res.skipped} duplicates skipped)`); await loadAll();
     } catch (err) { toast(err.message); }
   };
+  document.querySelectorAll(".sched-form").forEach(form => {
+    form.onsubmit = async e => {
+      e.preventDefault();
+      try {
+        const prov = form.dataset.schedProv;
+        await api(`/api/integrations/settings/${prov}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            auto_sync_enabled: form.elements.enabled.checked,
+            interval_minutes: Number(form.elements.interval.value || 1440),
+            lookback_days: form.elements.lookback ? Number(form.elements.lookback.value || 90) : 0,
+          }),
+        });
+        toast(`Saved auto-sync settings for ${prov}`);
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll("[data-acct-save]").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const id = btn.dataset.acctSave;
+        const inp = document.querySelector(`[data-acct-name="${CSS.escape(id)}"]`);
+        await api(`/api/accounts/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ name: inp.value }) });
+        toast("Account renamed");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll("[data-acct-archive]").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const id = btn.dataset.acctArchive;
+        const active = btn.dataset.acctNext === "1";
+        await api(`/api/accounts/${encodeURIComponent(id)}/archive`, { method: "POST", body: JSON.stringify({ is_active: active }) });
+        toast(active ? "Account restored" : "Account archived");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll("[data-acct-sync]").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const id = btn.dataset.acctSync;
+        const body = state.ebBackfillDate ? { date_from: state.ebBackfillDate } : {};
+        const r = await api(`/api/accounts/${encodeURIComponent(id)}/sync`, { method: "POST", body: JSON.stringify(body) });
+        toast(`${r.account_name}: +${r.inserted} tx (${r.skipped} skipped)`);
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
   const etf = document.getElementById("et-cred-form");
   if (etf) etf.onsubmit = async e => {
     e.preventDefault();
@@ -1421,14 +1573,19 @@ document.getElementById("tx-drawer-form").onsubmit = async e => {
   if (!state.activeTxId) return;
   try {
     const tripVal = document.getElementById("tx-trip").value;
+    const refundSel = document.getElementById("tx-refund-select");
+    const payload = {
+      note: document.getElementById("tx-note").value,
+      category_id: document.getElementById("tx-cat").value,
+      event_id: tripVal ? Number(tripVal) : null,
+      is_recurring: document.getElementById("tx-rec").checked,
+    };
+    if (refundSel) {
+      payload.refund_of_transaction_id = refundSel.value ? Number(refundSel.value) : null;
+    }
     const upd = await api(`/api/transactions/${state.activeTxId}`, {
       method: "PUT",
-      body: JSON.stringify({
-        note: document.getElementById("tx-note").value,
-        category_id: document.getElementById("tx-cat").value,
-        event_id: tripVal ? Number(tripVal) : null,
-        is_recurring: document.getElementById("tx-rec").checked,
-      }),
+      body: JSON.stringify(payload),
     });
     if (state.splitMode) {
       await api(`/api/transactions/${state.activeTxId}/splits`, {

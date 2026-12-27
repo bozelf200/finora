@@ -4,6 +4,8 @@ use finance_os_server::{
     crypto::{Keyring, ENC_PREFIX},
     db,
     rules::{is_statistically_recurring, match_category},
+    scheduler::list_integration_settings,
+    trip_report::generate_trip_pdf,
     wealth::{compute_yearly_tax_summary, wealth_dashboard},
 };
 use rusqlite::params;
@@ -127,4 +129,70 @@ fn credentials_encrypted_at_rest_and_backup_roundtrip() {
 
     // Sanity check AppConfig compilation
     let _cfg = AppConfig::from_env();
+}
+
+#[test]
+fn trip_pdf_report_generation_and_scheduler_settings() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("features.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    // Scheduler defaults seeded & persisted
+    let defaults = list_integration_settings(&conn);
+    assert_eq!(defaults["ecb_fx"]["auto_sync_enabled"], true);
+    assert_eq!(defaults["enablebanking"]["lookback_days"], 90);
+    assert_eq!(defaults["etoro"]["interval_minutes"], 1440);
+    conn.execute(
+        "UPDATE integration_settings SET auto_sync_enabled = 1, interval_minutes = 60, lookback_days = 30 WHERE provider = 'enablebanking'",
+        [],
+    )
+    .unwrap();
+    let updated = list_integration_settings(&conn);
+    assert_eq!(updated["enablebanking"]["auto_sync_enabled"], true);
+    assert_eq!(updated["enablebanking"]["interval_minutes"], 60);
+    assert_eq!(updated["enablebanking"]["lookback_days"], 30);
+
+    // Trip PDF generation produces valid PDF 1.4 bytes
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('a1', 'manual', 'a1', 'Main', 'EUR')", []).unwrap();
+    conn.execute("INSERT INTO events(name, date_from, date_to, color, is_completed) VALUES ('Lisbon Escape', '2026-12-10', '2026-12-15', '#1d4ed8', 0)", []).unwrap();
+    let ev_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id, event_id)
+         VALUES ('a1', 't1', '2026-11-28', 'TAP Air Portugal', 'Flight', -240.50, 'EUR', 'travel', ?1)",
+        [ev_id],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id, event_id)
+         VALUES ('a1', 't2', '2026-12-11', 'Cafe Lisboa', 'Lunch', -32.00, 'EUR', 'dining', ?1)",
+        [ev_id],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id, event_id)
+         VALUES ('a1', 't3', '2026-12-12', 'TAP Air Portugal', 'Seat refund', 15.00, 'EUR', 'travel', ?1)",
+        [ev_id],
+    ).unwrap();
+
+    let (filename, bytes) = generate_trip_pdf(&conn, ev_id).unwrap();
+    assert_eq!(filename, "lisbon-escape-summary.pdf");
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.starts_with("%PDF-1.4"));
+    assert!(text.contains("Lisbon Escape"));
+    assert!(text.contains("EUR 257.50")); // net cost = 272.50 - 15.00
+    assert!(text.contains("EUR 272.50")); // total expenses
+    assert!(text.contains("EUR 15.00"));  // credits
+    assert!(text.contains("%%EOF"));
+
+    // Account rename/archive & refund unlink roundtrip
+    let p_id: i64 = conn.query_row("SELECT id FROM transactions WHERE external_id = 't1'", [], |r| r.get(0)).unwrap();
+    let r_id: i64 = conn.query_row("SELECT id FROM transactions WHERE external_id = 't3'", [], |r| r.get(0)).unwrap();
+    conn.execute("UPDATE transactions SET refund_of_transaction_id = ?1 WHERE id = ?2", params![p_id, r_id]).unwrap();
+    conn.execute("UPDATE transactions SET refund_of_transaction_id = NULL WHERE id = ?1", [r_id]).unwrap();
+    let link: Option<i64> = conn.query_row("SELECT refund_of_transaction_id FROM transactions WHERE id = ?1", [r_id], |r| r.get(0)).unwrap();
+    assert_eq!(link, None);
+
+    conn.execute("UPDATE accounts SET name = 'Everyday Checking', is_active = 0 WHERE id = 'a1'", []).unwrap();
+    let (aname, active): (String, i64) = conn.query_row("SELECT name, is_active FROM accounts WHERE id = 'a1'", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(aname, "Everyday Checking");
+    assert_eq!(active, 0);
 }

@@ -37,6 +37,7 @@ async fn main() {
     );
 
     let state = Arc::new(routes::AppState { config, keyring });
+    finance_os_server::scheduler::spawn_scheduler(state.clone());
     let app = routes::build_router(state);
 
     let listener = tokio::net::TcpListener::bind(addr)
