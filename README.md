@@ -93,6 +93,10 @@ Planned and remaining unmigrated items:
 - **Backend transaction pagination:** server-side `limit`/`offset` pagination for large multi-year ledgers.
 - **ECB historical FX backfill:** 90-day and full historical ECB XML reference rates (`eurofxref-hist-90d.xml` / `eurofxref-hist.xml`) for accurate trade-date FX valuation.
 - **Multi-user authentication:** optional user accounts and session management for shared/remote deployments.
+- **Enable Banking public callback & desktop onboarding (no Cloudflare/tunnel required):**
+  - Host open-source static GitHub Pages (`docs/callback.html`, `docs/privacy.html`, `docs/terms.html`) so users without a Cloudflare account, domain, or tunnel can copy ready-made HTTPS URLs into Enable Banking (pure client-side JS, zero backend/storage; forwards `?code=...` to `http://127.0.0.1:17420/callback` with a copy-code fallback).
+  - Add customizable **Redirect URL** input in the Enable Banking connection modal (instead of hardcoding `location.origin + "/callback"` in `frontend/static/app.js`) and a **Paste callback URL / `code`** flow so privacy-focused users can use any HTTPS URL of their choice and complete `POST /sessions` locally.
+  - Fix `eb_oauth_callback` in `backend-rust/src/routes.rs` to use `state.active_keyring()` instead of `state.keyring` for BYOK mode compatibility.
 
 ## License
 
