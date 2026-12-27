@@ -98,6 +98,17 @@ Planned and remaining unmigrated items:
   - Add customizable **Redirect URL** input in the Enable Banking connection modal (instead of hardcoding `location.origin + "/callback"` in `frontend/static/app.js`) and a **Paste callback URL / `code`** flow so privacy-focused users can use any HTTPS URL of their choice and complete `POST /sessions` locally.
   - Fix `eb_oauth_callback` in `backend-rust/src/routes.rs` to use `state.active_keyring()` instead of `state.keyring` for BYOK mode compatibility.
 
+### Mobile Parity (Implemented on macOS Desktop, Missing on Mobile)
+
+- **Native biometric unlock on Android & iOS:** macOS desktop supports Touch ID + Keychain unlock (with biometric-default / switchable password lock screen via `/api/auth/biometric/*`). Android (`BiometricPrompt` + Android Keystore) and iOS (`Face ID` / `Touch ID` + Keychain) still return unsupported stubs in `tauri-app/src-tauri/src/lib.rs`.
+- **Android TLS certificate pinning (`cert_fp`):** desktop LAN sync server serves self-signed ECDSA P-256 TLS 1.2/1.3 and publishes its SHA-256 `cert_fp` in mDNS TXT records and pairing QR codes, but Android WebView does not natively pin/verify `cert_fp` yet.
+- **Native QR pairing scanner on mobile:** desktop shows pairing QR codes under `Settings → Devices`, while mobile currently relies on mDNS LAN discovery or manual URL entry (no camera QR scanner yet).
+- **Android APK sync & ACL verification:** rebuild and smoke-test Android APK with recent frontend/ACL changes (`2127e8b`, `c11dc3a`), including `discover_lan_servers` under the new `AppManifest` ACL (`window.__TAURI__.core.invoke` vs `window.__TAURI_INTERNALS__.invoke`).
+- **Mobile file downloads/exports:** verify in-WebView export/download flows on Android (2FA recovery codes `.txt`, `.fosbak` encrypted backup export/restore, and trip PDF reports).
+- **Offline / standalone mobile mode (optional):** desktop embeds `backend-rust` in-process with local SQLite (`127.0.0.1:17420`); Android is currently a remote-sync thin client requiring a reachable Mac/Docker host.
+- **iOS app build & signing:** iOS project build and free auto-resigning workflow (deferred).
+- **Keyboard shortcuts equivalent / mobile polish:** desktop has `⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`; ensure quick mobile actions (one-tap Lock / Sync) stay equally accessible.
+
 ## License
 
 Finance OS is available under the [MIT License](LICENSE).
