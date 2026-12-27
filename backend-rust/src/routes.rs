@@ -121,6 +121,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/events/:id/complete", post(complete_event))
         .route("/events/:id/transactions", put(set_event_transactions))
         .route("/events/:id/report.pdf", get(download_event_pdf))
+        // Savings Goals / Sinking Funds (小金库)
+        .route("/goals", get(list_goals).post(create_goal))
+        .route("/goals/:id", put(update_goal).delete(delete_goal))
+        .route("/goals/:id/entries", post(add_goal_entry))
         // P0 Wealth: Holdings, Liabilities, Targets, Stacked History, FX, Tax Statements
         .route("/wealth", get(get_wealth))
         .route("/wealth/positions", post(create_position))
@@ -2159,6 +2163,243 @@ async fn download_event_pdf(State(state): State<Arc<AppState>>, Path(id): Path<i
         .body(Body::from(pdf_bytes))
         .map_err(|e| AppError::internal(format!("pdf response error: {e}")))?;
     Ok(res)
+}
+
+/* ================= Savings Goals / Sinking Funds (小金库) ================= */
+
+pub fn compute_goal_pace(remaining: f64, target_date: &str, today: chrono::NaiveDate) -> (Option<i64>, Option<f64>) {
+    if remaining <= 0.0 || target_date.trim().is_empty() {
+        return (None, None);
+    }
+    let Ok(due) = chrono::NaiveDate::parse_from_str(target_date.trim(), "%Y-%m-%d") else {
+        return (None, None);
+    };
+    let days = (due - today).num_days();
+    if days <= 0 {
+        return (Some(0), Some(remaining));
+    }
+    let months = ((days as f64) / 30.4375).ceil().max(1.0) as i64;
+    let monthly = ((remaining / months as f64) * 100.0).ceil() / 100.0;
+    (Some(months), Some(monthly))
+}
+
+async fn list_goals(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let today = chrono::Utc::now().date_naive();
+
+    let mut estmt = conn.prepare(
+        "SELECT id, goal_id, entry_date, amount, note FROM savings_goal_entries ORDER BY entry_date DESC, id DESC LIMIT 200",
+    )?;
+    let mut entries_map: HashMap<i64, Vec<Value>> = HashMap::new();
+    for e in estmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(1)?,
+            json!({
+                "id": r.get::<_, i64>(0)?,
+                "entry_date": r.get::<_, String>(2)?,
+                "amount": r.get::<_, f64>(3)?,
+                "note": r.get::<_, String>(4)?,
+            }),
+        ))
+    })? {
+        let (gid, v) = e?;
+        entries_map.entry(gid).or_default().push(v);
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT id, name, target_amount, current_amount, target_date, color, note, is_archived
+         FROM savings_goals
+         ORDER BY is_archived ASC, CASE WHEN target_date = '' THEN 1 ELSE 0 END, target_date ASC, id DESC",
+    )?;
+    let mut total_saved = 0.0;
+    let mut total_target = 0.0;
+    let mut monthly_pace_total = 0.0;
+
+    let goals: Vec<Value> = stmt
+        .query_map([], |r| {
+            let id: i64 = r.get(0)?;
+            let name: String = r.get(1)?;
+            let target: f64 = r.get(2)?;
+            let current: f64 = r.get(3)?;
+            let target_date: String = r.get(4)?;
+            let color: String = r.get(5)?;
+            let note: String = r.get(6)?;
+            let archived = r.get::<_, i64>(7)? != 0;
+            Ok((id, name, target, current, target_date, color, note, archived))
+        })?
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .map(|(id, name, target, current, target_date, color, note, archived)| {
+            let remaining = (target - current).max(0.0);
+            let progress_pct = if target > 0.0 {
+                ((current / target) * 100.0).min(100.0)
+            } else {
+                0.0
+            };
+            let (months_left, suggested_monthly) = compute_goal_pace(remaining, &target_date, today);
+            if !archived {
+                total_saved += current;
+                total_target += target;
+                if let Some(m) = suggested_monthly {
+                    monthly_pace_total += m;
+                }
+            }
+            json!({
+                "id": id,
+                "name": name,
+                "target_amount": target,
+                "current_amount": current,
+                "remaining_amount": remaining,
+                "progress_pct": progress_pct,
+                "target_date": target_date,
+                "months_left": months_left,
+                "suggested_monthly": suggested_monthly,
+                "color": color,
+                "note": note,
+                "is_archived": archived,
+                "entries": entries_map.get(&id).cloned().unwrap_or_default().into_iter().take(10).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "goals": goals,
+        "summary": {
+            "total_saved": total_saved,
+            "total_target": total_target,
+            "monthly_pace_total": monthly_pace_total,
+            "goal_count": goals.iter().filter(|g| !g["is_archived"].as_bool().unwrap_or(false)).count(),
+        }
+    })))
+}
+
+#[derive(Deserialize)]
+struct GoalInput {
+    name: String,
+    target_amount: f64,
+    initial_amount: Option<f64>,
+    target_date: Option<String>,
+    color: Option<String>,
+    note: Option<String>,
+    is_archived: Option<bool>,
+}
+
+async fn create_goal(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<GoalInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Goal name is required"));
+    }
+    if p.target_amount <= 0.0 {
+        return Err(AppError::bad_request("Target amount must be positive"));
+    }
+    let initial = p.initial_amount.unwrap_or(0.0).max(0.0);
+    let target_date = p.target_date.unwrap_or_default().trim().to_string();
+    if !target_date.is_empty() && chrono::NaiveDate::parse_from_str(&target_date, "%Y-%m-%d").is_err() {
+        return Err(AppError::bad_request("target_date must be YYYY-MM-DD"));
+    }
+    let color = p.color.unwrap_or_else(|| "#1d4ed8".into());
+    let note = p.note.unwrap_or_default().trim().to_string();
+
+    let mut conn = state.conn()?;
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO savings_goals(name, target_amount, current_amount, target_date, color, note)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![name, p.target_amount, initial, target_date, color, note],
+    )?;
+    let id = tx.last_insert_rowid();
+    if initial > 0.0 {
+        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+        tx.execute(
+            "INSERT INTO savings_goal_entries(goal_id, entry_date, amount, note) VALUES (?1, ?2, ?3, 'Initial deposit')",
+            params![id, today, initial],
+        )?;
+    }
+    tx.commit()?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "name": name }))))
+}
+
+async fn update_goal(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<GoalInput>,
+) -> AppResult<Json<Value>> {
+    if p.target_amount <= 0.0 {
+        return Err(AppError::bad_request("Target amount must be positive"));
+    }
+    let target_date = p.target_date.unwrap_or_default().trim().to_string();
+    if !target_date.is_empty() && chrono::NaiveDate::parse_from_str(&target_date, "%Y-%m-%d").is_err() {
+        return Err(AppError::bad_request("target_date must be YYYY-MM-DD"));
+    }
+    let conn = state.conn()?;
+    let updated = conn.execute(
+        "UPDATE savings_goals SET name = ?1, target_amount = ?2, target_date = ?3, color = ?4, note = ?5, is_archived = ?6, updated_at = CURRENT_TIMESTAMP WHERE id = ?7",
+        params![
+            p.name.trim(),
+            p.target_amount,
+            target_date,
+            p.color.unwrap_or_else(|| "#1d4ed8".into()),
+            p.note.unwrap_or_default().trim(),
+            if p.is_archived.unwrap_or(false) { 1 } else { 0 },
+            id
+        ],
+    )?;
+    if updated == 0 {
+        return Err(AppError::not_found("Savings goal not found"));
+    }
+    Ok(Json(json!({ "updated": id })))
+}
+
+async fn delete_goal(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM savings_goals WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+#[derive(Deserialize)]
+struct GoalEntryInput {
+    amount: f64,
+    entry_date: Option<String>,
+    note: Option<String>,
+}
+
+async fn add_goal_entry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<GoalEntryInput>,
+) -> AppResult<Json<Value>> {
+    if p.amount.abs() < 0.01 {
+        return Err(AppError::bad_request("Amount must be non-zero"));
+    }
+    let date = p
+        .entry_date
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
+    let mut conn = state.conn()?;
+    let tx = conn.transaction()?;
+    let current: f64 = tx
+        .query_row("SELECT current_amount FROM savings_goals WHERE id = ?1", [id], |r| r.get(0))
+        .map_err(|_| AppError::not_found("Savings goal not found"))?;
+    let next_amount = current + p.amount;
+    if next_amount < -0.005 {
+        return Err(AppError::bad_request(format!(
+            "Cannot withdraw more than current balance ({current:.2})"
+        )));
+    }
+    let clamped = next_amount.max(0.0);
+    tx.execute(
+        "UPDATE savings_goals SET current_amount = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+        params![clamped, id],
+    )?;
+    tx.execute(
+        "INSERT INTO savings_goal_entries(goal_id, entry_date, amount, note) VALUES (?1, ?2, ?3, ?4)",
+        params![id, date, p.amount, p.note.unwrap_or_default().trim()],
+    )?;
+    tx.commit()?;
+    Ok(Json(json!({ "goal_id": id, "current_amount": clamped })))
 }
 
 /* ================= P0 Wealth Routes ================= */

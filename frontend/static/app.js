@@ -39,6 +39,7 @@ const state = {
   refunds: [],
   events: [],
   eventDetail: null,
+  goalsData: { goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } },
   wealth: null,
   tax: null,
   aiStatus: { providers: [] },
@@ -61,7 +62,7 @@ const state = {
 
 const WORKSPACE_TABS = {
   activity: [["transactions", "Transactions"], ["review", "Needs review"]],
-  plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"]],
+  plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
   wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["taxStatements", "Tax & Statements"]],
   settings: [["accounts", "Connections & imports"], ["categorySettings", "Categories & rules"], ["aiSettings", "AI models"], ["settings", "Security & workspace"]],
 };
@@ -73,6 +74,7 @@ const PAGE_META = {
   budget: ["Plan", "Category limits and fixed recurring floor"],
   subscriptions: ["Plan", "Recurring items detected statistically by percentage tolerance"],
   travel: ["Plan", "Isolate trip spending (pre-trip bookings supported)"],
+  goals: ["Plan", "Savings goals & sinking funds — set money aside for future plans"],
   wealth: ["Wealth", "Multi-asset stacked trend with liabilities below €0"],
   holdings: ["Wealth", "ETF, stock, and crypto positions with live FX P&L"],
   wealthAccounts: ["Wealth", "Cash snapshots, liabilities/debt, and ECB FX rates"],
@@ -105,7 +107,7 @@ const CAPABILITIES = [
 
 function workspaceOf(p) {
   if (["transactions", "review"].includes(p)) return "activity";
-  if (["budget", "subscriptions", "travel"].includes(p)) return "plan";
+  if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "taxStatements"].includes(p)) return "wealth";
   if (["accounts", "categorySettings", "aiSettings", "settings"].includes(p)) return "settings";
   return null;
@@ -796,7 +798,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, categories, rules,
-      transfers, refunds, events, wealth, tax, aiStatus, settings,
+      transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
       credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -808,6 +810,7 @@ async function loadAll() {
       api("/api/transfers/candidates"),
       api("/api/refunds/candidates"),
       api("/api/events"),
+      api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
       api("/api/wealth"),
       api(`/api/wealth/tax-summary?year=${state.taxYear}`),
       api("/api/ai/status"),
@@ -822,7 +825,7 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, categories, rules,
-      transfers, refunds, events, wealth, tax, aiStatus, settings,
+      transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
       credentials, accountsList, backupStatus, accessLog, integrations, pendingBankAccounts,
     });
     if (new URLSearchParams(location.search).get("cb") === "review_accounts") {
@@ -1160,6 +1163,16 @@ function renderDashboard() {
           }).join("")}
         </div>
         ${tripCard}
+        ${(state.goalsData?.goals || []).filter(g => !g.is_archived).length ? `<div class="card">
+          <h3>Savings goals <button class="text-link" data-nav="goals" type="button">Manage →</button></h3>
+          ${state.goalsData.goals.filter(g => !g.is_archived).slice(0, 3).map(g => `<div style="margin-bottom:10px">
+            <div style="display:flex;justify-content:space-between;font-size:12.5px">
+              <span><i class="cat-dot" style="background:${esc(g.color)};margin-right:6px"></i>${esc(g.name)}</span>
+              <strong class="num">${fmt(g.current_amount)} / ${fmt(g.target_amount)}</strong>
+            </div>
+            <div class="cat-bar"><i style="width:${g.progress_pct}%;background:${esc(g.color)}"></i></div>
+          </div>`).join("")}
+        </div>` : ""}
         <div class="card">
           <h3>Portfolio <button class="text-link" data-nav="holdings" type="button">Holdings →</button></h3>
           <div style="display:flex;justify-content:space-between;align-items:baseline">
@@ -1361,6 +1374,56 @@ function renderStackedSvg(history) {
       ${[["cash", "Cash", "var(--fixed)"], ["etf", "ETFs", "var(--accent)"], ["stock", "Stocks", "#3b82f6"], ["crypto", "Crypto", "var(--crypto)"], ["liability", "Liabilities (−)", "var(--danger)"]].map(([k, lbl, col]) => `
         <button type="button" class="stack-pill ${state.wealthLayers[k] ? "" : "off"}" data-wlayer="${k}"><i class="sw" style="background:${col}"></i>${lbl}</button>`).join("")}
     </div>`;
+}
+
+function renderGoals() {
+  const gs = state.goalsData?.summary || { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 };
+  const goals = state.goalsData?.goals || [];
+  const overallPct = gs.total_target > 0 ? Math.min(100, (gs.total_saved / gs.total_target) * 100) : 0;
+  return `
+    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+      <div class="card kpi-card"><div class="kpi-label">Total saved</div><div class="kpi-val disp-num pos">${fmt(gs.total_saved)}</div><div class="kpi-sub">${overallPct.toFixed(0)}% of ${fmt(gs.total_target)}</div></div>
+      <div class="card kpi-card"><div class="kpi-label">Combined targets</div><div class="kpi-val disp-num">${fmt(gs.total_target)}</div><div class="kpi-sub">${gs.goal_count} active goal(s)</div></div>
+      <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Monthly pace needed</div><div class="kpi-val disp-num">${fmt(gs.monthly_pace_total)}</div><div class="kpi-sub">For goals with a target date</div></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px;flex-wrap:wrap">
+      <span class="tx-sub">Sinking funds keep future purchases separate from monthly spending caps.</span>
+      <button class="ctl sm primary" id="new-goal-btn" type="button">+ New savings goal</button>
+    </div>
+    ${goals.length ? `<div class="grid-2">
+      ${goals.map(g => {
+        const done = g.remaining_amount <= 0.01;
+        return `<div class="card">
+          <h3 style="margin-bottom:6px">
+            <span><i class="cat-dot" style="background:${esc(g.color)};margin-right:8px"></i>${esc(g.name)}</span>
+            <span class="tag ${done ? "ok" : ""}">${done ? "Reached ✓" : `${Math.round(g.progress_pct)}%`}</span>
+          </h3>
+          <div style="display:flex;justify-content:space-between;align-items:baseline;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+            <strong class="disp-num" style="font-size:21px">${fmt(g.current_amount)} <span class="tx-sub" style="font-size:13px;font-weight:500">/ ${fmt(g.target_amount)}</span></strong>
+            ${g.suggested_monthly ? `<span class="tag">${fmt(g.suggested_monthly)}/mo${g.months_left !== null ? ` · ${g.months_left} mo` : ""}</span>` : (g.target_date ? `<span class="tx-sub">due ${esc(g.target_date)}</span>` : "")}
+          </div>
+          <div class="cat-bar" style="height:8px;margin-bottom:10px"><i style="width:${g.progress_pct}%;background:${esc(g.color)}"></i></div>
+          ${g.note || g.target_date ? `<div class="tx-sub" style="margin-bottom:10px">${g.target_date ? `Target date: ${esc(g.target_date)}` : ""}${g.target_date && g.note ? " · " : ""}${esc(g.note || "")}</div>` : ""}
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:${g.entries?.length ? "10px" : "0"}">
+            <button class="ctl sm primary" data-goal-dep="${g.id}" data-goal-name="${esc(g.name)}" type="button">+ Deposit</button>
+            <button class="ctl sm" data-goal-wd="${g.id}" data-goal-name="${esc(g.name)}" type="button">− Withdraw</button>
+            <button class="ctl sm ghost" data-goal-edit="${g.id}" type="button">Edit</button>
+            <button class="ctl sm danger" data-goal-del="${g.id}" type="button" style="margin-left:auto">Delete</button>
+          </div>
+          ${g.entries?.length ? `<div style="border-top:1px solid var(--line-soft);padding-top:8px">
+            ${g.entries.slice(0, 3).map(e => `<div class="list-row" style="padding:4px 0;font-size:12px">
+              <span class="tx-sub">${esc(e.entry_date)} ${e.note ? `· ${esc(e.note)}` : ""}</span>
+              <strong class="num" style="color:${e.amount >= 0 ? "var(--good)" : "var(--danger)"}">${fmt(e.amount, true)}</strong>
+            </div>`).join("")}
+          </div>` : ""}
+        </div>`;
+      }).join("")}
+    </div>` : `<div class="card onboarding">
+      <h2>Create your first savings goal</h2>
+      <p>Set aside money every month for an emergency fund, new laptop, vacation, or down payment. Each deposit tracks progress and shows the monthly pace needed to hit your target date.</p>
+      <button class="ctl primary" id="empty-goal-btn" type="button">+ New savings goal</button>
+    </div>`}
+  `;
 }
 
 function renderWealth() {
@@ -1808,6 +1871,7 @@ function render() {
     budget: renderBudget,
     subscriptions: renderSubscriptions,
     travel: renderTravel,
+    goals: renderGoals,
     wealth: renderWealth,
     holdings: renderHoldings,
     wealthAccounts: renderWealthAccounts,
@@ -2154,6 +2218,94 @@ function bindEvents() {
       toast("Trip assignments saved"); await loadAll();
     };
   });
+
+  /* Savings goals */
+  const openGoalModal = (existing = null) => openActionDialog(
+    existing ? "Edit savings goal" : "New savings goal",
+    "Track future purchases, emergency funds, or sinking funds",
+    `<form id="f-goal" class="stack" style="gap:10px">
+      <label class="field">Goal name<input name="name" required placeholder="e.g. Emergency Fund, Japan Trip" value="${esc(existing?.name || "")}"></label>
+      <div class="grid-2">
+        <label class="field">Target amount (€)<input name="target" type="number" step="0.01" min="1" required value="${existing ? existing.target_amount : ""}"></label>
+        ${existing ? `<label class="field">Target date<input name="due" type="date" value="${esc(existing.target_date || "")}"></label>` : `<label class="field">Starting deposit (€)<input name="initial" type="number" step="0.01" min="0" value="0"></label>`}
+      </div>
+      <div class="grid-2">
+        ${existing ? `<label class="field">Accent color<input name="color" type="color" value="${esc(existing.color || "#1d4ed8")}" style="height:38px;padding:2px"></label>` : `<label class="field">Target date (optional)<input name="due" type="date" value=""></label>`}
+        ${existing ? `<label class="field">Note<input name="note" value="${esc(existing.note || "")}"></label>` : `<label class="field">Accent color<input name="color" type="color" value="#1d4ed8" style="height:38px;padding:2px"></label>`}
+      </div>
+      ${existing ? "" : `<label class="field">Note (optional)<input name="note" placeholder="e.g. 6 months living expenses"></label>`}
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("f-goal").onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          if (existing) {
+            await api(`/api/goals/${existing.id}`, {
+              method: "PUT",
+              body: JSON.stringify({ name: f.name.value, target_amount: Number(f.target.value), target_date: f.due.value || "", color: f.color.value, note: f.note.value }),
+            });
+            toast("Goal updated");
+          } else {
+            await api("/api/goals", {
+              method: "POST",
+              body: JSON.stringify({ name: f.name.value, target_amount: Number(f.target.value), initial_amount: Number(f.initial.value || 0), target_date: f.due.value || "", color: f.color.value, note: f.note.value }),
+            });
+            toast("Savings goal created");
+          }
+          closeActionDialog();
+          await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  const ng = document.getElementById("new-goal-btn"); if (ng) ng.onclick = () => openGoalModal();
+  const eg = document.getElementById("empty-goal-btn"); if (eg) eg.onclick = () => openGoalModal();
+  document.querySelectorAll("[data-goal-edit]").forEach(b => {
+    b.onclick = () => {
+      const g = (state.goalsData?.goals || []).find(x => x.id === Number(b.dataset.goalEdit));
+      if (g) openGoalModal(g);
+    };
+  });
+  document.querySelectorAll("[data-goal-del]").forEach(b => {
+    b.onclick = async () => {
+      await api(`/api/goals/${b.dataset.goalDel}`, { method: "DELETE" });
+      toast("Goal deleted"); await loadAll();
+    };
+  });
+  const openEntryModal = (id, name, isWithdraw) => openActionDialog(
+    isWithdraw ? `Withdraw from ${name}` : `Deposit into ${name}`,
+    isWithdraw ? "Recorded as a negative entry in your goal ledger" : "Adds funds toward your target amount",
+    `<form id="f-goal-entry" class="stack" style="gap:10px">
+      <div class="grid-2">
+        <label class="field">Amount (€)<input name="amount" type="number" step="0.01" min="0.01" required autofocus></label>
+        <label class="field">Date<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
+      </div>
+      <label class="field">Note (optional)<input name="note" placeholder="${isWithdraw ? "e.g. Bought flight ticket" : "e.g. Monthly transfer"}"></label>
+      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("f-goal-entry").onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target;
+        const amt = isWithdraw ? -Math.abs(Number(f.amount.value)) : Math.abs(Number(f.amount.value));
+        try {
+          await api(`/api/goals/${id}/entries`, {
+            method: "POST",
+            body: JSON.stringify({ amount: amt, entry_date: f.date.value, note: f.note.value }),
+          });
+          closeActionDialog();
+          toast(isWithdraw ? "Withdrawal recorded" : "Deposit added");
+          await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  document.querySelectorAll("[data-goal-dep]").forEach(b => { b.onclick = () => openEntryModal(Number(b.dataset.goalDep), b.dataset.goalName, false); });
+  document.querySelectorAll("[data-goal-wd]").forEach(b => { b.onclick = () => openEntryModal(Number(b.dataset.goalWd), b.dataset.goalName, true); });
 
   /* Wealth */
   document.querySelectorAll("[data-wmode]").forEach(b => { b.onclick = () => { state.wealthChartMode = b.dataset.wmode; render(); }; });

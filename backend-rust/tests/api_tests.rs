@@ -9,7 +9,7 @@ use finance_os_server::{
     db,
     integrations::{has_cross_source_duplicate, store_eb_session_pending},
     rules::{is_statistically_recurring, match_category},
-    routes::resolve_cycle_dates,
+    routes::{compute_goal_pace, resolve_cycle_dates},
     scheduler::list_integration_settings,
     trip_report::generate_trip_pdf,
     wealth::{compute_yearly_tax_summary, wealth_dashboard},
@@ -344,4 +344,14 @@ fn enable_banking_pending_mapping_and_cross_source_dedup() {
         "EUR",
         "Other Shop"
     ));
+}
+
+#[test]
+fn savings_goal_pace_calculation() {
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
+    let (months, pace) = compute_goal_pace(1200.0, "2027-06-27", today);
+    assert_eq!(months, Some(6));
+    assert_eq!(pace, Some(200.0));
+    assert_eq!(compute_goal_pace(0.0, "2027-06-27", today), (None, None));
+    assert_eq!(compute_goal_pace(500.0, "", today), (None, None));
 }

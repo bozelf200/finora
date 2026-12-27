@@ -348,6 +348,29 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             auto_lock_minutes INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        -- Savings goals / sinking funds (小金库)
+        CREATE TABLE IF NOT EXISTS savings_goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            target_amount REAL NOT NULL,
+            current_amount REAL NOT NULL DEFAULT 0,
+            target_date TEXT NOT NULL DEFAULT '',
+            color TEXT NOT NULL DEFAULT '#1d4ed8',
+            note TEXT NOT NULL DEFAULT '',
+            is_archived INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS savings_goal_entries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id INTEGER NOT NULL REFERENCES savings_goals(id) ON DELETE CASCADE,
+            entry_date TEXT NOT NULL,
+            amount REAL NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         "#,
     )?;
 
