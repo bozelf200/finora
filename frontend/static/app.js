@@ -324,15 +324,11 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
     const foundList = state.discoveredServers || [];
     stepHtml = `
       <div class="auth-step-slide">
-        <h1 class="auth-title">Connect server</h1>
-        <p class="auth-sub">Auto-discover a Finance OS host on your Wi-Fi, or paste a LAN / Tailscale URL.</p>
+        <h1 class="auth-title">Connect to a server</h1>
+        <p class="auth-sub">${state.scanningLan ? "Looking for Finance OS on your Wi-Fi…" : "Pick a discovered server on your network, or enter its address."}</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
-        <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px">
-          <button class="ctl sm" type="button" id="lan-scan-btn" ${state.scanningLan ? "disabled" : ""}>${state.scanningLan ? "Scanning LAN…" : "Scan LAN (mDNS)"}</button>
-          <span class="tx-sub">${foundList.length ? `${foundList.length} host(s) found` : "Finds _financeos._tcp.local."}</span>
-        </div>
-        ${foundList.length ? `<div class="stack" style="gap:6px;margin-bottom:14px">
-          ${foundList.map((s, i) => `<button type="button" class="event-card" data-pick-srv="${i}" style="padding:10px 12px">
+        ${foundList.length ? `<div class="stack" style="gap:8px;margin-bottom:14px">
+          ${foundList.map((s, i) => `<button type="button" class="event-card" data-pick-srv="${i}" style="padding:11px 13px">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
               <strong>${esc(s.instance_name || s.host)}</strong>
               <span class="tag ${s.auth_required ? "ok" : ""}">${s.auth_required ? "Locked" : "Open"}</span>
@@ -340,12 +336,21 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
             <div class="tx-sub num">${esc(s.url)} · fp <code>${esc(s.key_fingerprint || "—")}</code></div>
           </button>`).join("")}
         </div>` : ""}
-        <form id="connect-server-form" class="stack" style="gap:14px">
-          <label class="auth-field">Server URL<input name="base" id="connect-base-input" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required></label>
-          <label class="auth-field">API Token (optional)<input name="token" type="password" placeholder="FINANCE_API_TOKEN" value="${esc(getApiToken())}"></label>
-          <button class="ctl primary auth-submit" type="submit">Test &amp; connect</button>
+        <form id="connect-server-form" class="stack" style="gap:13px">
+          <label class="auth-field">Server address
+            <input name="base" id="connect-base-input" type="url" placeholder="http://192.168.1.50:17420" value="${esc(getApiBase())}" required>
+          </label>
+          <details class="auth-adv" ${getApiToken() ? "open" : ""}>
+            <summary>Advanced: API token (optional)</summary>
+            <label class="auth-field">FINANCE_API_TOKEN<input name="token" type="password" placeholder="Only if enabled on host" value="${esc(getApiToken())}"></label>
+          </details>
+          <button class="ctl primary auth-submit" type="submit">Connect</button>
         </form>
-        ${getApiBase() ? `<div class="auth-footer-links"><button class="text-link" type="button" id="connect-clear-btn">Use local host</button><span>Verify fp before trusting</span></div>` : `<div class="auth-footer-links"><span>Verify key fingerprint before trusting</span></div>`}
+        <div class="auth-footer-links">
+          <button class="text-link" type="button" id="server-back-btn">← Back</button>
+          <button class="text-link" type="button" id="lan-scan-btn" ${state.scanningLan ? "disabled" : ""}>${state.scanningLan ? "Scanning…" : "Rescan network"}</button>
+        </div>
+        ${getApiBase() ? `<div class="auth-footer-links" style="margin-top:8px"><button class="text-link" type="button" id="connect-clear-btn">Reset to local vault</button><span></span></div>` : ""}
       </div>`;
   } else if (mode === "mfa") {
     stepHtml = `
@@ -405,7 +410,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
         <div class="auth-footer-links">
-          <span>Account required to unlock ledger</span>
+          <button class="text-link" type="button" id="have-server-btn">Already have a server? →</button>
           <span>Argon2id · AES-256-GCM</span>
         </div>
       </div>`;
@@ -421,46 +426,23 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <button class="ctl primary auth-submit" type="submit">Sign in</button>
         </form>
         <div class="auth-footer-links">
-          <span>Protected by Argon2id</span>
+          <button class="text-link" type="button" id="have-server-btn">Connect another server →</button>
           <span>${esc(getApiBase() ? getApiBase().replace(/^https?:\/\//, "") : "Local vault")}</span>
         </div>
       </div>`;
   }
 
-  const showSeg = mode !== "mfa" && mode !== "setup-mfa";
-  const paneHtml = `
-    ${showSeg ? `
-      <div class="auth-seg" data-pos="${segPos}" role="tablist">
-        <span class="auth-seg-indicator" aria-hidden="true"></span>
-        <button type="button" class="${!isServer ? "active" : ""}" data-auth-tab="${primaryMode}">${primaryTabLabel}</button>
-        <button type="button" class="${isServer ? "active" : ""}" data-auth-tab="server">Server URL</button>
-      </div>
-    ` : ""}
-    <div class="auth-step-viewport">${stepHtml}</div>
-  `;
+  const paneHtml = `<div class="auth-step-viewport">${stepHtml}</div>`;
 
   const root = document.getElementById("auth-root");
-  const existingSeg = root.querySelector(".auth-seg");
   const existingViewport = root.querySelector(".auth-step-viewport");
-  if (showSeg && existingSeg && existingViewport) {
-    existingSeg.dataset.pos = segPos;
-    existingSeg.querySelectorAll("[data-auth-tab]").forEach(btn => {
-      btn.classList.toggle("active", (btn.dataset.authTab === "server") === isServer);
-    });
+  if (existingViewport) {
     existingViewport.innerHTML = stepHtml;
-    // Bind only right-pane events without resetting left showcase or seg pill!
-    root.querySelectorAll("[data-auth-tab]").forEach(btn => {
-      btn.onclick = () => renderAuthExperience(btn.dataset.authTab, "");
-    });
-    const fakePane = existingViewport;
-    bindAuthPaneEvents(fakePane, mode, extra);
+    bindAuthPaneEvents(existingViewport, mode, extra);
     return;
   }
 
   mountAuthShell(paneHtml, mountedRoot => {
-    mountedRoot.querySelectorAll("[data-auth-tab]").forEach(btn => {
-      btn.onclick = () => renderAuthExperience(btn.dataset.authTab, "");
-    });
     bindAuthPaneEvents(mountedRoot, mode, extra);
   });
 }
@@ -570,8 +552,7 @@ function bindAuthPaneEvents(scope, mode, extra) {
       }
     };
 
-    const lanScan = document.getElementById("lan-scan-btn");
-    if (lanScan) lanScan.onclick = async () => {
+    const runLanScan = async () => {
       state.scanningLan = true;
       renderAuthExperience("server", "");
       try {
@@ -583,12 +564,27 @@ function bindAuthPaneEvents(scope, mode, extra) {
         }
         state.discoveredServers = Array.isArray(servers) ? servers : [];
         state.scanningLan = false;
-        renderAuthExperience("server", state.discoveredServers.length ? "" : "No Finance OS hosts found on this LAN. Make sure the Mac/Docker host runs with FINANCE_BIND_HOST=0.0.0.0.");
+        renderAuthExperience("server", state.discoveredServers.length ? "" : "No servers found automatically on Wi-Fi. Enter your URL manually below.");
       } catch (err) {
         state.scanningLan = false;
-        renderAuthExperience("server", err.message || "LAN scan failed");
+        renderAuthExperience("server", err.message || "Network scan failed");
       }
     };
+
+    const haveServer = document.getElementById("have-server-btn");
+    if (haveServer) haveServer.onclick = () => {
+      state.discoveredServers = [];
+      renderAuthExperience("server", "");
+      // Auto-scan Wi-Fi inside Tauri apps (just like Home Assistant!)
+      if (window.__TAURI_INTERNALS__) runLanScan();
+    };
+    const srvBack = document.getElementById("server-back-btn");
+    if (srvBack) srvBack.onclick = () => {
+      state.scanningLan = false;
+      renderAuthExperience(state.authStatus?.auth_configured ? "login" : "setup", "");
+    };
+    const lanScan = document.getElementById("lan-scan-btn");
+    if (lanScan) lanScan.onclick = runLanScan;
     scope.querySelectorAll("[data-pick-srv]").forEach(btn => {
       btn.onclick = () => {
         const s = state.discoveredServers[Number(btn.dataset.pickSrv)];
