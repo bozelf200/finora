@@ -801,6 +801,48 @@ html[data-theme="dark"] .m-hero-card {
   word-break: break-all;
 }
 
+/* QR Code Scanner Viewfinder inside Bottom Sheet */
+.m-qr-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 310px;
+  border-radius: 18px;
+  overflow: hidden;
+  background: #080f1a;
+  display: grid;
+  place-items: center;
+}
+.m-qr-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.m-qr-reticle {
+  position: absolute;
+  width: 66%;
+  height: 66%;
+  max-width: 210px;
+  max-height: 210px;
+  border: 2.5px solid #60a5fa;
+  border-radius: 22px;
+  box-shadow: 0 0 0 999px rgba(8, 15, 26, 0.42);
+  pointer-events: none;
+}
+.m-qr-status {
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 12px;
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: #f8fafc;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.65);
+  pointer-events: none;
+}
+
 /* ================= Apple HIG Redesign for ALL Shared Responsive Pages (<=640px) ================= */
 @media (max-width: 640px) {
   html, body {

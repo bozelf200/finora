@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.35";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.36";
 
 const mState = {
   tab: "overview",
@@ -117,6 +117,7 @@ const ICONS = {
   moon: `<svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M16 12A6.5 6.5 0 0 1 8 4a6.8 6.8 0 1 0 8 8z"/></svg>`,
   search: `<svg viewBox="0 0 20 20" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="9" cy="9" r="5.8"/><path d="M13.5 13.5 17 17"/></svg>`,
   plus: `<svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg>`,
+  qr: `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM20 14v3M14 20h6M18 18h2"/></svg>`,
   chev: `<svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`,
 };
 
@@ -310,8 +311,11 @@ function renderSyncTab() {
             <div><small style="color:var(--m-ink-2);font-size:11.5px">${esc(t("mob.filter_pending"))}</small><div class="num" style="font-size:13.5px;font-weight:600;margin-top:2px">${Number(s.pending_uploads || 0)}</div></div>
           </div>
           <button type="button" class="m-btn primary" id="m-sync-now-btn" ${mState.syncing ? "disabled" : ""}>${esc(mState.syncing ? t("mob.syncing") : t("mob.sync_now"))}</button>
+          <button type="button" class="m-btn" id="m-qr-scan-btn">${ICONS.qr}<span>${esc(t("mob.scan_qr"))}</span></button>
           <button type="button" class="m-btn danger" id="m-disconnect-btn">${esc(t("mob.disconnect"))}</button>
-        ` : ""}
+        ` : `
+          <button type="button" class="m-btn primary" id="m-qr-scan-btn">${ICONS.qr}<span>${esc(t("mob.scan_qr"))}</span></button>
+        `}
       </div>
     </section>
 
@@ -477,7 +481,162 @@ function renderMobileApp() {
   bindMobileEvents(root);
 }
 
+let qrStream = null;
+let qrScanTimer = null;
+function stopQrScanner() {
+  if (qrScanTimer) { clearInterval(qrScanTimer); qrScanTimer = null; }
+  if (qrStream) {
+    try { qrStream.getTracks().forEach(tr => tr.stop()); } catch {}
+    qrStream = null;
+  }
+}
+
+function parsePairingQrPayload(raw) {
+  const txt = String(raw || "").trim();
+  if (!txt) return null;
+  if (txt.startsWith("{")) {
+    try {
+      const obj = JSON.parse(txt);
+      const url = String(obj.url || "").trim().replace(/\/+$/, "");
+      if (url.startsWith("http://") || url.startsWith("https://")) {
+        return { url, certFp: String(obj.cert_fp || "").trim(), token: String(obj.token || "").trim() };
+      }
+    } catch {}
+    return null;
+  }
+  if (txt.startsWith("http://") || txt.startsWith("https://")) {
+    return { url: txt.replace(/\/+$/, ""), certFp: "", token: "" };
+  }
+  return null;
+}
+
+async function applyPairingFromQr(raw) {
+  const parsed = parsePairingQrPayload(raw);
+  if (!parsed) {
+    mToast(t("mob.qr_invalid"));
+    return false;
+  }
+  stopQrScanner();
+  closeMobileSheet();
+  let host = parsed.url;
+  try { host = new URL(parsed.url).host; } catch {}
+  await invoke("mobile_set_config", { key: "paired_url", value: parsed.url });
+  await invoke("mobile_set_config", { key: "paired_cert_fp", value: parsed.certFp });
+  if (parsed.token) await invoke("mobile_set_config", { key: "paired_token", value: parsed.token });
+  await invoke("mobile_set_config", { key: "paired_host", value: host });
+  await refreshMobileData();
+  renderMobileApp();
+  mToast(t("mob.qr_paired", { host }));
+  await runDesktopSync();
+  return true;
+}
+
+function openQrScannerSheet() {
+  stopQrScanner();
+  openMobileSheet(
+    t("mob.qr_title"),
+    `
+      <div class="m-qr-stage">
+        <video id="m-qr-video" autoplay playsinline muted></video>
+        <div class="m-qr-reticle" aria-hidden="true"></div>
+        <div class="m-qr-status" id="m-qr-status">${esc(t("mob.qr_hint"))}</div>
+      </div>
+      <div id="m-qr-fallback-msg" class="m-note-banner warn" hidden></div>
+      <label class="m-btn" style="cursor:pointer">
+        <span>${esc(t("mob.qr_pick_photo"))}</span>
+        <input id="m-qr-file" type="file" accept="image/*" capture="environment" hidden>
+      </label>
+      <form id="m-qr-paste-form" style="display:flex;gap:8px">
+        <input class="m-input" id="m-qr-paste" type="text" placeholder="${esc(t("mob.qr_paste_ph"))}" style="flex:1;min-width:0">
+        <button class="m-btn primary sm" type="submit" style="min-height:46px">${esc(t("mob.qr_apply"))}</button>
+      </form>
+    `,
+    "",
+    async () => {
+      const statusEl = document.getElementById("m-qr-status");
+      const warnEl = document.getElementById("m-qr-fallback-msg");
+      const video = document.getElementById("m-qr-video");
+      const fileInp = document.getElementById("m-qr-file");
+      const pasteForm = document.getElementById("m-qr-paste-form");
+
+      pasteForm.onsubmit = async e => {
+        e.preventDefault();
+        await applyPairingFromQr(document.getElementById("m-qr-paste").value);
+      };
+
+      fileInp.onchange = async () => {
+        const f = fileInp.files?.[0];
+        if (!f) return;
+        try {
+          if (!("BarcodeDetector" in window)) throw new Error(t("mob.qr_no_detector"));
+          const det = new window.BarcodeDetector({ formats: ["qr_code"] });
+          const bmp = await createImageBitmap(f);
+          const hits = await det.detect(bmp);
+          bmp.close?.();
+          if (hits?.length && hits[0].rawValue) {
+            await applyPairingFromQr(hits[0].rawValue);
+          } else {
+            mToast(t("mob.qr_invalid"));
+          }
+        } catch (err) {
+          mToast(err?.message || t("mob.qr_invalid"));
+        } finally {
+          fileInp.value = "";
+        }
+      };
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (warnEl) { warnEl.hidden = false; warnEl.textContent = t("mob.qr_no_camera"); }
+        if (statusEl) statusEl.textContent = "";
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false,
+        });
+        if (!mState.sheetOpen) { stream.getTracks().forEach(tr => tr.stop()); return; }
+        qrStream = stream;
+        if (video) {
+          video.srcObject = stream;
+          await video.play().catch(() => {});
+        }
+      } catch {
+        if (warnEl) { warnEl.hidden = false; warnEl.textContent = t("mob.qr_no_camera"); }
+        if (statusEl) statusEl.textContent = "";
+        return;
+      }
+
+      if (!("BarcodeDetector" in window)) {
+        if (warnEl) { warnEl.hidden = false; warnEl.textContent = t("mob.qr_no_detector"); }
+        return;
+      }
+
+      try {
+        const det = new window.BarcodeDetector({ formats: ["qr_code"] });
+        let busy = false;
+        qrScanTimer = setInterval(async () => {
+          if (busy || !mState.sheetOpen || !video || video.readyState < 2) return;
+          busy = true;
+          try {
+            const hits = await det.detect(video);
+            if (hits?.length && hits[0].rawValue) {
+              const ok = await applyPairingFromQr(hits[0].rawValue);
+              if (ok) return;
+            }
+          } catch {}
+          busy = false;
+        }, 160);
+      } catch {
+        if (warnEl) { warnEl.hidden = false; warnEl.textContent = t("mob.qr_no_detector"); }
+      }
+    }
+  );
+}
+
 function closeMobileSheet() {
+  stopQrScanner();
   const scrim = document.getElementById("m-scrim");
   const sheet = document.getElementById("m-sheet");
   if (!sheet || !scrim) return;
@@ -913,6 +1072,8 @@ function bindMobileEvents(root) {
     }
   };
 
+  const qrBtn = document.getElementById("m-qr-scan-btn");
+  if (qrBtn) qrBtn.onclick = openQrScannerSheet;
   const syncBtn = document.getElementById("m-sync-now-btn");
   if (syncBtn) syncBtn.onclick = runDesktopSync;
   const discBtn = document.getElementById("m-disconnect-btn");
