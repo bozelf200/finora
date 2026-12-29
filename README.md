@@ -1,124 +1,128 @@
-# 财序 · Finora
+<div align="center">
 
-**财序 · Finora** is a local-first, encrypted personal finance workspace built with a **Rust (`axum` + `tokio` + `rusqlite`) backend** and a dependency-free **Cobalt Studio** web client.
+<img src="frontend/static/logo.svg" alt="Finora logo" width="88" height="88" />
 
-Your ledger stays on your machine. Sensitive credentials and API keys are encrypted at rest with **AES-256-GCM (AAD-bound)**, and portable backups support both **X25519 asymmetric public-key encryption (`.fosbak` v2)** and **Argon2id passphrase encryption (`.fosbak` v1)**.
+# Finora
 
-## Core Features
+**Local-first, encrypted personal finance workspace for macOS & Android**
 
-- **Zero hardcoded rules:** all categories, exact merchant rules, and substring/regex rules are user-defined, with hit-count preview before adding rules. Both income and expenses match user rules.
-- **Cashflow, charts & planning:** monthly budget ruler, category CRUD with live caps, percentage-tolerance recurring floor, **Savings goals / sinking funds** (`Plan → Savings goals`), **multi-chart analytics** (`Activity → Charts`: monthly income vs spend & net trend, category donut, top merchants, daily & weekday rhythm), generic transfer & refund pairing, **split transactions** (atomic exact-sum validation), and trip/event isolation (pre-trip bookings supported).
-- **Wealth & portfolio (P0):** multi-asset stacked trend chart with **liabilities plotted below €0** and dashed Net Worth curve (`€ Stacked` / `% Share`), full Holdings CRUD (`ETF`, `Stock`, `Crypto`, `Other`), **target allocation & rebalancing drift**, cash snapshots, and ECB daily FX conversion.
-- **Yearly tax summary foundation:** `investment_events` ledger computing FIFO realized gains on trade-date FX, gross dividends, withholding tax, fees, and year-end net worth snapshots.
-- **Security & encryption:**
-  - `AES-256-GCM` field-level encryption with AAD binding (`table:column:row_id`) and `Zeroizing` key buffers.
-  - `FINANCE_MASTER_KEY` or `FINANCE_PASSPHRASE` (Argon2id) or auto-generated `0600` key file at `data/.master.key`.
-  - **Asymmetric & symmetric backups (`.fosbak`):** v2 uses X25519 ephemeral ECDH + HKDF-SHA256 + AES-256-GCM with the recipient public key & fingerprint AAD-bound in the header (private key is **never** persisted by the server); v1 retains Argon2id passphrase compatibility. Both verify SHA-256 & SQLite integrity before atomic restore.
-  - **Per-user database isolation & BYOK envelope encryption:** each account after the first gets an isolated SQLite vault (`vaults/user-<id>-<rand>.sqlite`, `0600`) scoped via `tokio::task_local!`, with `managed`, `password` (Argon2id), or `byok` (user 256-bit hex key) KEK modes, zero-rewrite `rotate-kek`, and idle auto-lock with `Zeroizing` RAM buffers.
-  - **Loopback-first desktop networking & optional LAN TLS sync:** Mac app UI always binds strictly to loopback (`127.0.0.1:17420`). Optional phone sync runs on a **separate listener** (`0.0.0.0:17421`, **OFF by default**, persisted in `network.json` `0600`), refuses to enable without user authentication configured, serves **self-signed ECDSA P-256 TLS 1.2/1.3** (`axum-server` + `rustls` + `rcgen`, key `0600`) by default, sets `HSTS` and `; Secure` cookies over TLS, blocks network setting changes from LAN clients (`403 Forbidden`), and exposes the SHA-256 certificate fingerprint in mDNS TXT records and pairing QR codes for pinning.
-  - Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `no-store`, optional constant-time Bearer token auth (`FINANCE_API_TOKEN`), and no wildcard `Access-Control-Allow-Credentials`.
-  - **Login & TOTP MFA:** Argon2id password hashing, SHA-256-hashed session tokens (`HttpOnly; SameSite=Lax` cookie + `X-Session-Token` for mobile/Tauri), RFC 6238 6-digit TOTP with AES-256-GCM-encrypted secret at rest, **offline SVG QR code** (zero external CDN), 8 single-use recovery codes (SHA-256 hashed), brute-force lockout, and active session management.
-- **Idempotent CSV import:** preview and SHA-256 deduplicated import.
-- **Direct connectors & background scheduler:** pure-Rust Enable Banking RS256 OAuth + initial 90-day sync + custom backfill `date_from`, eToro read-only portfolio sync, per-integration auto-sync scheduler (`ecb_fx`, `enablebanking`, `etoro`), unified **Sync all**, and account rename / archive / single-account sync.
-- **Trip PDF reports:** dependency-free Cobalt-styled `GET /api/events/:id/report.pdf` summary export.
-- **Refund & reimbursement linking:** automatic candidate matching plus manual purchase lookup and unlink from the transaction drawer.
-- **Local MCP server (opt-in AI interface):** built-in AI provider integrations have been removed. Instead, `Settings → MCP` lets you toggle a private loopback-only **Model Context Protocol (MCP)** HTTP/JSON-RPC 2.0 endpoint (`127.0.0.1:17422/mcp`, **OFF by default**, SHA-256-hashed Bearer token, `mcp.json` `0600`) with separate opt-in toggles for reading individual transactions (default OFF) and categorizing transactions (default OFF). Management endpoints are blocked from the LAN listener (`403 Forbidden`).
+[![Release](https://img.shields.io/badge/release-v0.2.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLite-b45309?style=flat-square&logo=rust)](backend-rust/)
+[![Encryption](https://img.shields.io/badge/encryption-AES--256--GCM%20%C2%B7%20X25519-0f766e?style=flat-square)](#security-architecture)
+[![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#local-mcp-server)
+[![License](https://img.shields.io/badge/license-MIT-475569?style=flat-square)](LICENSE)
 
-## Quick Start
+**English** · [简体中文](README.zh-CN.md) · [Nederlands](README.nl.md)
 
-### Local (Rust)
+</div>
 
-```bash
-make rust-run
-```
+---
 
-Open [http://127.0.0.1:3000](http://127.0.0.1:3000).
+**Finora** is a local-first, privacy-focused personal finance application powered by a **Rust (`axum` + `tokio` + `rusqlite`)** engine and a zero-dependency **Cobalt Studio** interface. Your ledger stays encrypted on your own device — zero cloud accounts, zero telemetry, zero hardcoded rules.
 
-Run the Rust unit and integration tests:
+## Highlights
 
-```bash
-make test
-```
+- **Cashflow, budgets & analytics:** customizable monthly cycle start day (1–28), custom date ranges, category CRUD with budget caps, percentage-tolerance recurring floor, atomic split transactions, generic transfer & refund pairing, **trip/event isolation** with PDF reports, **savings goals / sinking funds**, and 5 interactive SVG charts (income vs. spend & net trend, category donut with drill-down filtering, top merchants, daily & weekday rhythm).
+- **Wealth & FIFO tax foundation:** multi-asset stacked trend chart with **liabilities plotted below €0**, holdings CRUD (`ETF`, `Stock`, `Crypto`, `Other`), target allocation & rebalancing drift, cash snapshots, ECB daily FX sync, and `investment_events` FIFO realized gains, dividends, and withholding tax summaries.
+- **Direct connectors (verified live before saving):**
+  - **Enable Banking** — RS256 OAuth, live credential verification, custom HTTPS redirect URL, paste-code exchange, account mapping review, 90-day sync & custom backfill.
+  - **eToro** — read-only portfolio sync with live credential verification.
+  - **Idempotent CSV import** — preview + SHA-256 deduplication.
+- **Local MCP Server (opt-in):** connect Claude Desktop, Cursor, or your own AI tools privately via `127.0.0.1:17422/mcp` (**OFF by default**).
+- **Native macOS desktop UX:** embedded Rust backend (`127.0.0.1:17420`), overlay titlebar, keyboard shortcuts (`⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`), server-enforced idle auto-lock, and **native Touch ID + Keychain unlock** (Touch ID default with switchable password mode).
+- **Trilingual UI:** instant switching between **English**, **简体中文**, and **Nederlands** (shows `Finora` in non-Chinese locales and `财序 · Finora` in Chinese).
 
-### macOS Desktop App & Android Remote-Sync Client (Tauri 2)
+## Security Architecture
 
-`tauri-app/` reuses the exact same Cobalt Studio frontend (`frontend/static/`) for both platforms:
+| Layer | Implementation |
+| --- | --- |
+| At-rest credential encryption | `AES-256-GCM` with AAD binding (`table:column:row_id`) & `Zeroizing` RAM buffers |
+| Key management | `FINANCE_MASTER_KEY`, `FINANCE_PASSPHRASE` (Argon2id), or auto-generated `0600` `.master.key` |
+| Backups (`.fosbak`) | **v2** X25519 ephemeral ECDH + HKDF-SHA256 + AES-256-GCM (private key never stored on server); **v1** Argon2id passphrase compatibility |
+| Auth & MFA | Argon2id password hashing, SHA-256 session tokens, RFC 6238 TOTP (offline SVG QR), 8 single-use recovery codes, brute-force lockout |
+| Screen lock & Touch ID | Server-enforced `is_locked`, idle auto-lock, native macOS `LocalAuthentication` + Keychain (only SHA-256 token hash in DB) |
+| Isolated vaults & BYOK | Per-user isolated SQLite vaults (`0600`) with `managed`, `password`, or `byok` KEK envelope encryption & zero-rewrite `rotate-kek` |
+| Networking | Loopback-first (`127.0.0.1:17420`). Optional LAN sync (`0.0.0.0:17421`, **OFF by default**) serves self-signed ECDSA P-256 **TLS 1.2/1.3** (`HSTS` + `; Secure` cookies), refuses to start without auth, blocks network/MCP admin routes (`403 Forbidden`), embeds SHA-256 `cert_fp` in mDNS & QR |
+| Hardening | Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `no-store`, no wildcard `Access-Control-Allow-Credentials` |
 
-- **macOS (`Finance OS.app`)** embeds `backend-rust` in-process (dedicated port `17420`, persistent DB under `~/Library/Application Support/com.financeos.ledger/`), features an overlay titlebar with traffic-light clearance, drag regions, and keyboard shortcuts (`⌘1–⌘5` workspaces, `⌘N` add transaction, `⌘R` sync all).
-- **Android (`app-universal-debug.apk`)** is a lightweight thin client (zero SQLite cross-compile bloat) that connects to your Mac or Docker Rust backend over **LAN or Tailscale**, with optional constant-time Bearer token auth (`FINANCE_API_TOKEN`) and a built-in **Server connection** screen.
+## Local MCP Server
 
-```bash
-# Build macOS desktop app
-make mac-app
+Toggle **Settings → MCP** to expose a private, loopback-only **Model Context Protocol (JSON-RPC 2.0)** server on `http://127.0.0.1:17422/mcp` for Claude Desktop, Cursor, and custom AI workflows:
 
-# Build Android debug APK (requires JDK 17 + Android SDK + NDK)
-make android-apk
-```
+- **Closed by default** — port `17422` is not opened until you enable it.
+- **Bearer token auth** — only the SHA-256 hash is persisted in `mcp.json` (`0600`); plaintext token is shown once on enable/rotate.
+- **12 tools across 3 permission tiers:**
+  - *Read-only summary (always on when MCP is enabled):* `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`
+  - *Individual transactions (`Allow reading individual transactions`, default OFF):* `list_transactions`, `list_uncategorized_transactions`
+  - *Write actions (`Allow categorizing transactions & creating rules`, default OFF):* `categorize_transaction`, `categorize_transactions_batch`, `create_category_rule`, `update_transaction_flags` (`is_recurring`, `is_transfer`, `category_id`, `note`)
 
-To sync your phone with your Mac host securely:
-
-1. Start the host with a token and Tailscale/LAN bind:
-   ```bash
-   FINANCE_BIND_HOST=0.0.0.0 FINANCE_PORT=17420 FINANCE_API_TOKEN="<strong-random-token>" make rust-run
-   ```
-2. Install the APK on your Android phone (via `adb install` or file copy).
-3. Enter `http://<mac-lan-or-tailscale-ip>:17420` and your `FINANCE_API_TOKEN` on the **Connect to Finance OS** screen (also editable under `Settings → Security & workspace`).
-
-### Docker
-
-```bash
-cp backend-rust/.env.example .env
-make docker-ui
-```
-
-Docker publishes to `127.0.0.1:3000` by default and runs as non-root user `financeos` (`uid 10001`).
+Credentials, passwords, backup keys, and IBANs are never exposed by any MCP tool.
 
 ## Enable Banking Setup
 
-See the visual annotated guide at [`pages/enable-banking-guide.png`](pages/enable-banking-guide.png) (and inside **Finora → Settings → Connections → Enable Banking → Edit → Setup guide**).
+No Cloudflare account, custom domain, or tunnel is required. Finora ships open-source static GitHub Pages URLs (`pages/`):
 
-1. Open Enable Banking Control Panel → **API Applications** → **Add a new application**.
-2. Select **Production** (for real banks / free personal Restricted Mode).
+<p align="center">
+  <a href="pages/enable-banking-guide.png">
+    <img src="pages/enable-banking-guide.png" alt="Annotated Enable Banking application setup guide" width="100%" />
+  </a>
+</p>
+
+1. Open the Enable Banking Control Panel → **API Applications** → **Add a new application**.
+2. Select **Production** (free personal Restricted Mode for real banks).
 3. Keep **Generate in the browser (using SubtleCrypto) and export private key** selected.
 4. Fill in:
    - **Allowed redirect URLs:** `https://bozelf200.github.io/personal-finance-os/callback.html`
    - **Email for data protection matters:** your own email address
    - **Privacy URL:** `https://bozelf200.github.io/personal-finance-os/privacy.html`
    - **Terms URL:** `https://bozelf200.github.io/personal-finance-os/terms.html`
-5. Click **Register**, save the downloaded `<UUID>.pem` private key (shown only once), copy the **Application ID (UUID)** into Finora, and click **Activate by linking accounts** in Enable Banking.
+5. Click **Register**, save the downloaded `<UUID>.pem` private key (shown only once), copy the **Application ID (UUID)** into **Finora → Settings → Connections → Enable Banking**, and click **Activate by linking accounts** in Enable Banking.
+6. If your browser does not automatically jump back to Finora, click **Paste code** and paste the code or full callback URL.
+
+## Download & Quick Start
+
+- **macOS (Recommended):** download `Finora_0.2.0_aarch64.dmg` from [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.2.0), drag **Finora.app** to **Applications**, and launch.
+  > **Note:** Unsigned local builds may require right-click → **Open** (or `xattr -cr /Applications/Finora.app`) on first launch.
+- **Run from source (Rust):**
+  ```bash
+  make rust-run   # http://127.0.0.1:3000
+  make test       # 21 unit + integration tests
+  ```
+- **Build macOS / Android (Tauri 2):**
+  ```bash
+  make mac-app
+  make android-apk
+  ```
+- **Docker (headless 24/7 server):**
+  ```bash
+  cp backend-rust/.env.example .env
+  make docker-ui
+  ```
+
+## Roadmap & Mobile Parity TODO
+
+- **Broker yearly tax statement importers:** eToro XLSX/CSV, Interactive Brokers (IBKR) Flex Query, DEGIRO / Trade Republic CSV feeding `investment_events`.
+- **Merchant-grouped review queue**, **monthly-scoped historical budgets**, **backend transaction pagination**, and **ECB historical FX backfill** (90-day / full archive).
+- **Mobile parity (implemented on macOS desktop, pending on mobile):**
+  - Native biometric unlock: Android (`BiometricPrompt` + Keystore) and iOS (`Face ID` / `Touch ID` + Keychain)
+  - Android WebView TLS certificate fingerprint pinning (`cert_fp`)
+  - Native camera QR code pairing scanner
+  - Rebuild & verify Android APK against latest frontend/ACL changes (`discover_lan_servers`)
+  - Verify Android in-WebView downloads/exports (2FA recovery codes `.txt`, `.fosbak`, trip PDF)
+  - Optional standalone offline mobile mode & iOS build/signing workflow
+  - Mobile one-tap quick actions equivalent to desktop shortcuts (`⌘L`, `⌘R`)
 
 ## Repository Layout
 
 ```text
-backend-rust/     Rust API, AEAD crypto, SQLite schema, scheduler, PDF generator, CSV import, wealth & tax engine
-frontend/static/  Cobalt Studio responsive web client (CSP-clean, zero dependencies)
-docs/             Product requirements and design notes
-data/             Local runtime database & master key (ignored by Git)
+backend-rust/     Rust API, AEAD crypto, MCP server, SQLite schema, wealth & tax engine
+frontend/static/  Cobalt Studio web client (EN / 中文 / NL, zero dependencies)
+tauri-app/        macOS desktop app (Touch ID, embedded Rust) & Android thin client
+pages/            Static GitHub Pages (Enable Banking callback, privacy, terms, guide)
+docs/             PRDs and architecture notes
 ```
-
-## TODO
-
-Planned and remaining unmigrated items:
-
-- **Broker yearly tax statement importers:** dedicated parsers for eToro XLSX/CSV account statements, Interactive Brokers (IBKR) Activity Flex Query XML/CSV, and DEGIRO / Trade Republic CSV exports feeding `investment_events`.
-- **Merchant-grouped review queue:** group uncategorized transactions by merchant for faster one-click categorization and rule creation.
-- **Monthly-scoped historical budgets:** store budget caps per month (`budget_month`) and add historical average budget suggestions.
-- **Backend transaction pagination:** server-side `limit`/`offset` pagination for large multi-year ledgers.
-- **ECB historical FX backfill:** 90-day and full historical ECB XML reference rates (`eurofxref-hist-90d.xml` / `eurofxref-hist.xml`) for accurate trade-date FX valuation.
-- **Multi-user authentication:** optional user accounts and session management for shared/remote deployments.
-- **Enable Banking public callback onboarding:** static GitHub Pages (`pages/callback.html`, `pages/privacy.html`, `pages/terms.html`, deployed via `.github/workflows/pages.yml`) plus customizable **Redirect URL** and **Paste code** exchange (`POST /api/integrations/enable-banking/exchange`). Enable GitHub Pages under repo *Settings → Pages → Source: GitHub Actions* to activate the live URLs.
-
-### Mobile Parity (Implemented on macOS Desktop, Missing on Mobile)
-
-- **Native biometric unlock on Android & iOS:** macOS desktop supports Touch ID + Keychain unlock (with biometric-default / switchable password lock screen via `/api/auth/biometric/*`). Android (`BiometricPrompt` + Android Keystore) and iOS (`Face ID` / `Touch ID` + Keychain) still return unsupported stubs in `tauri-app/src-tauri/src/lib.rs`.
-- **Android TLS certificate pinning (`cert_fp`):** desktop LAN sync server serves self-signed ECDSA P-256 TLS 1.2/1.3 and publishes its SHA-256 `cert_fp` in mDNS TXT records and pairing QR codes, but Android WebView does not natively pin/verify `cert_fp` yet.
-- **Native QR pairing scanner on mobile:** desktop shows pairing QR codes under `Settings → Devices`, while mobile currently relies on mDNS LAN discovery or manual URL entry (no camera QR scanner yet).
-- **Android APK sync & ACL verification:** rebuild and smoke-test Android APK with recent frontend/ACL changes (`2127e8b`, `c11dc3a`), including `discover_lan_servers` under the new `AppManifest` ACL (`window.__TAURI__.core.invoke` vs `window.__TAURI_INTERNALS__.invoke`).
-- **Mobile file downloads/exports:** verify in-WebView export/download flows on Android (2FA recovery codes `.txt`, `.fosbak` encrypted backup export/restore, and trip PDF reports).
-- **Offline / standalone mobile mode (optional):** desktop embeds `backend-rust` in-process with local SQLite (`127.0.0.1:17420`); Android is currently a remote-sync thin client requiring a reachable Mac/Docker host.
-- **iOS app build & signing:** iOS project build and free auto-resigning workflow (deferred).
-- **Keyboard shortcuts equivalent / mobile polish:** desktop has `⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`; ensure quick mobile actions (one-tap Lock / Sync) stay equally accessible.
 
 ## License
 
-Finance OS is available under the [MIT License](LICENSE).
+Released under the [MIT License](LICENSE).
