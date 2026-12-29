@@ -1109,7 +1109,7 @@ dependencies = [
 
 [[package]]
 name = "finance-os-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "finance-os-server",
  "finora-core",
@@ -1123,7 +1123,7 @@ dependencies = [
 
 [[package]]
 name = "finance-os-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1165,7 +1165,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "finora-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

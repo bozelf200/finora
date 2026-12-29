@@ -6,10 +6,11 @@
 
 **Local-first, encrypted personal finance workspace for macOS & Android**
 
-[![Release](https://img.shields.io/badge/release-v0.2.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/personal-finance-os/releases)
-[![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLite-b45309?style=flat-square&logo=rust)](backend-rust/)
-[![Encryption](https://img.shields.io/badge/encryption-AES--256--GCM%20%C2%B7%20X25519-0f766e?style=flat-square)](#security-architecture)
+[![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
+[![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#security-architecture)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#local-mcp-server)
 [![License](https://img.shields.io/badge/license-MIT-475569?style=flat-square)](LICENSE)
 
@@ -23,14 +24,15 @@
 
 ## Highlights
 
-- **Cashflow, budgets & analytics:** customizable monthly cycle start day (1–28), custom date ranges, category CRUD with budget caps, percentage-tolerance recurring floor, atomic split transactions, generic transfer & refund pairing, **trip/event isolation** with PDF reports, **savings goals / sinking funds**, and 5 interactive SVG charts (income vs. spend & net trend, category donut with drill-down filtering, top merchants, daily & weekday rhythm).
-- **Wealth & FIFO tax foundation:** multi-asset stacked trend chart with **liabilities plotted below €0**, holdings CRUD (`ETF`, `Stock`, `Crypto`, `Other`), target allocation & rebalancing drift, cash snapshots, ECB daily FX sync, and `investment_events` FIFO realized gains, dividends, and withholding tax summaries.
+- **Cashflow, budgets & analytics:** customizable monthly cycle start day (1–28), month stepper & popover picker, custom date ranges, category CRUD (with safe target-category reassignment on delete), percentage-tolerance recurring floor, atomic split transactions & loans/receivables (excluded from net worth & spending), generic **auto-transfer rules** with balance-conserving mirroring, **trip/event isolation** with PDF reports, **savings goals / sinking funds**, and interactive SVG charts (income vs. spend & net trend, category donut with drill-down popup & multi-month trends, top merchants, daily rhythm).
+- **Investments, Wealth & FIFO tax foundation:** dedicated top-level **Investments** tab with 100% local daily snapshots (`Stacked` / `Overlay` / `Return %`), **By holding | By account | By class** toggle & multi-account filter bar (includes native & external `position` assets); multi-asset **Wealth** trend with **liabilities plotted below €0**, deduplicated cash snapshots by `account_id`, target allocation & rebalancing drift, ECB daily FX sync, and `investment_events` FIFO realized gains, dividends, and withholding tax summaries.
 - **Direct connectors (verified live before saving):**
-  - **Enable Banking** — RS256 OAuth, live credential verification, custom HTTPS redirect URL, paste-code exchange, account mapping review, 90-day sync & custom backfill.
-  - **eToro** — read-only portfolio sync with live credential verification.
-  - **Idempotent CSV import** — preview + SHA-256 deduplication.
-- **Local MCP Server (opt-in):** connect Claude Desktop, Cursor, or your own AI tools privately via `127.0.0.1:17422/mcp` (**OFF by default**).
-- **Native macOS desktop UX:** embedded Rust backend (`127.0.0.1:17420`), overlay titlebar, keyboard shortcuts (`⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`), server-enforced idle auto-lock, and **native Touch ID + Keychain unlock** (Touch ID default with switchable password mode).
+  - **Enable Banking** — **3-step guided bank-linking wizard** (31 EU/EEA countries → searchable bank → details), **native in-app authorization window** with auto-capture & inline success/error feedback, RS256 OAuth, per-account **Pause/Resume sync**, 0-account warning, and already-configured provider cards disabled.
+  - **eToro** — read-only USD→EUR portfolio sync with live credential verification.
+  - **Idempotent CSV import** — built-in format guide + downloadable sample CSV + preview + SHA-256 deduplication.
+- **Local MCP Server (opt-in):** connect Claude Desktop, Cursor, or your own AI tools privately via `127.0.0.1:17422/mcp` (**OFF by default**) with **per-tool toggle switches** (9 core read-only tools always on when enabled; 8 optional read/write/external-asset tools individually toggled).
+- **Native macOS desktop UX:** embedded Rust backend (`127.0.0.1:17420`), overlay titlebar, keyboard shortcuts (`⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`), Light/Dark mode, global **Hide Amounts** privacy toggle, server-enforced idle auto-lock, and **native Touch ID + Keychain unlock**.
+- **Standalone Android offline-first client:** powered by trimmed `finora-core` SQLite (no MCP, HTTP listener, or bank keys on device) with LAN push/pull sync, TLS SHA-256 pin verification, conflict resolution sheets, and a full **Apple HIG mobile redesign** (translucent 5-tab bar, inset grouped cards, swipeable bottom sheets, Light/Dark modes).
 - **Trilingual UI:** instant switching between **English**, **简体中文**, and **Nederlands** (shows `Finora` in non-Chinese locales and `财序 · Finora` in Chinese).
 
 ## Security Architecture
@@ -42,7 +44,7 @@
 | Backups (`.fosbak`) | **v2** X25519 ephemeral ECDH + HKDF-SHA256 + AES-256-GCM (private key never stored on server); **v1** Argon2id passphrase compatibility |
 | Auth & MFA | Argon2id password hashing, SHA-256 session tokens, RFC 6238 TOTP (offline SVG QR), 8 single-use recovery codes, brute-force lockout |
 | Screen lock & Touch ID | Server-enforced `is_locked`, idle auto-lock, native macOS `LocalAuthentication` + Keychain (only SHA-256 token hash in DB) |
-| Isolated SQLCipher vaults | Per-user isolated SQLCipher AES-256 SQLite vaults (`0600`) with `password` (Argon2id + offline Recovery Key) or `managed` mode & zero-rewrite `rotate-kek` |
+| Isolated SQLCipher vaults | Per-user isolated **SQLCipher AES-256** whole-DB encrypted SQLite vaults (`0600`) with vendored OpenSSL, lossless migration (`POST /api/vault/encrypt-db`), silent-takeover guard (`409 Conflict`), `password` (Argon2id + **offline 256-bit Recovery Key** reset/rotate/verify) or `managed` (Touch ID) mode — **no BYOK clutter** |
 | Networking | Loopback-first (`127.0.0.1:17420`). Optional LAN sync (`0.0.0.0:17421`, **OFF by default**) serves self-signed ECDSA P-256 **TLS 1.2/1.3** (`HSTS` + `; Secure` cookies), refuses to start without auth, blocks network/MCP admin routes (`403 Forbidden`), embeds SHA-256 `cert_fp` in mDNS & QR |
 | Hardening | Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `no-store`, no wildcard `Access-Control-Allow-Credentials` |
 
@@ -52,11 +54,11 @@ Toggle **Settings → MCP** to expose a private, loopback-only **Model Context P
 
 - **Closed by default** — port `17422` is not opened until you enable it.
 - **Bearer token auth** — only the SHA-256 hash is persisted in `mcp.json` (`0600`); plaintext token is shown once on enable/rotate.
-- **17 tools across 4 permission tiers:**
-  - *Summary & guide (always on when MCP is enabled):* `get_usage_guide`, `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`, `list_accounts`, `list_external_assets`
-  - *Individual transactions (`Allow reading individual transactions`, default OFF):* `list_transactions`, `list_uncategorized_transactions`
-  - *Write actions (`Allow categorizing transactions & creating rules`, default OFF):* `categorize_transaction`, `categorize_transactions_batch`, `create_category_rule`, `update_transaction_flags` (`is_recurring`, `is_transfer`, `category_id`, `note`)
-  - *External assets (`Allow importing external assets`, default OFF):* `import_external_assets`, `clear_external_assets` — isolated `external_assets` table tagged `source = 'external'` with `dry_run` preview and one-click clear
+- **17 tools with per-tool toggles:**
+  - *Core summary & guide (9 tools, always on when MCP is enabled):* `get_usage_guide`, `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`, `list_accounts`, `list_external_assets`
+  - *Individual transactions (2 optional toggles, default OFF):* `list_transactions`, `list_uncategorized_transactions`
+  - *Write actions (4 optional toggles, default OFF):* `categorize_transaction`, `categorize_transactions_batch`, `create_category_rule`, `update_transaction_flags` (`is_recurring`, `is_transfer`, `category_id`, `note`)
+  - *External assets (2 optional toggles, default OFF):* `import_external_assets`, `clear_external_assets` — isolated `external_assets` table grouped by account (explicit `kind`: `position` | `cash` | `liability`) tagged `source = 'external'`, with `dry_run` preview and per-account or one-click clear
 
 Credentials, passwords, backup keys, and IBANs are never exposed by any MCP tool. See [docs/mcp.md](docs/mcp.md) for client JSON configs, recommended workflows, and prompt templates.
 
@@ -83,12 +85,13 @@ No Cloudflare account, custom domain, or tunnel is required. Finora ships open-s
 
 ## Download & Quick Start
 
-- **macOS (Recommended):** download `Finora_0.2.0_aarch64.dmg` from [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.2.0), drag **Finora.app** to **Applications**, and launch.
+- **macOS (Recommended):** download `Finora_0.3.0_aarch64.dmg` from [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.3.0), drag **Finora.app** to **Applications**, and launch.
   > **Note:** Unsigned local builds may require right-click → **Open** (or `xattr -cr /Applications/Finora.app`) on first launch.
+- **Android:** download `Finora_0.3.0_aarch64.apk` (when attached) or build locally with `make android-apk`.
 - **Run from source (Rust):**
   ```bash
   make rust-run   # http://127.0.0.1:3000
-  make test       # 21 unit + integration tests
+  make test       # 30 tests (27 backend-rust + 3 finora-core)
   ```
 - **Build macOS / Android (Tauri 2):**
   ```bash
@@ -107,19 +110,18 @@ No Cloudflare account, custom domain, or tunnel is required. Finora ships open-s
 - **Merchant-grouped review queue**, **monthly-scoped historical budgets**, **backend transaction pagination**, and **ECB historical FX backfill** (90-day / full archive).
 - **Mobile parity (implemented on macOS desktop, pending on mobile):**
   - Native biometric unlock: Android (`BiometricPrompt` + Keystore) and iOS (`Face ID` / `Touch ID` + Keychain)
-  - Android WebView TLS certificate fingerprint pinning (`cert_fp`)
+  - Android native TLS socket certificate pinning (currently verified via `/api/health` SHA-256 `cert_fp` check)
   - Native camera QR code pairing scanner
-  - Rebuild & verify Android APK against latest frontend/ACL changes (`discover_lan_servers`)
-  - Verify Android in-WebView downloads/exports (2FA recovery codes `.txt`, `.fosbak`, trip PDF)
-  - Optional standalone offline mobile mode & iOS build/signing workflow
-  - Mobile one-tap quick actions equivalent to desktop shortcuts (`⌘L`, `⌘R`)
+  - iOS build/signing workflow & mobile export/download verification
+  - *Shipped in v0.3.0:* standalone offline-first Android client (`finora-core` + LAN push/pull sync + conflict sheets) and Apple HIG mobile redesign across all views.
 
 ## Repository Layout
 
 ```text
-backend-rust/     Rust API, AEAD crypto, MCP server, SQLite schema, wealth & tax engine
-frontend/static/  Cobalt Studio web client (EN / 中文 / NL, zero dependencies)
-tauri-app/        macOS desktop app (Touch ID, embedded Rust) & Android thin client
+backend-rust/     Rust API, SQLCipher vaults, AEAD crypto, MCP server, investments & tax engine
+finora-core/      Trimmed offline-first SQLite, sync & conflict engine for mobile (no MCP/keys)
+frontend/static/  Cobalt Studio desktop/web client + Apple HIG standalone mobile UI (EN / 中文 / NL)
+tauri-app/        macOS desktop app (Touch ID, embedded Rust) & Android offline-first client
 pages/            Static GitHub Pages (Enable Banking callback, privacy, terms, guide)
 docs/             Local MCP server guide and prompt templates
 ```

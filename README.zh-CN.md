@@ -6,10 +6,11 @@
 
 **本地优先、默认加密的个人财务桌面应用（macOS & Android）**
 
-[![Release](https://img.shields.io/badge/release-v0.2.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/personal-finance-os/releases)
-[![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLite-b45309?style=flat-square&logo=rust)](backend-rust/)
-[![Encryption](https://img.shields.io/badge/encryption-AES--256--GCM%20%C2%B7%20X25519-0f766e?style=flat-square)](#安全架构)
+[![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
+[![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#安全架构)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#本地-mcp-服务)
 [![License](https://img.shields.io/badge/license-MIT-475569?style=flat-square)](LICENSE)
 
@@ -23,14 +24,15 @@
 
 ## 核心功能
 
-- **收支、预算与图表分析**：自定义每月账期起始日（1–28）、自定义日期区间、分类 CRUD 与预算上限、按百分比容差识别固定周期支出、原子拆分交易、通用转账与退款配对、**旅行/活动隔离与 PDF 报告**、**小金库（储蓄目标）**，以及 5 张交互式 SVG 图表（收支对比与净现金流走势、支持点击下钻筛选交易的分类环形图、Top 商家、每日与星期消费节奏）。
-- **资产与 FIFO 税务基础**：多资产叠加趋势图（**负债绘制在 €0 以下**）、持仓 CRUD（ETF / 股票 / 加密 / 其他）、目标配置与再平衡偏离、现金快照、欧央行（ECB）每日汇率同步，以及基于 `investment_events` 的 FIFO 已实现盈亏、股息与预扣税汇总。
+- **收支、预算与图表分析**：自定义每月账期起始日（1–28）、月份步进器与弹层选择器、自定义日期区间、分类 CRUD（删除时支持选择迁移目标分类或未分类）、按百分比容差识别固定周期支出、原子拆分交易与借出款/应收账款（不计入净资产与支出）、通用**自动转账规则**与余额守恒镜像、**旅行/活动隔离与 PDF 报告**、**小金库（储蓄目标）**，以及交互式 SVG 图表（收支对比与净现金流走势、支持弹窗下钻与多月趋势的分类环形图、Top 商家、每日支出节奏）。
+- **投资、资产与 FIFO 税务基础**：独立一级 **「投资」** Tab，纯本地每日持仓快照（`堆叠 / 叠加 / 收益率 %`）、**按持仓 | 按账户 | 按类别** 切换与多账户筛选条（含外部导入的投资持仓）；多资产 **资产** 趋势图（**负债绘制在 €0 以下**）、现金快照按 `account_id` 去重、目标配置与再平衡偏离、欧央行（ECB）每日汇率同步，以及基于 `investment_events` 的 FIFO 已实现盈亏、股息与预扣税汇总。
 - **直连同步（保存前实时校验凭证）**：
-  - **Enable Banking** — RS256 OAuth、保存前实时校验、自定义 HTTPS 回调地址、粘贴 `code` / URL 绑定、账户映射确认、90 天同步与自定义回溯。
-  - **eToro** — 只读持仓同步，保存前实时校验。
-  - **幂等 CSV 导入** — 预览 + SHA-256 去重。
-- **本地 MCP 服务（按需开启）：** 默认关闭，仅监听 `127.0.0.1:17422/mcp`，可安全接入 Claude Desktop、Cursor 等外部 AI 工具。
-- **macOS 原生桌面体验**：内置 Rust 后端（`127.0.0.1:17420`）、沉浸式标题栏、快捷键（`⌘1–⌘5`、`⌘N`、`⌘R`、`⌘L`）、服务端强制闲置自动锁屏，以及 **原生 Touch ID + Keychain 解锁**（默认指纹解锁，可切换密码）。
+  - **Enable Banking** — **3 步引导式银行连接向导**（31 个 EU/EEA 国家 → 实时搜索银行 → 参数细节）、**应用内原生授权窗口**自动捕获回调并在弹窗内展示成功/失败状态、RS256 OAuth、单账户**暂停/恢复同步**、0 账户提示，已配置连接源自动置灰。
+  - **eToro** — 只读持仓同步（USD→EUR 折算），保存前实时校验。
+  - **幂等 CSV 导入** — 内置格式说明与示例 CSV 下载、预览与 SHA-256 去重。
+- **本地 MCP 服务（按需开启）：** 默认关闭，仅监听 `127.0.0.1:17422/mcp`，支持**单工具独立开关**（开启时 9 个核心只读工具常开，8 个可选读写/外部资产工具独立切换）。
+- **macOS 原生桌面体验**：内置 Rust 后端（`127.0.0.1:17420`）、沉浸式标题栏、快捷键（`⌘1–⌘5`、`⌘N`、`⌘R`、`⌘L`）、浅色/深色主题、全局**隐藏金额**隐私开关、服务端强制闲置自动锁屏，以及 **原生 Touch ID + Keychain 解锁**。
+- **Android 离线优先客户端**：基于精简 `finora-core` SQLite 引擎（手机端不含 MCP、HTTP 服务与银行密钥），支持局域网 push/pull 同步、TLS 指纹校验、冲突解决弹窗，并按 **Apple HIG** 重构全部移动端页面（毛玻璃 5-Tab 底部导航、分组卡片、抓手 Bottom Sheet、浅色/深色模式）。
 - **三语界面**：支持 **English / 简体中文 / Nederlands** 即时切换（非中文界面品牌仅显示 `Finora`）。
 
 ## 安全架构
@@ -42,7 +44,7 @@
 | 加密备份（`.fosbak`） | **v2** X25519 临时 ECDH + HKDF-SHA256 + AES-256-GCM（私钥永不存储在服务端）；兼容 **v1** Argon2id 密码备份 |
 | 登录与 MFA | Argon2id 密码哈希、SHA-256 会话令牌、RFC 6238 TOTP（离线 SVG 二维码）、8 个一次性恢复码、防爆破锁定 |
 | 锁屏与指纹 | 服务端强制 `is_locked`、闲置自动锁屏、macOS 原生 `LocalAuthentication` + Keychain（数据库仅保存 SHA-256 哈希） |
-| 独立 SQLCipher 加密账本 | 每用户独立 SQLCipher AES-256 整库加密 SQLite 账本（`0600`），支持 `password`（Argon2id + 离线恢复密钥）与 `managed` 模式及零重写 `rotate-kek` |
+| 独立 SQLCipher 加密账本 | 每用户独立 **SQLCipher AES-256** 整库加密 SQLite 账本（`0600`），内置编译 OpenSSL、无损迁移（`POST /api/vault/encrypt-db`）、防静默接管保护（`409 Conflict`），支持 `password`（Argon2id + **离线 256-bit Recovery Key** 忘记密码重置/轮换/校验）与 `managed`（Touch ID）模式——**已移除 BYOK** |
 | 网络隔离 | 桌面端始终仅绑定 `127.0.0.1:17420`。可选局域网同步（`0.0.0.0:17421`，**默认关闭**）默认启用自签名 ECDSA P-256 **TLS 1.2/1.3**（`HSTS` + `; Secure` Cookie），无账号拒绝开启，局域网端禁止修改网络与 MCP 设置（`403 Forbidden`），mDNS 与二维码附带 SHA-256 `cert_fp` |
 | 安全加固 | 严格 CSP（`script-src 'self'`）、`nosniff`、`DENY`、`no-referrer`、`no-store`，无通配符 CORS 凭证 |
 
@@ -52,11 +54,11 @@
 
 - **默认关闭**：开启前 `17422` 端口完全不监听。
 - **Bearer Token 鉴权**：`mcp.json`（`0600`）仅保存 SHA-256 哈希，明文仅在开启或轮换时显示一次。
-- **17 个工具（4 级权限开关）**：
-  - *只读汇总与使用指引（开启即用）：* `get_usage_guide`、`get_financial_summary`、`get_budget_status`、`get_savings_goals`、`get_wealth_overview`、`get_monthly_trends`、`list_categories`、`list_accounts`、`list_external_assets`
-  - *交易明细（需开启「允许读取单条交易明细」，默认关）：* `list_transactions`、`list_uncategorized_transactions`
-  - *归类与标记（需开启「允许归类交易与创建规则」，默认关）：* `categorize_transaction`、`categorize_transactions_batch`、`create_category_rule`、`update_transaction_flags`（支持 `is_recurring`、`is_transfer`、`category_id`、`note`）
-  - *外部资产（需开启「允许导入外部资产」，默认关）：* `import_external_assets`、`clear_external_assets` — 独立 `external_assets` 表（固定标记 `source = 'external'`），支持 `dry_run` 预览与一键清空
+- **17 个工具（单工具独立开关）**：
+  - *核心汇总与指引（9 个，开启 MCP 即常开）：* `get_usage_guide`、`get_financial_summary`、`get_budget_status`、`get_savings_goals`、`get_wealth_overview`、`get_monthly_trends`、`list_categories`、`list_accounts`、`list_external_assets`
+  - *交易明细（2 个独立开关，默认关）：* `list_transactions`、`list_uncategorized_transactions`
+  - *归类与标记（4 个独立开关，默认关）：* `categorize_transaction`、`categorize_transactions_batch`、`create_category_rule`、`update_transaction_flags`（支持 `is_recurring`、`is_transfer`、`category_id`、`note`）
+  - *外部资产（2 个独立开关，默认关）：* `import_external_assets`、`clear_external_assets` — 独立 `external_assets` 表按账户归组（显式 `kind`：`position` | `cash` | `liability`，固定标记 `source = 'external'`），支持 `dry_run` 预览与按账户/一键清空
 
 任何 MCP 工具都不会暴露银行凭证、密码、备份私钥或 IBAN。接入 JSON、推荐调用流程与提示词模板见 [docs/mcp.md](docs/mcp.md)。
 
@@ -83,12 +85,13 @@
 
 ## 下载与快速开始
 
-- **macOS 安装包（推荐）：** 前往 [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.2.0) 下载 `Finora_0.2.0_aarch64.dmg`，拖入「应用程序」即可使用。
+- **macOS 安装包（推荐）：** 前往 [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.3.0) 下载 `Finora_0.3.0_aarch64.dmg`，拖入「应用程序」即可使用。
   > **提示：** 未公证的本地构建首次打开时，请右键 **Finora.app → 打开**，或执行 `xattr -cr /Applications/Finora.app`。
+- **Android 安装包：** 下载 `Finora_0.3.0_aarch64.apk`（若随 Release 附带）或运行 `make android-apk` 本地构建。
 - **源码运行与测试（Rust）：**
   ```bash
   make rust-run   # http://127.0.0.1:3000
-  make test       # 21 个单元与集成测试
+  make test       # 30 个测试（27 个 backend-rust + 3 个 finora-core）
   ```
 - **构建 macOS / Android（Tauri 2）：**
   ```bash
@@ -107,19 +110,18 @@
 - **按商家分组审阅队列**、**按月历史预算**、**后端交易分页**、**ECB 历史汇率回溯**（90 天 / 全量）。
 - **手机端待对齐项（macOS 桌面端已实现）：**
   - 原生生物识别解锁：Android（`BiometricPrompt` + Keystore）与 iOS（`Face ID` / `Touch ID` + Keychain）
-  - Android WebView TLS 证书指纹固定（`cert_fp`）
+  - Android 原生 Socket 层 TLS 证书固定（目前通过 `/api/health` SHA-256 `cert_fp` 校验）
   - 原生相机扫码配对
-  - 同步最新前端与 ACL 重新构建并校验 Android APK（`discover_lan_servers`）
-  - 验证 Android WebView 内文件导出/下载（2FA 恢复码 `.txt`、`.fosbak` 备份、行程 PDF）
-  - 可选手机端离线独立模式 & iOS 构建/签名流程
-  - 与桌面端快捷键（`⌘L`、`⌘R`）等价的一键快捷操作
+  - iOS 构建/签名流程与移动端文件导出验证
+  - *v0.3.0 已完成：* Android 离线优先独立客户端（`finora-core` + 局域网双向同步 + 冲突解决 Sheet）与全页面 Apple HIG 移动端重构。
 
 ## 目录结构
 
 ```text
-backend-rust/     Rust API、AEAD 加密、MCP 服务、SQLite 结构、资产与税务引擎
-frontend/static/  Cobalt Studio 前端（EN / 中文 / NL，零依赖）
-tauri-app/        macOS 桌面端（Touch ID、内置 Rust）与 Android 轻量客户端
+backend-rust/     Rust API、SQLCipher 加密账本、AEAD 加密、MCP 服务、投资与税务引擎
+finora-core/      移动端精简离线 SQLite、同步与冲突引擎（不含 MCP/银行密钥）
+frontend/static/  Cobalt Studio 桌面/网页前端 + Apple HIG 移动独立界面（EN / 中文 / NL）
+tauri-app/        macOS 桌面端（Touch ID、内置 Rust）与 Android 离线优先客户端
 pages/            GitHub Pages 纯静态页（Enable Banking 回调、隐私、条款、引导图）
 docs/             本地 MCP 服务指南与提示词模板
 ```

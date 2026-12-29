@@ -1,6 +1,6 @@
 [package]
 name = "finora-core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "MIT"
 description = "Lightweight offline-first SQLite, sync, and conflict engine for Finora mobile (no MCP, no HTTP server, no bank credentials)"
