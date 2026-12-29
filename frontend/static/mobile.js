@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.38";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.39";
 
 const mState = {
   tab: "overview",
@@ -994,6 +994,7 @@ async function runDesktopSync() {
   if (!base) { mToast(t("mob.not_paired")); return; }
   mState.syncing = true;
   renderMobileApp();
+  let needsLogin = null;
   try {
     const token = await invoke("mobile_get_config", { key: "paired_token" });
     const sessionToken = await invoke("mobile_get_config", { key: "paired_session_token" });
@@ -1021,9 +1022,7 @@ async function runDesktopSync() {
         },
       });
       if (pushRes.status === 401) {
-        mState.syncing = false;
-        renderMobileApp();
-        openDesktopLoginSheet(base, expectedPin || healthRes.peerCertFp);
+        needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
         return;
       }
       if (!pushRes.ok) throw new Error(pushRes.json?.error || `Push failed (HTTP ${pushRes.status})`);
@@ -1044,9 +1043,7 @@ async function runDesktopSync() {
       { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }
     );
     if (pullRes.status === 401) {
-      mState.syncing = false;
-      renderMobileApp();
-      openDesktopLoginSheet(base, expectedPin || healthRes.peerCertFp);
+      needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
       return;
     }
     if (!pullRes.ok) throw new Error(pullRes.json?.error || `Pull failed (HTTP ${pullRes.status})`);
@@ -1069,6 +1066,9 @@ async function runDesktopSync() {
   } finally {
     mState.syncing = false;
     renderMobileApp();
+  }
+  if (needsLogin) {
+    openDesktopLoginSheet(needsLogin.base, needsLogin.pin);
   }
 }
 
