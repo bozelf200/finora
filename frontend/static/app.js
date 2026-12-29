@@ -205,12 +205,19 @@ function workspaceOf(p) {
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const fmt = (n, sign = false, cur = "EUR") => {
+const fmtRaw = (n, sign = false, cur = "EUR") => {
   const sym = { EUR: "€", USD: "$", GBP: "£", CHF: "CHF " }[cur] || `${cur} `;
   const v = Number(n || 0);
   const abs = Math.abs(v).toLocaleString("en-IE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   if (v < 0) return `−${sym}${abs}`;
   return sign && v > 0 ? `+${sym}${abs}` : `${sym}${abs}`;
+};
+const fmt = (n, sign = false, cur = "EUR") => {
+  if (isAmountsHidden()) {
+    const sym = { EUR: "€", USD: "$", GBP: "£", CHF: "CHF " }[cur] || `${cur} `;
+    return `${sym}••••`;
+  }
+  return fmtRaw(n, sign, cur);
 };
 const catById = id => state.categories.find(c => c.id === id) || { id, name: id, color: "#64748b", monthly_budget: 0, is_system: false };
 
@@ -1535,7 +1542,10 @@ function renderChrome() {
           const loc = getDateLocale();
           const curLabel = new Date(my, (mm || 1) - 1, 1).toLocaleDateString(loc, { year: "numeric", month: "short" });
           const curCycle = cycleMonthForDate(localIsoToday(), startDay);
-          const py = Number(state.monthPickerYear) || my;
+          const curYearMax = Number(curCycle.slice(0, 4));
+          const py = Math.min(Number(state.monthPickerYear) || my, curYearMax);
+          const nextDisabled = state.month >= curCycle;
+          const nextYearDisabled = py >= curYearMax;
           const chevL = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg>`;
           const chevR = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
           const chevD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.25L8 10.25 12 6.25"/></svg>`;
@@ -1543,8 +1553,9 @@ function renderChrome() {
             const mNum = idx + 1;
             const ym = `${py}-${String(mNum).padStart(2, "0")}`;
             const lbl = new Date(py, idx, 1).toLocaleDateString(loc, { month: "short" });
-            const cls = ym === state.month ? "is-selected" : (ym === curCycle ? "is-current" : "");
-            return `<button type="button" class="mp-cell ${cls}" data-mp-select="${ym}" data-no-i18n>${esc(lbl)}</button>`;
+            const isFuture = ym > curCycle;
+            const cls = ym === state.month ? "is-selected" : (ym === curCycle ? "is-current" : (isFuture ? "is-future" : ""));
+            return `<button type="button" class="mp-cell ${cls}" data-mp-select="${ym}" data-no-i18n ${isFuture ? "disabled aria-disabled=\"true\"" : ""}>${esc(lbl)}</button>`;
           }).join("");
           return `<div class="month-stepper-wrap" id="month-stepper-wrap">
             <div class="month-stepper" role="group" aria-label="${esc(t("topbar.pick_month"))}">
@@ -1552,14 +1563,14 @@ function renderChrome() {
               <button type="button" class="month-step-label" id="btn-month-picker" aria-haspopup="dialog" aria-expanded="${state.monthPickerOpen ? "true" : "false"}" data-no-i18n>
                 <span>${esc(curLabel)}</span>${chevD}
               </button>
-              <button type="button" class="month-step-btn" id="btn-month-next" aria-label="${esc(t("topbar.next_month"))}" title="${esc(t("topbar.next_month"))}">${chevR}</button>
+              <button type="button" class="month-step-btn" id="btn-month-next" aria-label="${esc(t("topbar.next_month"))}" title="${esc(t("topbar.next_month"))}" ${nextDisabled ? "disabled aria-disabled=\"true\"" : ""}>${chevR}</button>
             </div>
             ${state.monthPickerOpen ? `<div class="month-popover" id="month-popover" role="dialog" aria-label="${esc(t("topbar.pick_month"))}">
               <div class="mp-head">
                 <div class="mp-year-ctrl">
                   <button type="button" class="mp-year-btn" id="mp-year-prev" aria-label="Previous year">${chevL}</button>
                   <span class="mp-year-label">${py}</span>
-                  <button type="button" class="mp-year-btn" id="mp-year-next" aria-label="Next year">${chevR}</button>
+                  <button type="button" class="mp-year-btn" id="mp-year-next" aria-label="Next year" ${nextYearDisabled ? "disabled aria-disabled=\"true\"" : ""}>${chevR}</button>
                 </div>
                 <button type="button" class="mp-today-btn" id="mp-jump-current" data-no-i18n>${esc(t("topbar.current_cycle"))}</button>
               </div>
@@ -1960,7 +1971,7 @@ function renderStackedSvg(history) {
       <span class="num">Cash ${fmt(curRow.cash_total)} · ETF ${fmt(curRow.etf_total)} · Stock ${fmt(curRow.stock_total)} · Crypto ${fmt(curRow.crypto_total)} · Debt −${fmt(curRow.liability_total)}</span>
     </div>
     <svg class="stacked-svg" viewBox="0 0 ${W} ${H}">
-      ${ticks.map(t => `<line x1="${padL}" y1="${yAt(t).toFixed(1)}" x2="${W - padR}" y2="${yAt(t).toFixed(1)}" stroke="${t === 0 ? "var(--ink-3)" : "var(--line-soft)"}" stroke-width="${t === 0 ? 1.2 : 1}"/><text x="${padL - 8}" y="${(yAt(t) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--ink-3)">${mode === "pct" ? `${t}%` : `${t < 0 ? "−" : ""}€${Math.abs(Math.round(t / 1000))}k`}</text>`).join("")}
+      ${ticks.map(t => `<line x1="${padL}" y1="${yAt(t).toFixed(1)}" x2="${W - padR}" y2="${yAt(t).toFixed(1)}" stroke="${t === 0 ? "var(--ink-3)" : "var(--line-soft)"}" stroke-width="${t === 0 ? 1.2 : 1}"/><text x="${padL - 8}" y="${(yAt(t) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--ink-3)">${mode === "pct" ? `${t}%` : (isAmountsHidden() ? "€••" : `${t < 0 ? "−" : ""}€${Math.abs(Math.round(t / 1000))}k`)}</text>`).join("")}
       ${paths.map(p => `<polygon points="${p.poly}" fill="${p.layer.color}" fill-opacity="0.82"/>`).join("")}
       ${showDebt ? `<polygon points="${debtPoly}" fill="var(--danger)" fill-opacity="0.45"/><polyline points="${netLine}" fill="none" stroke="var(--ink)" stroke-width="2" stroke-dasharray="5 3"/>` : ""}
       ${series.map((h, i) => `<text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--ink-3)">${esc(h.snapshot_date.slice(5))}</text>`).join("")}
@@ -1988,6 +1999,7 @@ function renderMonthlyTrendSvg(trend) {
   const ticks = [niceMin, niceMin + span * 0.25, niceMin + span * 0.5, niceMin + span * 0.75, niceMax]
     .filter((v, i, arr) => i === 0 || Math.abs(v - arr[i - 1]) > 0.01);
   const shortAmt = v => {
+    if (isAmountsHidden()) return "••";
     const abs = Math.abs(v);
     const s = abs >= 1000 ? `${(abs / 1000).toFixed(abs % 1000 === 0 ? 0 : 1)}k` : `${Math.round(abs)}`;
     return v < 0 ? `-${s}` : s;
@@ -3532,7 +3544,7 @@ function openTxDrawer(id) {
     document.getElementById("tx-split-container").innerHTML = `
       <label class="switch" style="color:var(--ink)"><input type="checkbox" id="sp-toggle" ${state.splitMode ? "checked" : ""}> <strong>Split across categories</strong></label>
       ${state.splitMode ? `
-        <div id="sp-rem" style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmt(rem, true)} ${ok ? "✓" : ""}</div>
+        <div id="sp-rem" style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmtRaw(rem, true)} ${ok ? "✓" : ""}</div>
         <div style="margin-top:6px;display:grid;gap:8px">
           ${state.splitDraft.map((r, i) => `<div style="padding:8px;border-radius:8px;border:1px solid var(--line-soft);background:var(--bg)">
             <div style="display:grid;grid-template-columns:1fr 88px 24px;gap:6px;align-items:center">
@@ -3571,7 +3583,7 @@ function openTxDrawer(id) {
         const remEl = document.getElementById("sp-rem");
         if (remEl) {
           remEl.style.color = newOk ? "var(--good)" : "var(--danger)";
-          remEl.textContent = `Remaining: ${fmt(newRem, true)} ${newOk ? "✓" : ""}`;
+          remEl.textContent = `Remaining: ${fmtRaw(newRem, true)} ${newOk ? "✓" : ""}`;
         }
       };
       document.querySelectorAll("[data-sp-cat]").forEach(s => { s.onchange = () => { state.splitDraft[Number(s.dataset.spCat)].category_id = s.value; }; });
@@ -3722,9 +3734,12 @@ function bindEvents() {
   };
   const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
   const shiftMonth = delta => {
+    const maxMonth = cycleMonthForDate(localIsoToday(), state.settings?.month_start_day || 1);
     const [y, m] = (state.month || localIsoToday().slice(0, 7)).split("-").map(Number);
     const d = new Date(y, (m || 1) - 1 + delta, 1);
-    state.month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    const nextYm = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    if (nextYm > maxMonth) return;
+    state.month = nextYm;
     state.monthPickerYear = d.getFullYear();
     state.monthPickerOpen = false;
     state.dateMode = "cycle";
@@ -3746,7 +3761,14 @@ function bindEvents() {
   const mpYearPrev = document.getElementById("mp-year-prev");
   if (mpYearPrev) mpYearPrev.onclick = e => { e.stopPropagation(); state.monthPickerYear = (Number(state.monthPickerYear) || Number(state.month.slice(0, 4))) - 1; render(); };
   const mpYearNext = document.getElementById("mp-year-next");
-  if (mpYearNext) mpYearNext.onclick = e => { e.stopPropagation(); state.monthPickerYear = (Number(state.monthPickerYear) || Number(state.month.slice(0, 4))) + 1; render(); };
+  if (mpYearNext) mpYearNext.onclick = e => {
+    e.stopPropagation();
+    const maxYear = Number(cycleMonthForDate(localIsoToday(), state.settings?.month_start_day || 1).slice(0, 4));
+    const nextY = (Number(state.monthPickerYear) || Number(state.month.slice(0, 4))) + 1;
+    if (nextY > maxYear) return;
+    state.monthPickerYear = nextY;
+    render();
+  };
   const mpJumpCur = document.getElementById("mp-jump-current");
   if (mpJumpCur) mpJumpCur.onclick = () => {
     const cur = cycleMonthForDate(localIsoToday(), state.settings?.month_start_day || 1);
@@ -3759,6 +3781,8 @@ function bindEvents() {
   };
   document.querySelectorAll("[data-mp-select]").forEach(btn => {
     btn.onclick = () => {
+      const maxMonth = cycleMonthForDate(localIsoToday(), state.settings?.month_start_day || 1);
+      if (btn.dataset.mpSelect > maxMonth) return;
       state.month = btn.dataset.mpSelect;
       state.monthPickerYear = Number(state.month.slice(0, 4));
       state.monthPickerOpen = false;
@@ -3883,7 +3907,7 @@ function bindEvents() {
   });
 
   document.querySelectorAll("[data-budget-id]").forEach(rng => {
-    rng.oninput = () => { document.getElementById(`blbl-${rng.dataset.budgetId}`).textContent = fmt(Number(rng.value)); };
+    rng.oninput = () => { document.getElementById(`blbl-${rng.dataset.budgetId}`).textContent = fmtRaw(Number(rng.value)); };
     rng.onchange = async () => {
       await api(`/api/categories/${rng.dataset.budgetId}`, {
         method: "PUT",

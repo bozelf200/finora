@@ -162,7 +162,9 @@ button { cursor: pointer; }
   width: 28px; height: 100%; display: inline-grid; place-items: center;
   padding: 0; transition: background 120ms ease, color 120ms ease;
 }
-.month-step-btn:hover { background: var(--surface); color: var(--ink); }
+.month-step-btn:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.month-step-btn:disabled,
+.mp-year-btn:disabled { opacity: 0.32; cursor: not-allowed; }
 .month-step-btn svg { width: 14px; height: 14px; }
 .month-step-label {
   border: 0; border-left: 1px solid var(--line-soft); border-right: 1px solid var(--line-soft);
@@ -227,6 +229,15 @@ button { cursor: pointer; }
   background: var(--accent-fill); color: #ffffff;
   border-color: var(--accent-fill); font-weight: 650;
 }
+.mp-cell.is-future,
+.mp-cell:disabled {
+  color: var(--ink-3);
+  opacity: 0.35;
+  cursor: not-allowed;
+  background: transparent;
+}
+.mp-cell.is-future:hover,
+.mp-cell:disabled:hover { background: transparent; }
 html[data-theme="dark"] .month-stepper { background: var(--surface); }
 html[data-theme="dark"] .month-step-btn:hover,
 html[data-theme="dark"] .month-step-label:hover,
@@ -2008,28 +2019,4 @@ html[data-theme="dark"] .privacy-toggle-btn {
   color: #ffffff;
 }
 
-/* Privacy Mode — mask monetary amounts on Sidebar & Overview */
-html[data-privacy="hidden"] .sidebar .anchor-val,
-html[data-privacy="hidden"] .sidebar .anchor-foot > strong.num,
-html[data-privacy="hidden"] .sidebar .mobile-kpi-strip strong,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .kpi-val,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .kpi-sub,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .card h3 .num.sub,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .ruler-legend,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .col-amt,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .card strong.num,
-html[data-privacy="hidden"] #view[data-page="dashboard"] .card .num:not(.col-date) {
-  filter: blur(7px);
-  user-select: none;
-  pointer-events: none;
-  transition: filter 140ms ease;
-}
-@media (prefers-reduced-motion: reduce) {
-  html[data-privacy="hidden"] .sidebar .anchor-val,
-  html[data-privacy="hidden"] .sidebar .anchor-foot > strong.num,
-  html[data-privacy="hidden"] #view[data-page="dashboard"] .kpi-val,
-  html[data-privacy="hidden"] #view[data-page="dashboard"] .kpi-sub,
-  html[data-privacy="hidden"] #view[data-page="dashboard"] .card .num:not(.col-date) {
-    transition: none;
-  }
-}
+/* Privacy Mode — amounts are masked to €•••• via fmt() + SVG tick masking across ALL pages */
