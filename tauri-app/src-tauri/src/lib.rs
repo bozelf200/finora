@@ -444,7 +444,60 @@ pub fn run() {
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             {
-                use tauri::Manager;
+                use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+                use tauri::{Emitter, Manager};
+
+                let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
+                let lock_item = MenuItem::with_id(app, "lock", "Lock Screen", true, Some("Ctrl+CmdOrCtrl+L"))?;
+                let sep1 = PredefinedMenuItem::separator(app)?;
+                let quit_item = PredefinedMenuItem::quit(app, Some("Quit Finora"))?;
+                let app_menu = Submenu::with_items(
+                    app,
+                    "Finora",
+                    true,
+                    &[&settings_item, &lock_item, &sep1, &quit_item],
+                )?;
+
+                let new_tx_item = MenuItem::with_id(app, "new-tx", "New Transaction", true, Some("CmdOrCtrl+N"))?;
+                let sync_item = MenuItem::with_id(app, "sync-all", "Sync All", true, Some("CmdOrCtrl+R"))?;
+                let file_menu = Submenu::with_items(app, "File", true, &[&new_tx_item, &sync_item])?;
+
+                let edit_menu = Submenu::with_items(
+                    app,
+                    "Edit",
+                    true,
+                    &[
+                        &PredefinedMenuItem::undo(app, None)?,
+                        &PredefinedMenuItem::redo(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::cut(app, None)?,
+                        &PredefinedMenuItem::copy(app, None)?,
+                        &PredefinedMenuItem::paste(app, None)?,
+                        &PredefinedMenuItem::select_all(app, None)?,
+                    ],
+                )?;
+
+                let window_menu = Submenu::with_items(
+                    app,
+                    "Window",
+                    true,
+                    &[
+                        &PredefinedMenuItem::minimize(app, None)?,
+                        &PredefinedMenuItem::maximize(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::close_window(app, None)?,
+                    ],
+                )?;
+
+                let menu = Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &window_menu])?;
+                app.set_menu(menu)?;
+                app.on_menu_event(|app_handle, event| {
+                    let id = event.id().as_ref();
+                    if matches!(id, "settings" | "lock" | "new-tx" | "sync-all") {
+                        let _ = app_handle.emit("menu-action", id);
+                    }
+                });
+
                 match start_embedded_backend(app) {
                     Ok(url) => {
                         if let Some(win) = app.get_webview_window("main") {

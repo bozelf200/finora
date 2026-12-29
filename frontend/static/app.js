@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.24.0";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.25.0";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -511,7 +511,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <button class="text-link" type="button" id="server-back-btn">← Back</button>
           <button class="text-link" type="button" id="lan-scan-btn" ${state.scanningLan ? "disabled" : ""}>${state.scanningLan ? "Scanning…" : "Rescan network"}</button>
         </div>
-        ${getApiBase() ? `<div class="auth-footer-links" style="margin-top:8px"><button class="text-link" type="button" id="connect-clear-btn">Reset to local vault</button><span></span></div>` : ""}
+        ${getApiBase() ? `<div class="auth-footer-links u-mt-8"><button class="text-link" type="button" id="connect-clear-btn">Reset to local vault</button><span></span></div>` : ""}
       </div>`;
   } else if (mode === "mfa") {
     stepHtml = `
@@ -550,7 +550,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
           <div class="qr-box" style="margin-bottom:10px">${enroll.qr_svg}</div>
           <div class="tx-sub" style="text-align:center;margin-bottom:12px">Key: <code class="mfa-secret">${esc(enroll.secret)}</code></div>
-          <form id="setup-mfa-confirm" class="stack" style="gap:12px">
+          <form id="setup-mfa-confirm" class="stack u-gap-12">
             <label class="auth-field">6-digit confirmation code<input name="code" inputmode="numeric" maxlength="6" placeholder="123456" required autofocus></label>
             <button class="ctl primary auth-submit" type="submit">Activate 2FA</button>
           </form>
@@ -1072,7 +1072,11 @@ async function loadAll() {
 }
 
 /* ================= Modal & Drawer Helpers ================= */
+let lastFocusedBeforeDialog = null;
+let lastFocusedBeforeDrawer = null;
+
 function openActionDialog(title, sub, html, onMount) {
+  lastFocusedBeforeDialog = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   document.getElementById("ad-title").textContent = title;
   document.getElementById("ad-sub").textContent = sub;
   document.getElementById("ad-body").innerHTML = html;
@@ -1081,11 +1085,51 @@ function openActionDialog(title, sub, html, onMount) {
   dlg.showModal();
   if (onMount) onMount(dlg);
 }
-const closeActionDialog = () => document.getElementById("action-dialog").close();
+const closeActionDialog = () => {
+  const dlg = document.getElementById("action-dialog");
+  if (dlg.open) dlg.close();
+  if (lastFocusedBeforeDialog && document.contains(lastFocusedBeforeDialog)) {
+    lastFocusedBeforeDialog.focus();
+  }
+  lastFocusedBeforeDialog = null;
+};
+
+function openConfirmDialog({ title, message, confirmLabel, cancelLabel, danger = true, onConfirm }) {
+  const safeConfirm = esc(confirmLabel || t("mcp.rotate_cta"));
+  const safeCancel = esc(cancelLabel || t("common.cancel"));
+  openActionDialog(
+    title,
+    "",
+    `<p class="tx-sub" style="margin:0 0 18px;font-size:13.5px;line-height:1.5;color:var(--ink-2)">${esc(message)}</p>
+     <div class="u-row-end">
+       <button class="ctl ghost" type="button" id="confirm-dlg-cancel">${safeCancel}</button>
+       <button class="ctl ${danger ? "danger-solid" : "primary"}" type="button" id="confirm-dlg-ok">${safeConfirm}</button>
+     </div>`,
+    dlg => {
+      const cancelBtn = dlg.querySelector("#confirm-dlg-cancel");
+      const okBtn = dlg.querySelector("#confirm-dlg-ok");
+      if (cancelBtn) cancelBtn.onclick = () => closeActionDialog();
+      if (okBtn) {
+        okBtn.onclick = async () => {
+          okBtn.disabled = true;
+          closeActionDialog();
+          await onConfirm();
+        };
+      }
+      if (cancelBtn) cancelBtn.focus();
+    }
+  );
+}
 
 function closeDrawers() {
   document.getElementById("scrim").classList.remove("open");
-  document.getElementById("tx-drawer").classList.remove("open");
+  const drawer = document.getElementById("tx-drawer");
+  drawer.classList.remove("open");
+  drawer.setAttribute("aria-hidden", "true");
+  if (lastFocusedBeforeDrawer && document.contains(lastFocusedBeforeDrawer)) {
+    lastFocusedBeforeDrawer.focus();
+  }
+  lastFocusedBeforeDrawer = null;
 }
 
 function openFeatures() {
@@ -1094,7 +1138,7 @@ function openFeatures() {
     <div><strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Implemented (${CAPABILITIES.length})</strong><ul class="cap-list">${avail}</ul></div>
     <div>
       <strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Security guarantees</strong>
-      <div class="banner" style="margin-top:8px">
+      <div class="banner u-mt-8">
         <div><strong>Cipher:</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
         <div><strong>Key FP:</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
         <div><strong>Special rules:</strong> Disabled (100% user-defined)</div>
@@ -1303,7 +1347,7 @@ function openConflictModal(startIdx = 0) {
       </div>
       ${isBank ? `<div class="sync-merge-preview">✓ Choosing <strong>${esc(t("sync.merge_bank"))}</strong> keeps the bank record and preserves your category &amp; note without double-counting.</div>` : ""}
       <div class="sync-sheet-foot">
-        <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <div class="u-row-wrap">
           <button type="button" class="ctl ghost" id="sc-btn-cancel">${esc(t("drawer.cancel"))}</button>
           ${!isDel ? `<button type="button" class="ctl ghost" id="sc-btn-both" style="color:var(--accent-text)">${esc(t("sync.keep_both"))}</button>` : ""}
         </div>
@@ -1396,7 +1440,7 @@ function renderChrome() {
       <div class="anchor-foot-links">
         <button class="sidebar-link" id="open-features" type="button">${t("nav.whats_included")}</button>
         ${state.authStatus?.auth_configured && state.authStatus?.authenticated
-          ? `<span style="display:flex;gap:10px;align-items:center"><button class="sidebar-link" id="sidebar-lock" type="button" title="Lock screen (⌘L)">${t("nav.lock")}</button><button class="sidebar-link" id="sidebar-logout" type="button">${t("nav.sign_out")}</button></span>`
+          ? `<button class="sidebar-link" id="sidebar-lock" type="button" title="Lock screen (⌃⌘L)">${t("nav.lock")}</button>`
           : `<span class="enc-pill">AES-256-GCM</span>`}
       </div>
     </div>
@@ -1537,7 +1581,7 @@ function renderDashboard() {
       </div>`;
 
   return `
-    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+    <div class="grid-3 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">Income (+ linked refunds)</div><div class="kpi-val disp-num">${fmt(s.income + s.refunds)}</div><div class="kpi-sub">${s.transaction_count} rows ${state.dateMode === "custom" ? "in range" : `in ${esc(state.month)}`}</div></div>
       <div class="card kpi-card"><div class="kpi-label">${state.includeTripInRuler ? "Spend (incl. trip)" : "Regular spending"}</div><div class="kpi-val disp-num neg">${fmt(rulerSpend)}</div><div class="kpi-sub">${s.monthly_budget_cap - rulerSpend >= 0 ? `${fmt(s.monthly_budget_cap - rulerSpend)} left under cap` : `${fmt(rulerSpend - s.monthly_budget_cap)} over cap`}</div></div>
       <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor)}</div><div class="kpi-sub">${s.monthly_budget_cap > 0 ? `${Math.round((s.fixed_floor / s.monthly_budget_cap) * 100)}% of budget cap` : "Set category caps in Plan"}</div></div>
@@ -1699,7 +1743,7 @@ function renderBudget() {
   const s = state.dashboard?.summary || {};
   const cats = (state.dashboard?.categories || []).filter(c => !c.is_system);
   return `
-    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+    <div class="grid-3 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">Total monthly cap</div><div class="kpi-val disp-num">${fmt(s.monthly_budget_cap || 0)}</div></div>
       <div class="card kpi-card"><div class="kpi-label">Fixed recurring floor</div><div class="kpi-val disp-num">${fmt(s.fixed_floor || 0)}</div></div>
       <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Flexible headroom</div><div class="kpi-val disp-num">${fmt(Math.max(0, (s.monthly_budget_cap || 0) - (s.fixed_floor || 0)))}</div></div>
@@ -1747,7 +1791,7 @@ function renderTravel() {
       <div class="card">
         ${ev ? `
           <h3><span>${esc(ev.name)} <span class="sub">${esc(ev.date_from)} → ${esc(ev.date_to)}</span></span>
-            <span style="display:flex;gap:8px;flex-wrap:wrap">
+            <span class="u-row-wrap">
               <button class="ctl sm" type="button" data-pdf-ev="${ev.id}">Download PDF</button>
               <button class="ctl sm" id="ev-complete" type="button">${ev.is_completed ? "Completed ✓" : "Mark complete"}</button>
               <button class="ctl sm danger" id="ev-delete" type="button">Delete</button>
@@ -2058,7 +2102,7 @@ function renderGoals() {
   const goals = state.goalsData?.goals || [];
   const overallPct = gs.total_target > 0 ? Math.min(100, (gs.total_saved / gs.total_target) * 100) : 0;
   return `
-    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+    <div class="grid-3 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">Total saved</div><div class="kpi-val disp-num pos">${fmt(gs.total_saved)}</div><div class="kpi-sub">${overallPct.toFixed(0)}% of ${fmt(gs.total_target)}</div></div>
       <div class="card kpi-card"><div class="kpi-label">Combined targets</div><div class="kpi-val disp-num">${fmt(gs.total_target)}</div><div class="kpi-sub">${gs.goal_count} active goal(s)</div></div>
       <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Monthly pace needed</div><div class="kpi-val disp-num">${fmt(gs.monthly_pace_total)}</div><div class="kpi-sub">For goals with a target date</div></div>
@@ -2108,15 +2152,15 @@ function renderWealth() {
   const g = w.gross_assets || 1;
   const colors = { Cash: "var(--fixed)", ETF: "var(--accent)", Stock: "#3b82f6", Crypto: "var(--crypto)" };
   return `
-    <div class="grid-4 kpi-grid" style="margin-bottom:18px">
+    <div class="grid-4 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">Net worth (Assets − Debt)</div><div class="kpi-val disp-num">${fmt(w.net_worth)}</div><div class="kpi-sub">Base: ${esc(w.base_currency)}</div></div>
       <div class="card kpi-card"><div class="kpi-label">Gross assets</div><div class="kpi-val disp-num">${fmt(w.gross_assets)}</div><div class="kpi-sub">${w.cash_accounts.length} cash · ${w.positions.length} holdings</div></div>
       <div class="card kpi-card"><div class="kpi-label">Liabilities</div><div class="kpi-val disp-num neg">−${fmt(w.liability_total)}</div><div class="kpi-sub">${w.liabilities.length} tracked item(s)</div></div>
       <div class="card kpi-card"><div class="kpi-label">Unrealized P&amp;L</div><div class="kpi-val disp-num ${w.unrealized_pnl >= 0 ? "pos" : "neg"}">${fmt(w.unrealized_pnl, true)}</div><div class="kpi-sub">${w.unrealized_pnl_pct >= 0 ? "+" : ""}${w.unrealized_pnl_pct.toFixed(1)}% vs cost</div></div>
     </div>
-    <div class="card" style="margin-bottom:18px">
+    <div class="card u-mb-18">
       <h3><span>Net worth by asset class &amp; liabilities</span>
-        <span style="display:flex;gap:8px;flex-wrap:wrap">
+        <span class="u-row-wrap">
           <span class="seg-toggle">
             <button type="button" data-wmode="value" class="${state.wealthChartMode === "value" ? "active" : ""}">€ Stacked</button>
             <button type="button" data-wmode="pct" class="${state.wealthChartMode === "pct" ? "active" : ""}">% Share</button>
@@ -2168,7 +2212,7 @@ function renderHoldings() {
       <div class="tabs" style="margin:0">
         ${[["all", "All"], ["ETF", "ETFs"], ["Stock", "Stocks"], ["Crypto", "Crypto"]].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${id}">${lbl}</button>`).join("")}
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <div class="u-row-wrap">
         <input class="input" id="hold-search" placeholder="Search symbol or name..." value="${esc(state.holdSearch)}">
         <select class="select" id="hold-sort">
           <option value="value" ${state.holdSort === "value" ? "selected" : ""}>Sort: Value</option>
@@ -2199,7 +2243,7 @@ function renderHoldings() {
 function renderWealthAccounts() {
   const w = state.wealth;
   return `
-    <div class="grid-2" style="margin-bottom:18px">
+    <div class="grid-2 u-mb-18">
       <div class="card">
         <h3>Cash accounts <button class="ctl sm primary" id="add-cash-btn" type="button">+ Add cash snapshot</button></h3>
         ${w.cash_accounts.map(c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong>${c.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(c.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}${c.source === "external" && c.source_label ? ` · ${esc(c.source_label)}` : ""}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`).join("") || `<p class="tx-sub">No cash snapshots yet.</p>`}
@@ -2233,15 +2277,15 @@ function renderReceivables() {
   const people = data.by_person || [];
   return `
     <div class="banner" data-no-i18n>${esc(t("rec.banner"))}</div>
-    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+    <div class="grid-3 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label" data-no-i18n>${esc(t("rec.open_total"))}</div><div class="kpi-val disp-num">${fmt(s.open_total || 0)}</div><div class="kpi-sub">${s.open_count || 0}</div></div>
       <div class="card kpi-card"><div class="kpi-label" data-no-i18n>${esc(t("rec.repaid_total"))}</div><div class="kpi-val disp-num pos">${fmt(s.repaid_total || 0)}</div><div class="kpi-sub">${s.repaid_count || 0}</div></div>
       <div class="card kpi-card"><div class="kpi-label" data-no-i18n>${esc(t("rec.people"))}</div><div class="kpi-val disp-num">${s.people_count || 0}</div></div>
     </div>
 
-    ${people.length ? `<div class="card" style="margin-bottom:18px">
+    ${people.length ? `<div class="card u-mb-18">
       <h3 data-no-i18n>${esc(t("rec.by_person"))}</h3>
-      <div class="grid-3" style="gap:10px">
+      <div class="grid-3 u-gap-10">
         ${people.map(p => `<div class="list-row" style="border:1px solid var(--line-soft);border-radius:9px;padding:10px 12px;background:var(--bg)">
           <div><strong>${esc(p.name)}</strong><div class="tx-sub">${p.open_count} open · ${p.repaid_count} repaid</div></div>
           <strong class="num" style="color:${p.open_base > 0 ? "var(--warn)" : "var(--good)"}">${fmt(p.open_base)}</strong>
@@ -2293,7 +2337,7 @@ function renderTaxStatements() {
   const t = state.tax;
   return `
     <div class="banner">${esc(t.disclaimer)}</div>
-    <div class="grid-4 kpi-grid" style="margin-bottom:18px">
+    <div class="grid-4 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">${t.year} Realized Gains</div><div class="kpi-val disp-num ${t.realized_gain_loss >= 0 ? "pos" : "neg"}">${fmt(t.realized_gain_loss, true)}</div><div class="kpi-sub">${esc(t.method)}</div></div>
       <div class="card kpi-card"><div class="kpi-label">Gross Dividends</div><div class="kpi-val disp-num">${fmt(t.gross_dividends)}</div></div>
       <div class="card kpi-card"><div class="kpi-label">Withholding Tax</div><div class="kpi-val disp-num">${fmt(t.withholding_tax)}</div></div>
@@ -2326,7 +2370,7 @@ function renderAccounts() {
           <h2>Confirm bank accounts (${pendingAccts.length})</h2>
           <p class="tx-sub">Match each discovered bank account to an existing account so nothing gets duplicated.</p>
         </div>
-        <form id="eb-mapping-form" class="stack" style="gap:10px">
+        <form id="eb-mapping-form" class="stack u-gap-10">
           ${pendingAccts.map(p => `<div class="list-row" style="gap:10px;align-items:center;flex-wrap:wrap">
             <div style="flex:1;min-width:200px">
               <strong>${esc(p.aspsp_name || "Bank")} · ${esc(p.account_name)}</strong>
@@ -2358,7 +2402,7 @@ function renderAccounts() {
             <strong>${esc(c.title)} <span class="tag ok" style="margin-left:6px">${esc(c.badge)}</span></strong>
             <div class="tx-sub">${esc(c.sub)}</div>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div class="u-row-wrap">
             ${c.id === "eb" ? `<button class="ctl sm" id="eb-find-btn" type="button">Link bank</button><button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
             ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
           </div>
@@ -2462,11 +2506,11 @@ function renderCategorySettings() {
             <button class="ctl sm primary" type="button" id="btn-add-rule" style="flex:0 0 auto">+ Add rule</button>
           </div>
           ${totalRules ? `
-            ${mRules.map(r => `<div class="list-row" style="gap:10px">
+            ${mRules.map(r => `<div class="list-row u-gap-10">
               <span class="tx-sub" style="color:var(--ink)">When store is <strong>“${esc(r.merchant_name)}”</strong> → <span class="tag">${esc(catById(r.category_id).name)}</span></span>
               <button class="icon-btn" data-del-mrule="${encodeURIComponent(r.merchant_key)}" type="button" aria-label="Delete rule" style="font-size:16px">×</button>
             </div>`).join("")}
-            ${pRules.map(r => `<div class="list-row" style="gap:10px">
+            ${pRules.map(r => `<div class="list-row u-gap-10">
               <span class="tx-sub" style="color:var(--ink)">When text contains <strong>“${esc(r.pattern)}”</strong> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag">${esc(catById(r.category_id).name)}</span></span>
               <button class="icon-btn" data-del-prule="${r.id}" type="button" aria-label="Delete rule" style="font-size:16px">×</button>
             </div>`).join("")}
@@ -2568,9 +2612,9 @@ function renderMcpSettings() {
 
           <details class="auth-adv" style="margin-top:14px">
             <summary>Client setup JSON (Claude / Cursor / MCP)</summary>
-            <div style="margin-top:8px">
+            <div class="u-mt-8">
               <pre class="json-box" style="margin:0 0 8px">${esc(clientConfig)}</pre>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div class="u-row-wrap">
                 <button class="ctl sm" type="button" id="btn-mcp-copy-json">Copy JSON</button>
                 <button class="ctl sm" type="button" id="btn-mcp-copy-prompt" data-no-i18n>${esc(t("mcp.copy_prompt"))}</button>
               </div>
@@ -2672,7 +2716,7 @@ function renderDevicesSettings() {
             </h2>
             <p class="tx-sub">By default everything stays on this computer. Pair a phone or tablet only when you want to sync on the go.</p>
           </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div class="u-row-wrap">
             ${conflicts > 0 ? `<button class="ctl sm danger" type="button" id="btn-open-conflicts" data-no-i18n>${esc(t("sync.resolve_btn"))} (${conflicts})</button>` : ""}
             <button class="ctl sm primary" type="button" id="btn-pair-device-modal">${active ? "Show pairing QR" : "+ Pair device"}</button>
           </div>
@@ -2710,7 +2754,7 @@ function renderDevicesSettings() {
               <strong>Wi-Fi pairing active</strong>
               <div class="tx-sub">Address: <code>${esc(ns.url)}</code> · ${ns.tls_enabled ? "Encrypted HTTPS" : "Plain HTTP (Tailscale only)"}</div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div class="u-row-wrap">
               <button class="ctl sm" id="ws-pair-qr-btn" type="button">Show QR</button>
               <button class="ctl sm ghost" id="btn-stop-lan" type="button">Turn off</button>
             </div>
@@ -2726,7 +2770,7 @@ function renderDevicesSettings() {
       <details class="settings-adv">
         <summary>Advanced: port, encryption &amp; connecting to another host</summary>
         <div class="settings-adv-body stack" style="gap:16px">
-          ${ns ? `<form id="lan-settings-form" class="stack" style="gap:10px">
+          ${ns ? `<form id="lan-settings-form" class="stack u-gap-10">
             <strong style="display:block">Phone access settings</strong>
             <label class="switch"><input type="checkbox" name="lan_enabled" ${ns.lan_enabled ? "checked" : ""}> Allow phones &amp; tablets on my Wi-Fi to connect</label>
             <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:center">
@@ -2788,12 +2832,13 @@ function renderWorkspaceSettings() {
               <strong>${esc(auth.username || "user")}</strong>
               <div class="tx-sub">${auth.mfa_enabled ? `Protected by 2-step verification · ${auth.recovery_codes_remaining || 0} recovery code(s) left` : "Recommended: add an authenticator app (Google Authenticator, 1Password, or Authy)."}</div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div class="u-row-wrap">
               ${auth.mfa_enabled
                 ? `<button class="ctl sm danger" id="btn-mfa-disable" type="button">Turn off 2FA</button>`
                 : `<button class="ctl sm primary" id="btn-mfa-enroll" type="button">Set up 2FA</button>`}
               <button class="ctl sm" id="btn-change-pw" type="button">Change password</button>
               <button class="ctl sm ghost" id="btn-lock-screen" type="button">Lock now</button>
+              <button class="ctl sm danger" id="btn-logout" type="button">${t("nav.sign_out")}</button>
             </div>
           </div>
           <div class="list-row" style="margin-top:10px;border-top:1px solid var(--line-soft);padding-top:10px;gap:10px;flex-wrap:wrap">
@@ -2858,7 +2903,7 @@ function renderWorkspaceSettings() {
                 <strong>Recovery key ready <span class="tag ok" style="margin-left:6px">${esc(bakFp)}</span></strong>
                 <div class="tx-sub">Only your saved secret key can decrypt and restore downloaded backups.</div>
               </div>
-              <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <div class="u-row-wrap">
                 <button class="ctl sm primary" id="bak-export-btn" type="button">Download backup</button>
                 <button class="ctl sm ghost" id="bak-gen-kp-btn" type="button">Replace key</button>
               </div>
@@ -2906,7 +2951,7 @@ function renderWorkspaceSettings() {
 
           <div style="border-top:1px solid var(--line-soft);padding-top:12px">
             <strong style="display:block;margin-bottom:6px">Paste an existing backup public key</strong>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <div class="u-row-wrap">
               <input class="input" id="bak-pubkey" placeholder="finora-pub:<64 hex chars>" value="${esc(state.backupStatus?.backup_public_key || "")}" style="flex:1;min-width:200px">
               <button class="ctl sm" id="bak-save-pub-btn" type="button">Save key</button>
             </div>
@@ -2981,7 +3026,7 @@ function render() {
 function openCashAccountModal() {
   const baseCur = state.settings?.base_currency || "EUR";
   openActionDialog(t("conn.cash_title"), t("conn.cash_sub"), `
-    <form id="f-new-cash-acct" class="stack" style="gap:10px" data-no-i18n>
+    <form id="f-new-cash-acct" class="stack u-gap-10" data-no-i18n>
       <label class="field">${esc(t("tx.new_acct_name"))}<input name="name" required placeholder="${esc(t("tx.new_acct_ph"))}"></label>
       <div class="grid-2">
         <label class="field">${esc(t("tx.acct_type"))}
@@ -3039,12 +3084,12 @@ function openAddTxModal() {
 
   if (!manualAccts.length) {
     openActionDialog(t("tx.add_title"), t("tx.add_sub"), `
-      <div class="stack" style="gap:12px" data-no-i18n>
+      <div class="stack u-gap-12" data-no-i18n>
         <div class="guide-box">
           <strong>${esc(t("tx.no_manual_title"))}</strong>
           <p class="tx-sub" style="margin:4px 0 0">${esc(t("tx.no_manual_desc"))}</p>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
+        <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
           <button class="ctl primary" type="button" id="tx-go-conn">${esc(t("tx.go_connections"))}</button>
         </div>
@@ -3060,7 +3105,7 @@ function openAddTxModal() {
     : manualAccts[0].id;
 
   openActionDialog(t("tx.add_title"), t("tx.add_sub"), `
-    <form id="f-add-tx" class="stack" style="gap:10px" data-no-i18n>
+    <form id="f-add-tx" class="stack u-gap-10" data-no-i18n>
       ${hidSynced ? `<div class="tx-sub" style="padding:7px 10px;border-radius:8px;background:var(--surface);color:var(--ink-2)">${esc(t("tx.manual_only_hint"))}</div>` : ""}
       <label class="field">${esc(t("tx.merchant"))}<input name="merchant" required placeholder="${esc(t("tx.merchant_ph"))}"></label>
       <div class="grid-2">
@@ -3136,7 +3181,7 @@ async function jumpToTransaction(txId) {
 function openRepayModal(rec) {
   if (!rec) return;
   openActionDialog(t("rec.repay_title"), `${rec.borrower_name} · ${fmt(rec.amount, false, rec.currency)}`, `
-    <form id="f-repay-rec" class="stack" style="gap:12px" data-no-i18n>
+    <form id="f-repay-rec" class="stack u-gap-12" data-no-i18n>
       <div class="stack" style="gap:6px">
         <label class="switch"><input type="radio" name="repay_mode" value="tx" checked> <strong>${esc(t("rec.repay_mode_tx"))}</strong></label>
         <div id="repay-tx-box">
@@ -3150,7 +3195,7 @@ function openRepayModal(rec) {
           <label class="field">${esc(t("rec.repay_note"))}<input name="repaid_note" placeholder="Cash / bank"></label>
         </div>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
+      <div class="u-row-end">
         <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
         <button class="ctl primary" type="submit">${esc(t("rec.mark_repaid"))}</button>
       </div>
@@ -3197,7 +3242,7 @@ function openRepayModal(rec) {
 function openAddReceivableModal() {
   const baseCur = state.settings?.base_currency || "EUR";
   openActionDialog(t("rec.add_title"), t("rec.add_sub"), `
-    <form id="f-add-rec" class="stack" style="gap:10px" data-no-i18n>
+    <form id="f-add-rec" class="stack u-gap-10" data-no-i18n>
       <label class="field">${esc(t("rec.borrower"))}<input name="borrower_name" required placeholder="${esc(t("rec.borrower_ph"))}"></label>
       <div class="grid-3" style="gap:8px">
         <label class="field">${esc(t("tx.amount_hint"))}<input name="amount" type="number" step="0.01" min="0.01" required></label>
@@ -3205,7 +3250,7 @@ function openAddReceivableModal() {
         <label class="field">${esc(t("rec.lent_date"))}<input name="lent_date" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
       </div>
       <label class="field">${esc(t("rec.repay_note"))}<input name="note" placeholder="Dinner / tickets / deposit"></label>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
+      <div class="u-row-end">
         <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
         <button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button>
       </div>
@@ -3401,8 +3446,13 @@ function openTxDrawer(id) {
     }
   };
   renderSplits();
+  lastFocusedBeforeDrawer = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   document.getElementById("scrim").classList.add("open");
-  document.getElementById("tx-drawer").classList.add("open");
+  const drawerEl = document.getElementById("tx-drawer");
+  drawerEl.classList.add("open");
+  drawerEl.setAttribute("aria-hidden", "false");
+  const drawerClose = document.getElementById("tx-drawer-close");
+  if (drawerClose) drawerClose.focus();
 }
 
 function bindEvents() {
@@ -3490,13 +3540,6 @@ function bindEvents() {
       render();
     } catch (err) { toast(err.message || String(err)); }
   };
-  const sl = document.getElementById("sidebar-logout");
-  if (sl) sl.onclick = async () => {
-    await api("/api/auth/logout", { method: "POST" }).catch(() => {});
-    setSessionToken("");
-    toast("Signed out");
-    await loadAll();
-  };
   const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
   const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; state.dateMode = "cycle"; loadAll(); };
   document.querySelectorAll("[data-dmode]").forEach(btn => {
@@ -3550,7 +3593,7 @@ function bindEvents() {
     openActionDialog(
       "Monthly cycle start day",
       "Applies to Overview, Activity, Budget, and Recurring when using Month mode.",
-      `<form id="f-cycle-day" class="stack" style="gap:12px">
+      `<form id="f-cycle-day" class="stack u-gap-12">
         <label class="field">Start day of each cycle (1–28)
           <input name="day" type="number" min="1" max="28" value="${cur}" required>
           <span class="tx-sub">Example: day 25 means cycle <code>2026-12</code> runs <code>2026-11-25 → 2026-12-24</code>.</span>
@@ -3558,7 +3601,7 @@ function bindEvents() {
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           ${[1, 15, 20, 25, 28].map(d => `<button type="button" class="ctl sm" data-quick-day="${d}">Day ${d}</button>`).join("")}
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
+        <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
           <button class="ctl primary" type="submit">Save start day</button>
         </div>
@@ -3675,10 +3718,10 @@ function bindEvents() {
   });
   const ne = document.getElementById("new-ev-btn");
   if (ne) ne.onclick = () => openActionDialog("Create trip / event", "Pre-trip bookings outside date window are supported", `
-    <form id="f-ev" class="stack" style="gap:10px">
+    <form id="f-ev" class="stack u-gap-10">
       <label class="field">Name<input name="name" required placeholder="e.g. Lisbon 2027"></label>
       <div class="grid-2"><label class="field">From<input name="from" type="date" required value="${state.month}-10"></label><label class="field">To<input name="to" type="date" required value="${state.month}-17"></label></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Create</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Create</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-ev").onsubmit = async e => {
@@ -3794,7 +3837,7 @@ function bindEvents() {
   const openGoalModal = (existing = null) => openActionDialog(
     existing ? "Edit savings goal" : "New savings goal",
     "Track future purchases, emergency funds, or sinking funds",
-    `<form id="f-goal" class="stack" style="gap:10px">
+    `<form id="f-goal" class="stack u-gap-10">
       <label class="field">Goal name<input name="name" required placeholder="e.g. Emergency Fund, Japan Trip" value="${esc(existing?.name || "")}"></label>
       <div class="grid-2">
         <label class="field">Target amount (€)<input name="target" type="number" step="0.01" min="1" required value="${existing ? existing.target_amount : ""}"></label>
@@ -3805,7 +3848,7 @@ function bindEvents() {
         ${existing ? `<label class="field">Note<input name="note" value="${esc(existing.note || "")}"></label>` : `<label class="field">Accent color<input name="color" type="color" value="#1d4ed8" style="height:38px;padding:2px"></label>`}
       </div>
       ${existing ? "" : `<label class="field">Note (optional)<input name="note" placeholder="e.g. 6 months living expenses"></label>`}
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -3849,13 +3892,13 @@ function bindEvents() {
   const openEntryModal = (id, name, isWithdraw) => openActionDialog(
     isWithdraw ? `Withdraw from ${name}` : `Deposit into ${name}`,
     isWithdraw ? "Recorded as a negative entry in your goal ledger" : "Adds funds toward your target amount",
-    `<form id="f-goal-entry" class="stack" style="gap:10px">
+    `<form id="f-goal-entry" class="stack u-gap-10">
       <div class="grid-2">
         <label class="field">Amount (€)<input name="amount" type="number" step="0.01" min="0.01" required autofocus></label>
         <label class="field">Date<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
       </div>
       <label class="field">Note (optional)<input name="note" placeholder="${isWithdraw ? "e.g. Bought flight ticket" : "e.g. Monthly transfer"}"></label>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -3897,12 +3940,12 @@ function bindEvents() {
   document.querySelectorAll("[data-del-pos]").forEach(b => { b.onclick = async () => { await api(`/api/wealth/positions/${b.dataset.delPos}`, { method: "DELETE" }); toast("Position removed"); await loadAll(); }; });
   const ap = document.getElementById("add-pos-btn");
   if (ap) ap.onclick = () => openActionDialog("Add position", "Supports ETF, Stock, and Crypto", `
-    <form id="f-pos" class="stack" style="gap:10px">
+    <form id="f-pos" class="stack u-gap-10">
       <div class="grid-2"><label class="field">Symbol<input name="symbol" required placeholder="VWCE.DE"></label><label class="field">Class<select name="cls"><option>ETF</option><option>Stock</option><option>Crypto</option></select></label></div>
       <label class="field">Name<input name="name" required placeholder="Vanguard All-World"></label>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required></label><label class="field">Avg cost<input name="avg" type="number" step="0.01" required></label><label class="field">Price<input name="price" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option><option>CHF</option></select></label><label class="field">Broker<input name="acct" value="eToro" required></label></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Add</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Add</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-pos").onsubmit = async e => {
@@ -3914,10 +3957,10 @@ function bindEvents() {
 
   const ac = document.getElementById("add-cash-btn");
   if (ac) ac.onclick = () => openActionDialog("Add cash snapshot", "Updates net worth history", `
-    <form id="f-cash" class="stack" style="gap:10px">
+    <form id="f-cash" class="stack u-gap-10">
       <label class="field">Account name<input name="name" required placeholder="Checking"></label>
       <div class="grid-2"><label class="field">Balance<input name="bal" type="number" step="0.01" required></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-cash").onsubmit = async e => {
@@ -3929,11 +3972,11 @@ function bindEvents() {
 
   const ad = document.getElementById("add-debt-btn");
   if (ad) ad.onclick = () => openActionDialog("Add liability / debt", "Plotted below €0 in net worth chart", `
-    <form id="f-debt" class="stack" style="gap:10px">
+    <form id="f-debt" class="stack u-gap-10">
       <label class="field">Name<input name="name" required placeholder="Auto Loan / Mortgage"></label>
       <div class="grid-2"><label class="field">Type<select name="type"><option>Loan</option><option>Mortgage</option><option>Card</option></select></label><label class="field">Balance<input name="bal" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">APR %<input name="apr" type="number" step="0.1" value="0"></label><label class="field">Monthly payment<input name="mo" type="number" step="1" value="0"></label></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-debt").onsubmit = async e => {
@@ -3957,12 +4000,12 @@ function bindEvents() {
   const ty = document.getElementById("tax-year-input"); if (ty) ty.onchange = () => { state.taxYear = Number(ty.value); loadAll(); };
   const aie = document.getElementById("add-inv-ev-btn");
   if (aie) aie.onclick = () => openActionDialog("Log investment event", "Used for FIFO yearly tax summary", `
-    <form id="f-iev" class="stack" style="gap:10px">
+    <form id="f-iev" class="stack u-gap-10">
       <div class="grid-2"><label class="field">Date<input name="date" type="date" required value="${state.taxYear}-06-15"></label><label class="field">Type<select name="type"><option value="buy">Buy</option><option value="sell">Sell</option><option value="dividend">Dividend</option><option value="fee">Fee</option></select></label></div>
       <div class="grid-2"><label class="field">Broker<input name="broker" value="eToro" required></label><label class="field">Symbol<input name="symbol" required placeholder="AAPL"></label></div>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required value="1"></label><label class="field">Unit price<input name="price" type="number" step="0.01" required value="100"></label><label class="field">Withholding tax<input name="wht" type="number" step="0.01" value="0"></label></div>
       <div class="grid-2"><label class="field">Fee<input name="fee" type="number" step="0.01" value="0"></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save event</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save event</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-iev").onsubmit = async e => {
@@ -3976,11 +4019,11 @@ function bindEvents() {
   const openCsvModal = () => openActionDialog(
     "Import CSV statement",
     "Duplicates are skipped automatically using SHA-256 fingerprints",
-    `<form id="m-csv-form" class="stack" style="gap:12px">
+    `<form id="m-csv-form" class="stack u-gap-12">
       <label class="field">Account name<input id="m-csv-acct" value="Main Checking" required></label>
       <label class="field">CSV file<input id="m-csv-file" type="file" accept=".csv,text/csv" required></label>
       <div id="m-csv-preview"></div>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
+      <div class="u-row-end">
         <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
         <button class="ctl" type="button" id="m-csv-prev-btn">Preview</button>
         <button class="ctl primary" type="submit" id="m-csv-commit-btn" disabled>Import rows</button>
@@ -4019,7 +4062,7 @@ function bindEvents() {
     const eb = state.integrations?.enable_banking || {};
     const curRedirect = getEbRedirectUrl();
     openActionDialog("Enable Banking", "Direct EU bank sync (credentials stored encrypted on this device)", `
-      <form id="m-eb-form" class="stack" style="gap:10px">
+      <form id="m-eb-form" class="stack u-gap-10">
         <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
         <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="4" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
         <label class="field">Allowed Redirect URL (HTTPS)
@@ -4048,7 +4091,7 @@ function bindEvents() {
           </div>
         </details>
         <div id="m-eb-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
+        <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
           <button class="ctl primary" type="submit" id="m-eb-submit">Verify &amp; save</button>
         </div>
@@ -4092,11 +4135,11 @@ function bindEvents() {
   const openEbPasteModal = () => openActionDialog(
     "Paste bank authorization code",
     "Use this if your browser did not redirect back to Finora automatically",
-    `<form id="m-eb-code-form" class="stack" style="gap:10px">
+    `<form id="m-eb-code-form" class="stack u-gap-10">
       <label class="field">Authorization code or full callback URL
         <textarea name="code" rows="3" placeholder="Paste either the code or https://...?code=..." required autofocus></textarea>
       </label>
-      <div style="display:flex;justify-content:flex-end;gap:8px">
+      <div class="u-row-end">
         <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
         <button class="ctl primary" type="submit">Finish linking</button>
       </div>
@@ -4122,12 +4165,12 @@ function bindEvents() {
   const openEtModal = () => {
     const et = state.integrations?.etoro || {};
     openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
-      <form id="m-et-form" class="stack" style="gap:10px">
+      <form id="m-et-form" class="stack u-gap-10">
         <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
         <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
         <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
         <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
+        <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
           <button class="ctl primary" type="submit" id="m-et-submit">Verify &amp; save</button>
         </div>
@@ -4166,7 +4209,7 @@ function bindEvents() {
   if (btnAddConn) btnAddConn.onclick = () => openActionDialog(
     "Add a connection",
     "Choose how you want to bring transactions or holdings into Finora",
-    `<div class="stack" style="gap:10px">
+    `<div class="stack u-gap-10">
       <button type="button" class="event-card" id="pick-conn-eb" style="text-align:left;padding:12px 14px">
         <strong>Bank sync (Enable Banking)</strong>
         <div class="tx-sub">Recommended — automatic European bank sync</div>
@@ -4245,27 +4288,41 @@ function bindEvents() {
   if (mcpExternal) mcpExternal.onchange = saveMcpPerms;
 
   const btnMcpClearExt = document.getElementById("btn-mcp-clear-ext");
-  if (btnMcpClearExt) btnMcpClearExt.onclick = async () => {
+  if (btnMcpClearExt) btnMcpClearExt.onclick = () => {
     const n = Number(state.mcpStatus?.external_asset_count || 0);
     if (!n) return;
-    if (!confirm(t("mcp.ext_clear_confirm", { n }))) return;
-    try {
-      const res = await api("/api/mcp/external-assets", { method: "DELETE" });
-      toast(t("mcp.ext_cleared", { n: res.cleared ?? n }));
-      await loadAll();
-    } catch (err) { toast(err.message); }
+    openConfirmDialog({
+      title: t("mcp.ext_clear_title"),
+      message: t("mcp.ext_clear_confirm", { n }),
+      confirmLabel: t("mcp.ext_clear"),
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const res = await api("/api/mcp/external-assets", { method: "DELETE" });
+          toast(t("mcp.ext_cleared", { n: res.cleared ?? n }));
+          await loadAll();
+        } catch (err) { toast(err.message); }
+      },
+    });
   };
 
   const btnMcpRotate = document.getElementById("btn-mcp-rotate");
-  if (btnMcpRotate) btnMcpRotate.onclick = async () => {
-    if (!confirm("Rotate the MCP token? Existing AI clients using the old token will stop working immediately.")) return;
-    try {
-      const res = await api("/api/mcp/rotate-token", { method: "POST" });
-      state.mcpStatus = res;
-      state.mcpNewToken = res.new_token || "";
-      toast("New MCP token generated — copy it now");
-      render();
-    } catch (err) { toast(err.message); }
+  if (btnMcpRotate) btnMcpRotate.onclick = () => {
+    openConfirmDialog({
+      title: t("mcp.rotate_title"),
+      message: t("mcp.rotate_confirm"),
+      confirmLabel: t("mcp.rotate_cta"),
+      danger: true,
+      onConfirm: async () => {
+        try {
+          const res = await api("/api/mcp/rotate-token", { method: "POST" });
+          state.mcpStatus = res;
+          state.mcpNewToken = res.new_token || "";
+          toast("New MCP token generated — copy it now");
+          render();
+        } catch (err) { toast(err.message); }
+      },
+    });
   };
   const btnMcpCopyUrl = document.getElementById("btn-mcp-copy-url");
   if (btnMcpCopyUrl) btnMcpCopyUrl.onclick = async () => {
@@ -4335,13 +4392,13 @@ function bindEvents() {
     openActionDialog(
       "Pair a phone or tablet",
       "3 quick steps — encrypted over your home Wi-Fi or Tailscale",
-      `<div class="stack" style="gap:12px">
+      `<div class="stack u-gap-12">
         <div class="guide-steps" style="grid-template-columns:1fr;gap:10px">
           <div class="guide-step"><span>1</span><div><strong>Turn on encrypted sharing (HTTPS)</strong><div class="tx-sub">Opens port ${ns.port} on your Wi-Fi only (your Mac app stays on loopback).</div></div></div>
           <div class="guide-step"><span>2</span><div><strong>Join the same Wi-Fi</strong><div class="tx-sub">Or use Tailscale when away from home.</div></div></div>
           <div class="guide-step"><span>3</span><div><strong>Scan the QR code</strong><div class="tx-sub">Pairs automatically with the Finora mobile app.</div></div></div>
         </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
+        <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
           <button class="ctl primary" type="button" id="m-enable-lan">Turn on &amp; show QR</button>
         </div>
@@ -4543,7 +4600,7 @@ function bindEvents() {
   if (addRuleBtn) addRuleBtn.onclick = () => openActionDialog(
     "Add auto-categorize rule",
     "Sort future transactions into a category automatically",
-    `<form id="m-rule-form" class="stack" style="gap:12px">
+    `<form id="m-rule-form" class="stack u-gap-12">
       <label class="field">Match rule
         <select name="kind" id="m-rule-kind">
           <option value="contains">Transaction text contains word (recommended)</option>
@@ -4558,7 +4615,7 @@ function bindEvents() {
       </label>
       <details class="auth-adv" id="m-rule-adv">
         <summary>Advanced: regular expression (regex)</summary>
-        <label class="switch" style="margin-top:8px"><input type="checkbox" name="is_regex" id="m-rule-regex"> Match using regex (for power users, e.g. <code>uber|bolt</code>)</label>
+        <label class="switch u-mt-8"><input type="checkbox" name="is_regex" id="m-rule-regex"> Match using regex (for power users, e.g. <code>uber|bolt</code>)</label>
       </details>
       <div id="m-rule-preview" class="tx-sub"></div>
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap">
@@ -4651,14 +4708,14 @@ function bindEvents() {
       openActionDialog(
         "Enable Two-Factor Authentication",
         "Scan this offline QR code with Google Authenticator, 1Password, or Authy",
-        `<div class="stack" style="gap:12px">
+        `<div class="stack u-gap-12">
           <div class="qr-box">${enroll.qr_svg}</div>
           <div class="tx-sub" style="text-align:center">Manual key: <code class="mfa-secret">${esc(enroll.secret)}</code></div>
-          <form id="f-mfa-confirm" class="stack" style="gap:10px">
+          <form id="f-mfa-confirm" class="stack u-gap-10">
             <label class="field">Enter the 6-digit code to confirm
               <input name="code" inputmode="numeric" maxlength="6" placeholder="123456" required autofocus>
             </label>
-            <div style="display:flex;justify-content:flex-end;gap:8px">
+            <div class="u-row-end">
               <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
               <button class="ctl primary" type="submit">Activate 2FA</button>
             </div>
@@ -4676,7 +4733,7 @@ function bindEvents() {
               openActionDialog(
                 "Save your recovery codes",
                 "Each code can be used once if you lose your authenticator app.",
-                `<div class="stack" style="gap:12px">
+                `<div class="stack u-gap-12">
                   <div class="banner warn">These codes are shown <strong>only once</strong>. Store them in a password manager.</div>
                   <div class="recovery-grid">${res.recovery_codes.map(c => `<code>${esc(c)}</code>`).join("")}</div>
                   <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:space-between;align-items:center">
@@ -4711,10 +4768,10 @@ function bindEvents() {
   if (btnMfaDisable) btnMfaDisable.onclick = () => openActionDialog(
     "Disable Two-Factor Authentication",
     "Confirm with your password and a valid authenticator or recovery code",
-    `<form id="f-mfa-disable" class="stack" style="gap:10px">
+    `<form id="f-mfa-disable" class="stack u-gap-10">
       <label class="field">Current password<input name="password" type="password" required></label>
       <label class="field">Authenticator / recovery code<input name="code" required></label>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -4734,10 +4791,10 @@ function bindEvents() {
   if (btnChangePw) btnChangePw.onclick = () => openActionDialog(
     "Change password",
     "Other active device sessions will be signed out automatically",
-    `<form id="f-change-pw" class="stack" style="gap:10px">
+    `<form id="f-change-pw" class="stack u-gap-10">
       <label class="field">Current password<input name="cur" type="password" required></label>
       <label class="field">New password (min 8 chars)<input name="next" type="password" minlength="8" required></label>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update password</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update password</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -4778,7 +4835,7 @@ function bindEvents() {
   if (rotBtn) rotBtn.onclick = () => openActionDialog(
     "Rotate / change KEK mode (BYOK)",
     "Re-wraps your existing DEK instantaneously without rewriting transaction rows",
-    `<form id="f-rot-kek" class="stack" style="gap:10px">
+    `<form id="f-rot-kek" class="stack u-gap-10">
       <label class="field">New key wrapping mode
         <select name="mode" id="rot-mode-sel">
           <option value="managed">Managed (auto-unlocked on host)</option>
@@ -4791,7 +4848,7 @@ function bindEvents() {
         <label class="field">New BYOK key (64 hex chars)<input name="byok" id="rot-byok-inp" autocomplete="off"></label>
         <button type="button" class="ctl sm" id="rot-byok-gen" style="margin-top:6px">Generate 256-bit key</button>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Rotate key</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Rotate key</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -4860,7 +4917,7 @@ function bindEvents() {
       openActionDialog(
         "Pair Android phone",
         "Scan this offline QR code to fill the LAN URL and verify the host fingerprint",
-        `<div class="stack" style="gap:12px">
+        `<div class="stack u-gap-12">
           ${!p.remote_exposed ? `<div class="banner warn">LAN sync is currently <strong>OFF</strong> (local only <code>127.0.0.1</code>). Turn on <strong>Allow LAN sync port</strong> in Settings above before scanning.</div>` : `<div class="banner">Active on LAN (${p.tls_enabled ? "TLS HTTPS" : "HTTP"}) · mDNS broadcasting <code>_financeos._tcp.local.</code></div>`}
           <div class="qr-box">${p.qr_svg}</div>
           <div class="list-row" style="padding:4px 0"><span class="tx-sub">LAN URL</span><code>${esc(p.url)}</code></div>
@@ -4891,7 +4948,7 @@ function bindEvents() {
     try {
       const kp = await api("/api/backups/keypair", { method: "POST" });
       openActionDialog("Save your backup recovery key", `Key ID: ${kp.fingerprint}`, `
-        <div class="stack" style="gap:10px">
+        <div class="stack u-gap-10">
           <div class="banner warn"><strong>Think of a padlock &amp; key:</strong> Finora only keeps the <strong>padlock (public key)</strong> so it can create locked backups. <strong>Your secret private key is NEVER saved in the database</strong> — download or copy it now.</div>
           <label class="field">Your secret key (private — KEEP SAFE, never sent to server)
             <input id="kp-sec-val" readonly value="${esc(kp.private_key)}" onclick="this.select()">
@@ -4899,7 +4956,7 @@ function bindEvents() {
           <label class="field">Lock (public key — saved so Finora can seal backups)
             <input readonly value="${esc(kp.public_key)}" onclick="this.select()">
           </label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <div class="u-row-wrap">
             <button class="ctl sm" type="button" id="kp-copy-sec">Copy secret key</button>
             <button class="ctl sm" type="button" id="kp-dl-sec">Download .key file</button>
             <button class="ctl sm primary" type="button" id="kp-save-pub" style="margin-left:auto">Save lock &amp; finish</button>
@@ -4970,11 +5027,11 @@ function bindEvents() {
       openActionDialog(
         isV2 ? "Decrypt v2 backup (X25519)" : "Decrypt v1 backup (Passphrase)",
         `Created ${esc((env.created_at || "").slice(0, 19).replace("T", " "))}`,
-        `<form id="f-bak-verify" class="stack" style="gap:10px">
+        `<form id="f-bak-verify" class="stack u-gap-10">
           ${headerHint}
           ${env.dek_fingerprint ? `<div class="tx-sub">Source vault DEK fingerprint: <code>${esc(env.dek_fingerprint)}</code></div>` : ""}
           ${keyInput}
-          <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Verify backup</button></div>
+          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Verify backup</button></div>
         </form>`,
         () => {
           document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -4990,10 +5047,10 @@ function bindEvents() {
             try {
               const v = await api("/api/backups/verify", { method: "POST", body: JSON.stringify({ envelope: env, ...creds }) });
               openActionDialog("Restore encrypted backup", `${v.account_count} accounts · ${v.transaction_count} transactions verified`, `
-                <form id="f-restore" class="stack" style="gap:10px">
+                <form id="f-restore" class="stack u-gap-10">
                   <div class="banner warn">SHA-256 verified: <code>${esc(v.sha256.slice(0, 16))}…</code>. This replaces the live SQLite database.</div>
                   <label class="field">Type RESTORE to confirm<input name="confirm" required autocomplete="off"></label>
-                  <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
+                  <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
                 </form>`, () => {
                 document.getElementById("ad-cancel").onclick = closeActionDialog;
                 document.getElementById("f-restore").onsubmit = async ev => {
@@ -5017,6 +5074,12 @@ document.getElementById("scrim").onclick = closeDrawers;
 document.getElementById("tx-drawer-close").onclick = closeDrawers;
 document.getElementById("tx-drawer-cancel").onclick = closeDrawers;
 document.getElementById("ad-close").onclick = closeActionDialog;
+document.getElementById("action-dialog").addEventListener("close", () => {
+  if (lastFocusedBeforeDialog && document.contains(lastFocusedBeforeDialog)) {
+    lastFocusedBeforeDialog.focus();
+  }
+  lastFocusedBeforeDialog = null;
+});
 document.getElementById("features-close").onclick = () => document.getElementById("features-dialog").close();
 
 document.getElementById("tx-drawer-form").onsubmit = async e => {
@@ -5082,8 +5145,32 @@ document.addEventListener("keydown", e => {
     const sa = document.getElementById("btn-sync-all");
     if (sa) sa.click();
     else loadAll();
+  } else if (e.key === "," && IS_MAC_APP && state.dashboard) {
+    e.preventDefault();
+    state.page = "settings";
+    render();
   }
 });
+
+// Listen for native macOS menu bar commands emitted by Tauri
+if (window.__TAURI__?.event?.listen) {
+  window.__TAURI__.event.listen("menu-action", event => {
+    const action = event?.payload;
+    if (!state.dashboard && action !== "lock") return;
+    if (action === "settings") {
+      state.page = "settings";
+      render();
+    } else if (action === "new-tx") {
+      openAddTxModal();
+    } else if (action === "sync-all") {
+      const sa = document.getElementById("btn-sync-all");
+      if (sa) sa.click();
+      else loadAll();
+    } else if (action === "lock" && state.authStatus?.auth_configured && state.authStatus?.authenticated) {
+      triggerScreenLock("Locked");
+    }
+  }).catch(() => {});
+}
 
 let lockClockTimer = null;
 let lastActivityMs = Date.now();
