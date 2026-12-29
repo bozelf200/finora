@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.28";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.29";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2764,8 +2764,8 @@ function renderAccounts() {
 
       ${state.accountsList.length ? `<div class="settings-sheet">
         <div class="settings-head">
-          <h2>Your accounts (${state.accountsList.length})</h2>
-          <p class="tx-sub">Rename, sync, or archive accounts you no longer use.</p>
+          <h2 data-no-i18n>${esc(t("conn.your_accounts", { n: state.accountsList.length }))}</h2>
+          <p class="tx-sub" data-no-i18n>${esc(t("conn.your_accounts_sub"))}</p>
         </div>
         ${state.accountsList.map(a => `<div class="list-row" style="gap:8px;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px">
@@ -5084,10 +5084,11 @@ function bindEvents() {
             body: JSON.stringify({ code: raw }),
           });
           linkedOk = true;
+          const isZero = Boolean(res.zero_accounts);
           const okText = res.review_required
             ? t("ebcode.ok_pending", { n: res.pending ?? 1 })
-            : t("ebcode.ok_done");
-          statusEl.innerHTML = `<div class="banner" style="margin:0;border-color:var(--good);color:var(--good);background:rgba(14,124,90,0.08)">${esc(okText)}</div>`;
+            : (isZero ? t("ebcode.ok_zero") : t("ebcode.ok_done"));
+          statusEl.innerHTML = `<div class="banner ${isZero ? "warn" : ""}" style="margin:0;${isZero ? "" : "border-color:var(--good);color:var(--good);background:rgba(14,124,90,0.08)"}">${esc(okText)}</div>`;
           formEl.elements.code.disabled = true;
           cancelBtn.hidden = true;
           submitBtn.disabled = false;
@@ -5528,10 +5529,11 @@ function bindEvents() {
           body: JSON.stringify({ code: codeRaw }),
         });
         cleanupAuthListener();
+        const isZero = Boolean(res.zero_accounts);
         const okText = res.review_required
           ? t("ebcode.ok_pending", { n: res.pending ?? 1 })
-          : t("ebcode.ok_done");
-        statusEl.innerHTML = `<div class="banner" style="margin:0;border-color:var(--good);color:var(--good);background:rgba(14,124,90,0.08)">${esc(okText)}</div>`;
+          : (isZero ? t("ebcode.ok_zero") : t("ebcode.ok_done"));
+        statusEl.innerHTML = `<div class="banner ${isZero ? "warn" : ""}" style="margin:0;${isZero ? "" : "border-color:var(--good);color:var(--good);background:rgba(14,124,90,0.08)"}">${esc(okText)}</div>`;
         if (formEl?.elements?.code) formEl.elements.code.disabled = true;
         if (backBtn) backBtn.hidden = true;
         if (reopenBtn) reopenBtn.hidden = true;

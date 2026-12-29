@@ -4700,6 +4700,7 @@ async fn eb_exchange_manual(
         "linked": linked,
         "pending": pending,
         "review_required": pending > 0,
+        "zero_accounts": linked == 0 && pending == 0,
     })))
 }
 
