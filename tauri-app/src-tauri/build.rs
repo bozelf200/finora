@@ -41,6 +41,8 @@ fn main() {
                 "touchid_save",
                 "touchid_unlock",
                 "touchid_delete",
+                "open_external_url",
+                "open_bank_auth_window",
                 "mobile_sync_summary",
                 "mobile_list_txs",
                 "mobile_create_tx",

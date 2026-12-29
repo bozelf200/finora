@@ -17,6 +17,8 @@
     "allow-touchid-save",
     "allow-touchid-unlock",
     "allow-touchid-delete",
+    "allow-open-external-url",
+    "allow-open-bank-auth-window",
     "allow-mobile-sync-summary",
     "allow-mobile-list-txs",
     "allow-mobile-create-tx",
