@@ -1131,3 +1131,117 @@ fn sync_engine_push_pull_lww_and_conflicts() {
     assert_eq!(res_bank.auto_merged_count, 1);
     assert_eq!(res_bank.conflict_count, 0);
 }
+
+#[tokio::test]
+async fn receivables_split_loan_exclusion_and_repayment_link() {
+    use finance_os_server::routes::{build_router, AppState};
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("rec.sqlite");
+    let mut cfg = finance_os_server::config::AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.frontend_dist = dir.path().join("static");
+    std::fs::create_dir_all(&cfg.frontend_dist).unwrap();
+    let keyring = finance_os_server::crypto::Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap();
+    db::initialize(&db_path).unwrap();
+
+    {
+        let c = db::open_connection(&db_path).unwrap();
+        c.execute(
+            "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('a1', 'manual', 'a1', 'Main', 'EUR')",
+            [],
+        ).unwrap();
+        c.execute(
+            "INSERT INTO transactions(sync_id, account_id, external_id, booked_at, merchant_name, amount, currency, base_amount, base_currency, category_id, updated_at)
+             VALUES ('s-din', 'a1', 't-din', '2026-12-20', 'Group Dinner', -100.0, 'EUR', -100.0, 'EUR', 'dining', '2026-12-20T12:00:00.000Z')",
+            [],
+        ).unwrap();
+        c.execute(
+            "INSERT INTO transactions(sync_id, account_id, external_id, booked_at, merchant_name, amount, currency, base_amount, base_currency, category_id, updated_at)
+             VALUES ('s-rep', 'a1', 't-rep', '2026-12-22', 'Alice transfer', 60.0, 'EUR', 60.0, 'EUR', 'income', '2026-12-22T12:00:00.000Z')",
+            [],
+        ).unwrap();
+    }
+
+    let state = Arc::new(AppState {
+        lan_manager: Arc::new(finance_os_server::lan::LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        config: cfg,
+        keyring,
+        vault_cache: finance_os_server::vault::VaultKeyCache::default(),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    });
+    let app = build_router(state);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let base = format!("http://{addr}");
+    let client = reqwest::Client::new();
+
+    let txs_val: serde_json::Value = client.get(format!("{base}/api/transactions?month=2026-12")).send().await.unwrap().json().await.unwrap();
+    let txs = txs_val["transactions"].as_array().unwrap();
+    let dinner_id = txs.iter().find(|t| t["merchant_name"] == "Group Dinner").unwrap()["id"].as_i64().unwrap();
+    let repay_id = txs.iter().find(|t| t["merchant_name"] == "Alice transfer").unwrap()["id"].as_i64().unwrap();
+
+    // Split dinner: -40 dining + -60 loan to Alice
+    let r_sp = client.put(format!("{base}/api/transactions/{dinner_id}/splits"))
+        .json(&serde_json::json!({
+            "splits": [
+                { "category_id": "dining", "amount": -40.0 },
+                { "category_id": "other", "amount": -60.0, "is_loan": true, "borrower_name": "Alice" }
+            ]
+        }))
+        .send().await.unwrap();
+    assert_eq!(r_sp.status(), 200);
+
+    // Dashboard spend = 40 (60 loan excluded!), income = 60 (not linked yet)
+    let dash1: serde_json::Value = client.get(format!("{base}/api/dashboard?month=2026-12")).send().await.unwrap().json().await.unwrap();
+    assert!((dash1["summary"]["regular_spend"].as_f64().unwrap() - 40.0).abs() < 0.01);
+    assert!((dash1["summary"]["income"].as_f64().unwrap() - 60.0).abs() < 0.01);
+
+    // Wealth gross_assets & net_worth MUST stay 0 (unpaid loan NOT in total assets!)
+    let wealth: serde_json::Value = client.get(format!("{base}/api/wealth")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(wealth["gross_assets"].as_f64().unwrap(), 0.0);
+    assert_eq!(wealth["net_worth"].as_f64().unwrap(), 0.0);
+
+    // Receivables has 1 open loan for Alice (60)
+    let recs: serde_json::Value = client.get(format!("{base}/api/receivables")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(recs["summary"]["open_total"].as_f64().unwrap(), 60.0);
+    let rec_id = recs["receivables"][0]["id"].as_i64().unwrap();
+
+    // Link incoming +60 repayment
+    let r_rep = client.post(format!("{base}/api/receivables/{rec_id}/repay"))
+        .json(&serde_json::json!({ "repaid_transaction_id": repay_id }))
+        .send().await.unwrap();
+    assert_eq!(r_rep.status(), 200);
+
+    // Now income MUST be 0 (repayment excluded from personal income!)
+    let dash2: serde_json::Value = client.get(format!("{base}/api/dashboard?month=2026-12")).send().await.unwrap().json().await.unwrap();
+    assert!((dash2["summary"]["income"].as_f64().unwrap() - 0.0).abs() < 0.01);
+
+    // Both directions carry link metadata in /api/transactions
+    let txs2: serde_json::Value = client.get(format!("{base}/api/transactions?month=2026-12")).send().await.unwrap().json().await.unwrap();
+    let arr2 = txs2["transactions"].as_array().unwrap();
+    let d_row = arr2.iter().find(|t| t["id"] == dinner_id).unwrap();
+    let loan_sp = d_row["splits"].as_array().unwrap().iter().find(|s| s["is_loan"] == true).unwrap();
+    assert_eq!(loan_sp["loan"]["status"], "repaid");
+    assert_eq!(loan_sp["loan"]["repaid_transaction_id"], repay_id);
+    let r_row = arr2.iter().find(|t| t["id"] == repay_id).unwrap();
+    assert_eq!(r_row["repaid_receivables"][0]["source_transaction_id"], dinner_id);
+
+    // Re-saving splits preserves repaid status/link!
+    client.put(format!("{base}/api/transactions/{dinner_id}/splits"))
+        .json(&serde_json::json!({
+            "splits": [
+                { "category_id": "dining", "amount": -40.0, "note": "My meal" },
+                { "category_id": "other", "amount": -60.0, "is_loan": true, "borrower_name": "Alice", "receivable_id": rec_id }
+            ]
+        }))
+        .send().await.unwrap();
+    let recs_after: serde_json::Value = client.get(format!("{base}/api/receivables")).send().await.unwrap().json().await.unwrap();
+    assert_eq!(recs_after["receivables"][0]["status"], "repaid");
+    assert_eq!(recs_after["receivables"][0]["repaid_transaction_id"], repay_id);
+}

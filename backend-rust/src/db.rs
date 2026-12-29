@@ -427,6 +427,28 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             created_at TEXT NOT NULL,
             resolved_at TEXT
         );
+
+        -- Money lent to others (receivables / 借出款) — intentionally NOT included in gross assets or net worth.
+        CREATE TABLE IF NOT EXISTS receivables (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            sync_id TEXT,
+            source_transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+            source_split_id INTEGER,
+            borrower_name TEXT NOT NULL,
+            amount REAL NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            lent_date TEXT NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'open',
+            repaid_at TEXT,
+            repaid_transaction_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL,
+            repaid_note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        CREATE INDEX IF NOT EXISTS idx_receivables_status ON receivables(status);
+        CREATE INDEX IF NOT EXISTS idx_receivables_src_tx ON receivables(source_transaction_id);
+        CREATE INDEX IF NOT EXISTS idx_receivables_repaid_tx ON receivables(repaid_transaction_id);
         "#,
     )?;
 
@@ -437,6 +459,14 @@ pub fn initialize(path: &Path) -> AppResult<()> {
     );
     let _ = conn.execute(
         "ALTER TABLE auth_sessions ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE transaction_splits ADD COLUMN is_loan INTEGER NOT NULL DEFAULT 0",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE transaction_splits ADD COLUMN borrower_name TEXT NOT NULL DEFAULT ''",
         [],
     );
     for table in crate::sync::SYNC_ENTITIES {

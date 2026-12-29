@@ -139,6 +139,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/goals", get(list_goals).post(create_goal))
         .route("/goals/:id", put(update_goal).delete(delete_goal))
         .route("/goals/:id/entries", post(add_goal_entry))
+        // Money Lent / Receivables (借出 / 应收款 — excluded from gross assets & net worth)
+        .route("/receivables", get(list_receivables).post(create_receivable))
+        .route("/receivables/candidates", get(list_repayment_candidates))
+        .route("/receivables/:id", delete(delete_receivable))
+        .route("/receivables/:id/repay", post(repay_receivable))
+        .route("/receivables/:id/reopen", post(reopen_receivable))
         // P0 Wealth: Holdings, Liabilities, Targets, Stacked History, FX, Tax Statements
         .route("/wealth", get(get_wealth))
         .route("/wealth/positions", post(create_position))
@@ -1507,23 +1513,50 @@ async fn get_dashboard(
     let mut cat_totals: HashMap<String, f64> = HashMap::new();
     let mut daily_map: HashMap<String, f64> = HashMap::new();
 
-    // Load splits lookup
-    let mut sstmt = conn.prepare("SELECT transaction_id, category_id, event_id, amount FROM transaction_splits")?;
-    let mut splits_map: HashMap<i64, Vec<(String, Option<i64>, f64)>> = HashMap::new();
-    for s in sstmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, f64>(3)?)))? {
-        let (tid, cid, eid, amt) = s?;
-        splits_map.entry(tid).or_default().push((cid, eid, amt));
+    // Load splits lookup (including is_loan so lent portions are excluded from personal spending)
+    let mut sstmt = conn.prepare("SELECT transaction_id, category_id, event_id, amount, coalesce(is_loan, 0) FROM transaction_splits")?;
+    let mut splits_map: HashMap<i64, Vec<(String, Option<i64>, f64, bool)>> = HashMap::new();
+    for s in sstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, i64>(4)? != 0,
+        ))
+    })? {
+        let (tid, cid, eid, amt, is_loan) = s?;
+        splits_map.entry(tid).or_default().push((cid, eid, amt, is_loan));
+    }
+
+    // Load incoming transactions linked as loan repayments (excluded from personal income)
+    let mut repaid_tx_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    if let Ok(mut rstmt) = conn.prepare(
+        "SELECT DISTINCT repaid_transaction_id FROM receivables WHERE status = 'repaid' AND repaid_transaction_id IS NOT NULL",
+    ) {
+        if let Ok(iter) = rstmt.query_map([], |r| r.get::<_, i64>(0)) {
+            for rid in iter.flatten() {
+                repaid_tx_ids.insert(rid);
+            }
+        }
     }
 
     for (id, amt, cat, ev, rec, transfer, refund_of, date, _acct) in &tx_rows {
         if *transfer {
             continue;
         }
+        if *amt > 0.0 && repaid_tx_ids.contains(id) {
+            continue;
+        }
         if *cat == "other" {
             uncat_count += 1;
         }
         if let Some(splits) = splits_map.get(id) {
-            for (sc, se, sa) in splits {
+            for (sc, se, sa, is_loan) in splits {
+                if *is_loan && *sa < 0.0 {
+                    // Lent portion is a receivable — never counted as personal spend or budget use.
+                    continue;
+                }
                 if se.is_some() && *sa < 0.0 {
                     trip_spend += -sa;
                     trip_count += 1;
@@ -1740,15 +1773,31 @@ async fn get_analytics(
         }
     }
 
-    // Splits lookup
-    let mut splits_map: HashMap<i64, Vec<(String, Option<i64>, f64)>> = HashMap::new();
+    // Splits lookup (with is_loan so lent portions are excluded from spending charts)
+    let mut splits_map: HashMap<i64, Vec<(String, Option<i64>, f64, bool)>> = HashMap::new();
     {
-        let mut sstmt = conn.prepare("SELECT transaction_id, category_id, event_id, amount FROM transaction_splits")?;
+        let mut sstmt = conn.prepare("SELECT transaction_id, category_id, event_id, amount, coalesce(is_loan, 0) FROM transaction_splits")?;
         for row in sstmt.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, f64>(3)?))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+                r.get::<_, f64>(3)?,
+                r.get::<_, i64>(4)? != 0,
+            ))
         })? {
-            let (tid, cid, eid, amt) = row?;
-            splits_map.entry(tid).or_default().push((cid, eid, amt));
+            let (tid, cid, eid, amt, is_loan) = row?;
+            splits_map.entry(tid).or_default().push((cid, eid, amt, is_loan));
+        }
+    }
+    let mut repaid_tx_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+    if let Ok(mut rstmt) = conn.prepare(
+        "SELECT DISTINCT repaid_transaction_id FROM receivables WHERE status = 'repaid' AND repaid_transaction_id IS NOT NULL",
+    ) {
+        if let Ok(iter) = rstmt.query_map([], |r| r.get::<_, i64>(0)) {
+            for rid in iter.flatten() {
+                repaid_tx_ids.insert(rid);
+            }
         }
     }
 
@@ -1835,11 +1884,15 @@ async fn get_analytics(
 
     for (id, date, merchant, amt, cat_id, ev_id, is_transfer, refund_of) in &rows {
         if *is_transfer { continue; }
+        if *amt > 0.0 && repaid_tx_ids.contains(id) { continue; }
         let ym = if date.len() >= 7 { &date[..7] } else { continue };
         tx_count += 1;
 
         if let Some(splits) = splits_map.get(id) {
-            for (sc, se, sa) in splits {
+            for (sc, se, sa, is_loan) in splits {
+                if *is_loan && *sa < 0.0 {
+                    continue;
+                }
                 if *sa < 0.0 {
                     record_spend(
                         date, ym, merchant, sc, -sa, se.is_some(), include_trips,
@@ -2100,17 +2153,94 @@ async fn list_transactions(
     let account = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
     let (mode, _month_label, date_from, date_to, month_start_day) = resolve_query_period(&conn, &q)?;
 
-    let mut sstmt = conn.prepare("SELECT id, transaction_id, category_id, event_id, amount, note FROM transaction_splits")?;
+    // Load receivables keyed by source_split_id and by repaid_transaction_id for bidirectional UI links
+    let mut loan_by_split: HashMap<i64, Value> = HashMap::new();
+    let mut repaid_by_tx: HashMap<i64, Vec<Value>> = HashMap::new();
+    if let Ok(mut rstmt) = conn.prepare(
+        "SELECT r.id, r.source_transaction_id, r.source_split_id, r.borrower_name, r.amount, r.currency,
+                r.lent_date, r.status, r.repaid_at, r.repaid_transaction_id, r.repaid_note,
+                rt.booked_at, rt.merchant_name, rt.note, rt.amount, rt.currency,
+                st.booked_at, st.merchant_name, st.note, st.amount, st.currency
+         FROM receivables r
+         LEFT JOIN transactions rt ON rt.id = r.repaid_transaction_id
+         LEFT JOIN transactions st ON st.id = r.source_transaction_id",
+    ) {
+        if let Ok(iter) = rstmt.query_map([], |r| {
+            let rid: i64 = r.get(0)?;
+            let src_tx: Option<i64> = r.get(1)?;
+            let src_sp: Option<i64> = r.get(2)?;
+            let borrower: String = r.get(3)?;
+            let amt: f64 = r.get(4)?;
+            let cur: String = r.get(5)?;
+            let lent_date: String = r.get(6)?;
+            let status: String = r.get(7)?;
+            let repaid_at: Option<String> = r.get(8)?;
+            let repaid_tx: Option<i64> = r.get(9)?;
+            let repaid_note: String = r.get(10)?;
+            let rt_date: Option<String> = r.get(11)?;
+            let rt_merch: Option<String> = r.get(12)?;
+            let rt_note: Option<String> = r.get(13)?;
+            let rt_amt: Option<f64> = r.get(14)?;
+            let rt_cur: Option<String> = r.get(15)?;
+            let st_date: Option<String> = r.get(16)?;
+            let st_merch: Option<String> = r.get(17)?;
+            let st_note: Option<String> = r.get(18)?;
+            let st_amt: Option<f64> = r.get(19)?;
+            let st_cur: Option<String> = r.get(20)?;
+            Ok((
+                src_sp,
+                repaid_tx,
+                json!({
+                    "id": rid,
+                    "source_transaction_id": src_tx,
+                    "source_split_id": src_sp,
+                    "borrower_name": borrower,
+                    "amount": amt,
+                    "currency": cur,
+                    "lent_date": lent_date,
+                    "status": status,
+                    "repaid_at": repaid_at,
+                    "repaid_transaction_id": repaid_tx,
+                    "repaid_note": repaid_note,
+                    "repaid_tx_date": rt_date,
+                    "repaid_tx_merchant": rt_note.filter(|s| !s.is_empty()).or(rt_merch),
+                    "repaid_tx_amount": rt_amt,
+                    "repaid_tx_currency": rt_cur,
+                    "source_tx_date": st_date,
+                    "source_tx_merchant": st_note.filter(|s| !s.is_empty()).or(st_merch),
+                    "source_tx_amount": st_amt,
+                    "source_tx_currency": st_cur,
+                }),
+            ))
+        }) {
+            for item in iter.flatten() {
+                let (src_sp, repaid_tx, v) = item;
+                if let Some(sp_id) = src_sp {
+                    loan_by_split.insert(sp_id, v.clone());
+                }
+                if let Some(rtx_id) = repaid_tx {
+                    repaid_by_tx.entry(rtx_id).or_default().push(v);
+                }
+            }
+        }
+    }
+
+    let mut sstmt = conn.prepare("SELECT id, transaction_id, category_id, event_id, amount, note, coalesce(is_loan, 0), coalesce(borrower_name, '') FROM transaction_splits")?;
     let mut splits_map: HashMap<i64, Vec<Value>> = HashMap::new();
     for s in sstmt.query_map([], |r| {
+        let sp_id: i64 = r.get(0)?;
+        let loan = loan_by_split.get(&sp_id).cloned().unwrap_or(Value::Null);
         Ok((
             r.get::<_, i64>(1)?,
             json!({
-                "id": r.get::<_, i64>(0)?,
+                "id": sp_id,
                 "category_id": r.get::<_, String>(2)?,
                 "event_id": r.get::<_, Option<i64>>(3)?,
                 "amount": r.get::<_, f64>(4)?,
                 "note": r.get::<_, String>(5)?,
+                "is_loan": r.get::<_, i64>(6)? != 0,
+                "borrower_name": r.get::<_, String>(7)?,
+                "loan": loan,
             }),
         ))
     })? {
@@ -2151,6 +2281,7 @@ async fn list_transactions(
                 "is_transfer": r.get::<_, i64>(13)? != 0,
                 "refund_of_transaction_id": r.get::<_, Option<i64>>(14)?,
                 "splits": splits_map.get(&id).cloned().unwrap_or_default(),
+                "repaid_receivables": repaid_by_tx.get(&id).cloned().unwrap_or_default(),
             }))
         })?
         .collect::<Result<_, _>>()?;
@@ -2373,6 +2504,12 @@ struct SplitLineInput {
     event_id: Option<i64>,
     amount: f64,
     note: Option<String>,
+    #[serde(default)]
+    is_loan: Option<bool>,
+    #[serde(default)]
+    borrower_name: Option<String>,
+    #[serde(default)]
+    receivable_id: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -2386,7 +2523,11 @@ async fn set_transaction_splits(
     Json(p): Json<SetSplitsInput>,
 ) -> AppResult<Json<Value>> {
     let mut conn = state.conn()?;
-    let parent_amount: f64 = conn.query_row("SELECT amount FROM transactions WHERE id = ?1", [id], |r| r.get(0))?;
+    let (parent_amount, parent_date, parent_currency, parent_merchant): (f64, String, String, String) = conn.query_row(
+        "SELECT amount, booked_at, currency, merchant_name FROM transactions WHERE id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
     if !p.splits.is_empty() {
         let sum: f64 = p.splits.iter().map(|s| s.amount).sum();
         if (sum - parent_amount).abs() >= 0.01 {
@@ -2396,14 +2537,83 @@ async fn set_transaction_splits(
         }
     }
     let tx = conn.transaction()?;
-    tx.execute("DELETE FROM transaction_splits WHERE transaction_id = ?1", [id])?;
-    for s in &p.splits {
-        tx.execute(
-            "INSERT INTO transaction_splits(transaction_id, category_id, event_id, amount, note) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![id, s.category_id, s.event_id, s.amount, s.note.as_deref().unwrap_or("")],
+
+    // Capture existing receivables linked to this transaction so editing splits preserves repaid status/links!
+    let existing_loans: Vec<(i64, String, f64, String)> = {
+        let mut stmt = tx.prepare(
+            "SELECT id, borrower_name, amount, status FROM receivables WHERE source_transaction_id = ?1",
         )?;
+        let rows = stmt
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        rows
+    };
+    let mut kept_loan_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+
+    tx.execute("DELETE FROM transaction_splits WHERE transaction_id = ?1", [id])?;
+    let now = crate::sync::now_rfc3339_ms();
+    for s in &p.splits {
+        let is_loan = s.is_loan.unwrap_or(false) && s.amount < 0.0;
+        let borrower = s.borrower_name.as_deref().unwrap_or("").trim();
+        if is_loan && borrower.is_empty() {
+            return Err(AppError::bad_request("Please enter a borrower name for loan split lines"));
+        }
+        tx.execute(
+            "INSERT INTO transaction_splits(transaction_id, category_id, event_id, amount, note, is_loan, borrower_name)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                s.category_id,
+                s.event_id,
+                s.amount,
+                s.note.as_deref().unwrap_or(""),
+                if is_loan { 1 } else { 0 },
+                if is_loan { borrower } else { "" },
+            ],
+        )?;
+        let sp_id = tx.last_insert_rowid();
+        if is_loan {
+            let loan_amt = s.amount.abs();
+            let note_val = s.note.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(&parent_merchant);
+            let matched = s
+                .receivable_id
+                .and_then(|rid| existing_loans.iter().find(|(eid, _, _, _)| *eid == rid))
+                .or_else(|| {
+                    existing_loans.iter().find(|(eid, b, a, _)| {
+                        !kept_loan_ids.contains(eid)
+                            && b.eq_ignore_ascii_case(borrower)
+                            && (*a - loan_amt).abs() < 0.01
+                    })
+                });
+            if let Some((eid, _, _, _)) = matched {
+                kept_loan_ids.insert(*eid);
+                tx.execute(
+                    "UPDATE receivables SET source_split_id = ?1, borrower_name = ?2, amount = ?3, currency = ?4, lent_date = ?5, note = ?6, updated_at = ?7 WHERE id = ?8",
+                    params![sp_id, borrower, loan_amt, parent_currency, parent_date, note_val, now, eid],
+                )?;
+            } else {
+                let sid = uuid::Uuid::new_v4().to_string();
+                tx.execute(
+                    "INSERT INTO receivables(sync_id, source_transaction_id, source_split_id, borrower_name, amount, currency, lent_date, note, status, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'open', ?9)",
+                    params![sid, id, sp_id, borrower, loan_amt, parent_currency, parent_date, note_val, now],
+                )?;
+            }
+        }
     }
-    if let Some(first) = p.splits.first() {
+
+    // Remove open receivables that were dropped from splits; detach already-repaid ones so repayment history is preserved.
+    for (eid, _, _, status) in existing_loans {
+        if !kept_loan_ids.contains(&eid) {
+            if status == "open" {
+                tx.execute("DELETE FROM receivables WHERE id = ?1", [eid])?;
+            } else {
+                tx.execute("UPDATE receivables SET source_split_id = NULL, updated_at = ?1 WHERE id = ?2", params![now, eid])?;
+            }
+        }
+    }
+
+    if let Some(first) = p.splits.iter().find(|s| !s.is_loan.unwrap_or(false)).or_else(|| p.splits.first()) {
         tx.execute("UPDATE transactions SET category_id = ?1 WHERE id = ?2", params![first.category_id, id])?;
     }
     tx.commit()?;
@@ -4517,4 +4727,271 @@ async fn resolve_sync_conflict_route(
     let conn = state.conn()?;
     let res = crate::sync::resolve_conflict(&conn, id, &p.resolution)?;
     Ok(Json(res))
+}
+
+/* ================= Receivables (Money Lent — excluded from gross assets & net worth) ================= */
+
+async fn list_receivables(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let base: String = conn
+        .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "EUR".into());
+
+    let mut stmt = conn.prepare(
+        "SELECT r.id, r.source_transaction_id, r.source_split_id, r.borrower_name, r.amount, r.currency,
+                r.lent_date, r.note, r.status, r.repaid_at, r.repaid_transaction_id, r.repaid_note,
+                st.booked_at, st.merchant_name, st.note, st.amount, st.currency,
+                rt.booked_at, rt.merchant_name, rt.note, rt.amount, rt.currency
+         FROM receivables r
+         LEFT JOIN transactions st ON st.id = r.source_transaction_id
+         LEFT JOIN transactions rt ON rt.id = r.repaid_transaction_id
+         ORDER BY CASE WHEN r.status = 'open' THEN 0 ELSE 1 END, r.lent_date DESC, r.id DESC",
+    )?;
+    let mut rows = Vec::new();
+    let mut by_person: std::collections::BTreeMap<String, (f64, f64, usize, usize)> = std::collections::BTreeMap::new();
+    let mut open_total = 0.0;
+    let mut repaid_total = 0.0;
+    let mut open_count = 0usize;
+    let mut repaid_count = 0usize;
+
+    let iter = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, Option<i64>>(1)?,
+            r.get::<_, Option<i64>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, f64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, String>(8)?,
+            r.get::<_, Option<String>>(9)?,
+            r.get::<_, Option<i64>>(10)?,
+            r.get::<_, String>(11)?,
+            r.get::<_, Option<String>>(12)?,
+            r.get::<_, Option<String>>(13)?,
+            r.get::<_, Option<String>>(14)?,
+            r.get::<_, Option<f64>>(15)?,
+            r.get::<_, Option<String>>(16)?,
+            r.get::<_, Option<String>>(17)?,
+            r.get::<_, Option<String>>(18)?,
+            r.get::<_, Option<String>>(19)?,
+            r.get::<_, Option<f64>>(20)?,
+            r.get::<_, Option<String>>(21)?,
+        ))
+    })?;
+
+    for item in iter {
+        let (
+            id, src_tx, src_sp, borrower, amount, currency, lent_date, note, status,
+            repaid_at, repaid_tx, repaid_note,
+            st_date, st_merch, st_note, st_amt, st_cur,
+            rt_date, rt_merch, rt_note, rt_amt, rt_cur,
+        ) = item?;
+        let fx = crate::wealth::latest_fx_rate(&conn, &currency, &base);
+        let amt_base = amount * fx;
+        let entry = by_person.entry(borrower.clone()).or_default();
+        if status == "repaid" {
+            repaid_total += amt_base;
+            repaid_count += 1;
+            entry.1 += amt_base;
+            entry.3 += 1;
+        } else {
+            open_total += amt_base;
+            open_count += 1;
+            entry.0 += amt_base;
+            entry.2 += 1;
+        }
+        rows.push(json!({
+            "id": id,
+            "source_transaction_id": src_tx,
+            "source_split_id": src_sp,
+            "borrower_name": borrower,
+            "amount": amount,
+            "amount_base": (amt_base * 100.0).round() / 100.0,
+            "currency": currency,
+            "lent_date": lent_date,
+            "note": note,
+            "status": status,
+            "repaid_at": repaid_at,
+            "repaid_transaction_id": repaid_tx,
+            "repaid_note": repaid_note,
+            "source_tx_date": st_date,
+            "source_tx_merchant": st_note.filter(|s| !s.is_empty()).or(st_merch),
+            "source_tx_amount": st_amt,
+            "source_tx_currency": st_cur,
+            "repaid_tx_date": rt_date,
+            "repaid_tx_merchant": rt_note.filter(|s| !s.is_empty()).or(rt_merch),
+            "repaid_tx_amount": rt_amt,
+            "repaid_tx_currency": rt_cur,
+        }));
+    }
+
+    let people: Vec<Value> = by_person
+        .into_iter()
+        .map(|(name, (open_b, repaid_b, oc, rc))| {
+            json!({
+                "name": name,
+                "open_base": (open_b * 100.0).round() / 100.0,
+                "repaid_base": (repaid_b * 100.0).round() / 100.0,
+                "open_count": oc,
+                "repaid_count": rc,
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "base_currency": base,
+        "receivables": rows,
+        "by_person": people,
+        "summary": {
+            "open_total": (open_total * 100.0).round() / 100.0,
+            "repaid_total": (repaid_total * 100.0).round() / 100.0,
+            "open_count": open_count,
+            "repaid_count": repaid_count,
+            "people_count": people.len(),
+        },
+    })))
+}
+
+#[derive(Deserialize)]
+struct CreateReceivableInput {
+    borrower_name: String,
+    amount: f64,
+    #[serde(default)]
+    currency: Option<String>,
+    lent_date: String,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn create_receivable(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CreateReceivableInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let borrower = p.borrower_name.trim();
+    if borrower.is_empty() {
+        return Err(AppError::bad_request("Borrower name is required"));
+    }
+    if !p.amount.is_finite() || p.amount <= 0.0 {
+        return Err(AppError::bad_request("Amount must be greater than 0"));
+    }
+    let currency = p
+        .currency
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| s.len() == 3)
+        .unwrap_or_else(|| "EUR".into());
+    let conn = state.conn()?;
+    let now = crate::sync::now_rfc3339_ms();
+    let sid = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO receivables(sync_id, borrower_name, amount, currency, lent_date, note, status, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7)",
+        params![sid, borrower, p.amount, currency, p.lent_date, p.note.as_deref().unwrap_or("").trim(), now],
+    )?;
+    let id = conn.last_insert_rowid();
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "status": "open" }))))
+}
+
+#[derive(Deserialize)]
+struct RepayReceivableInput {
+    #[serde(default)]
+    repaid_transaction_id: Option<i64>,
+    #[serde(default)]
+    repaid_at: Option<String>,
+    #[serde(default)]
+    repaid_note: Option<String>,
+}
+
+async fn repay_receivable(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<RepayReceivableInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let exists: i64 = conn.query_row("SELECT COUNT(*) FROM receivables WHERE id = ?1", [id], |r| r.get(0))?;
+    if exists == 0 {
+        return Err(AppError::not_found("Receivable not found"));
+    }
+    let mut repaid_date = p
+        .repaid_at
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m-%d").to_string());
+    if let Some(tx_id) = p.repaid_transaction_id {
+        let (tx_date, tx_amt): (String, f64) = conn
+            .query_row(
+                "SELECT booked_at, amount FROM transactions WHERE id = ?1 AND deleted_at IS NULL",
+                [tx_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(|_| AppError::not_found("Repayment transaction not found"))?;
+        if tx_amt <= 0.0 {
+            return Err(AppError::bad_request("Repayment must be linked to an incoming (+) transaction"));
+        }
+        repaid_date = tx_date;
+    }
+    let now = crate::sync::now_rfc3339_ms();
+    conn.execute(
+        "UPDATE receivables SET status = 'repaid', repaid_at = ?1, repaid_transaction_id = ?2, repaid_note = ?3, updated_at = ?4 WHERE id = ?5",
+        params![
+            repaid_date,
+            p.repaid_transaction_id,
+            p.repaid_note.as_deref().unwrap_or("").trim(),
+            now,
+            id,
+        ],
+    )?;
+    Ok(Json(json!({ "id": id, "status": "repaid", "repaid_at": repaid_date, "repaid_transaction_id": p.repaid_transaction_id })))
+}
+
+async fn reopen_receivable(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let now = crate::sync::now_rfc3339_ms();
+    conn.execute(
+        "UPDATE receivables SET status = 'open', repaid_at = NULL, repaid_transaction_id = NULL, repaid_note = '', updated_at = ?1 WHERE id = ?2",
+        params![now, id],
+    )?;
+    Ok(Json(json!({ "id": id, "status": "open" })))
+}
+
+async fn delete_receivable(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM receivables WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+async fn list_repayment_candidates(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.booked_at, t.merchant_name, t.note, t.amount, t.currency, a.name
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         WHERE t.deleted_at IS NULL AND t.amount > 0 AND t.is_transfer = 0 AND t.refund_of_transaction_id IS NULL
+         ORDER BY t.booked_at DESC, t.id DESC
+         LIMIT 120",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, i64>(0)?,
+                "booked_at": r.get::<_, String>(1)?,
+                "merchant_name": r.get::<_, String>(2)?,
+                "note": r.get::<_, String>(3)?,
+                "amount": r.get::<_, f64>(4)?,
+                "currency": r.get::<_, String>(5)?,
+                "account_name": r.get::<_, String>(6)?,
+            }))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Json(rows))
 }

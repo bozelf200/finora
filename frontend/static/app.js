@@ -56,6 +56,8 @@ const state = {
   events: [],
   eventDetail: null,
   goalsData: { goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } },
+  receivablesData: { receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } },
+  recFilter: "open",
   analytics: null,
   analyticsRange: "6m",
   analyticsIncludeTrips: false,
@@ -93,7 +95,7 @@ const state = {
 const WORKSPACE_TABS = {
   activity: [["transactions", "Transactions"], ["analytics", "Charts"], ["review", "Needs review"]],
   plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
-  wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["taxStatements", "Tax & Statements"]],
+  wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["receivables", "Loans"], ["taxStatements", "Tax & Statements"]],
   settings: [
     ["general", "General"],
     ["accounts", "Connections"],
@@ -116,6 +118,7 @@ const PAGE_META = {
   wealth: ["Wealth", "Multi-asset stacked trend with liabilities below €0"],
   holdings: ["Wealth", "ETF, stock, and crypto positions with live FX P&L"],
   wealthAccounts: ["Wealth", "Cash snapshots, liabilities/debt, and ECB FX rates"],
+  receivables: ["Wealth", "Money lent to others — tracked separately outside gross assets & net worth"],
   taxStatements: ["Wealth", "FIFO realized gains, dividends, withholding tax & year-end snapshot"],
   general: ["Settings", "Currency, monthly cycle, and everyday preferences"],
   accounts: ["Settings", "Connect banks, brokers, or import CSV statements"],
@@ -149,7 +152,7 @@ const CAPABILITIES = [
 function workspaceOf(p) {
   if (["transactions", "analytics", "review"].includes(p)) return "activity";
   if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
-  if (["wealth", "holdings", "wealthAccounts", "taxStatements"].includes(p)) return "wealth";
+  if (["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"].includes(p)) return "wealth";
   if (["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"].includes(p)) return "settings";
   return null;
 }
@@ -949,7 +952,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules,
-      transfers, refunds, events, goalsData, wealth, tax, mcpStatus, settings,
+      transfers, refunds, events, goalsData, receivablesData, wealth, tax, mcpStatus, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -963,6 +966,7 @@ async function loadAll() {
       api("/api/refunds/candidates"),
       api("/api/events"),
       api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
+      api("/api/receivables").catch(() => ({ receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } })),
       api("/api/wealth"),
       api(`/api/wealth/tax-summary?year=${state.taxYear}`),
       api("/api/mcp/status").catch(err => (err.status === 403 ? { __blocked: true } : state.mcpStatus)),
@@ -980,7 +984,7 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules,
-      transfers, refunds, events, goalsData, wealth, tax, settings,
+      transfers, refunds, events, goalsData, receivablesData, wealth, tax, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
       syncConflicts: syncConflictsResp?.conflicts || [],
       accessLog, integrations, pendingBankAccounts,
@@ -1324,7 +1328,7 @@ function renderChrome() {
     { id: "dashboard", match: ["dashboard"], label: t("nav.overview") },
     { id: "transactions", match: ["transactions", "analytics", "review"], label: t("nav.activity"), badge: uncat || "" },
     { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: t("nav.plan") },
-    { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: t("nav.wealth") },
+    { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"], label: t("nav.wealth") },
     { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
   ];
 
@@ -1629,7 +1633,7 @@ function renderTransactions() {
             <td class="num tx-sub col-date">${esc(tx.booked_at)}</td>
             <td class="col-main"><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}</div></td>
             <td class="col-cat"><span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span></td>
-            <td class="col-flag">${tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : tx.is_recurring ? `<span class="tag ok">Floor</span>` : tx.is_transfer ? `<span class="tag">Transfer</span>` : `<span class="tx-sub">—</span>`}</td>
+            <td class="col-flag">${tx.repaid_receivables?.length ? `<span class="tag ok">${esc(t("rec.status_repaid"))}</span>` : tx.splits?.some(s => s.is_loan) ? `<span class="tag warn">${esc(t("rec.split_loan"))} · ${tx.splits.length}</span>` : tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : tx.is_recurring ? `<span class="tag ok">Floor</span>` : tx.is_transfer ? `<span class="tag">Transfer</span>` : `<span class="tx-sub">—</span>`}</td>
             <td class="r num col-amt ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
           </tr>`;
         }).join("")}</tbody>
@@ -2191,6 +2195,69 @@ function renderWealthAccounts() {
       <div class="grid-3">
         ${w.fx_rates.map(r => `<div class="list-row" style="border-bottom:0"><strong>${esc(r.from_currency)} / ${esc(r.to_currency)}</strong><span class="num">${r.rate.toFixed(4)} <span class="tx-sub">${esc(r.source)}</span></span></div>`).join("") || `<p class="tx-sub">No FX rates stored yet. Click "Sync ECB daily rates" or add manually.</p>`}
       </div>
+    </div>
+  `;
+}
+
+function renderReceivables() {
+  const data = state.receivablesData || { receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } };
+  const s = data.summary || {};
+  const list = (data.receivables || []).filter(r => state.recFilter === "all" || r.status === state.recFilter);
+  const people = data.by_person || [];
+  return `
+    <div class="banner" data-no-i18n>${esc(t("rec.banner"))}</div>
+    <div class="grid-3 kpi-grid" style="margin-bottom:18px">
+      <div class="card kpi-card"><div class="kpi-label" data-no-i18n>${esc(t("rec.open_total"))}</div><div class="kpi-val disp-num">${fmt(s.open_total || 0)}</div><div class="kpi-sub">${s.open_count || 0}</div></div>
+      <div class="card kpi-card"><div class="kpi-label" data-no-i18n>${esc(t("rec.repaid_total"))}</div><div class="kpi-val disp-num pos">${fmt(s.repaid_total || 0)}</div><div class="kpi-sub">${s.repaid_count || 0}</div></div>
+      <div class="card kpi-card"><div class="kpi-label" data-no-i18n>${esc(t("rec.people"))}</div><div class="kpi-val disp-num">${s.people_count || 0}</div></div>
+    </div>
+
+    ${people.length ? `<div class="card" style="margin-bottom:18px">
+      <h3 data-no-i18n>${esc(t("rec.by_person"))}</h3>
+      <div class="grid-3" style="gap:10px">
+        ${people.map(p => `<div class="list-row" style="border:1px solid var(--line-soft);border-radius:9px;padding:10px 12px;background:var(--bg)">
+          <div><strong>${esc(p.name)}</strong><div class="tx-sub">${p.open_count} open · ${p.repaid_count} repaid</div></div>
+          <strong class="num" style="color:${p.open_base > 0 ? "var(--warn)" : "var(--good)"}">${fmt(p.open_base)}</strong>
+        </div>`).join("")}
+      </div>
+    </div>` : ""}
+
+    <div class="search-row">
+      <div class="tabs" style="margin:0" data-no-i18n>
+        <button type="button" class="tab ${state.recFilter === "open" ? "active" : ""}" data-recf="open">${esc(t("rec.filter_open"))} (${s.open_count || 0})</button>
+        <button type="button" class="tab ${state.recFilter === "repaid" ? "active" : ""}" data-recf="repaid">${esc(t("rec.filter_repaid"))} (${s.repaid_count || 0})</button>
+        <button type="button" class="tab ${state.recFilter === "all" ? "active" : ""}" data-recf="all">${esc(t("rec.filter_all"))}</button>
+      </div>
+      <button class="ctl primary" id="add-rec-btn" type="button" data-no-i18n>${esc(t("rec.add_btn"))}</button>
+    </div>
+
+    <div class="card" style="padding:8px 20px">
+      ${list.length ? list.map(r => `
+        <div class="list-row" style="gap:12px;flex-wrap:wrap;align-items:center">
+          <div style="flex:1;min-width:220px">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>${esc(r.borrower_name)}</strong>
+              <span class="tag ${r.status === "repaid" ? "ok" : "warn"}" data-no-i18n>${esc(t(r.status === "repaid" ? "rec.status_repaid" : "rec.status_open"))}</span>
+              ${r.source_transaction_id
+                ? `<button type="button" class="text-link" data-jump-tx="${r.source_transaction_id}" style="font-size:12px" data-no-i18n>${esc(t("rec.from_split"))} · ${esc(r.source_tx_date || "")} ${esc(r.source_tx_merchant || "")} →</button>`
+                : `<span class="tag" data-no-i18n>${esc(t("rec.standalone"))}</span>`}
+            </div>
+            <div class="tx-sub">${esc(r.lent_date)}${r.note ? ` · ${esc(r.note)}` : ""}</div>
+            ${r.status === "repaid" ? `<div class="tx-sub" style="margin-top:3px;color:var(--good)">
+              ${r.repaid_transaction_id
+                ? `<button type="button" class="text-link" data-jump-tx="${r.repaid_transaction_id}" style="font-size:12px;color:var(--good)" data-no-i18n>✓ ${esc(t("rec.view_repay"))} (${esc(r.repaid_tx_date || "")} · ${fmt(r.repaid_tx_amount || r.amount, true, r.repaid_tx_currency || r.currency)}) →</button>`
+                : `<span data-no-i18n>✓ ${esc(t("rec.manual_repaid"))} · ${esc(r.repaid_at || "")}${r.repaid_note ? ` · ${esc(r.repaid_note)}` : ""}</span>`}
+            </div>` : ""}
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <strong class="num" style="font-size:15px">${fmt(r.amount, false, r.currency)}</strong>
+            ${r.status === "open"
+              ? `<button class="ctl sm primary" type="button" data-repay-rec="${r.id}" data-no-i18n>${esc(t("rec.mark_repaid"))}</button>`
+              : `<button class="ctl sm ghost" type="button" data-reopen-rec="${r.id}" data-no-i18n>${esc(t("rec.reopen"))}</button>`}
+            ${!r.source_split_id ? `<button class="icon-btn" type="button" data-del-rec="${r.id}" style="font-size:16px" aria-label="Delete">×</button>` : ""}
+          </div>
+        </div>
+      `).join("") : `<p class="tx-sub" style="padding:20px 0" data-no-i18n>${esc(t("rec.empty"))}</p>`}
     </div>
   `;
 }
@@ -2845,6 +2912,7 @@ function render() {
     wealth: renderWealth,
     holdings: renderHoldings,
     wealthAccounts: renderWealthAccounts,
+    receivables: renderReceivables,
     taxStatements: renderTaxStatements,
     general: renderGeneralSettings,
     accounts: renderAccounts,
@@ -2996,6 +3064,129 @@ function openAddTxModal() {
   });
 }
 
+async function jumpToTransaction(txId) {
+  let tx = (state.txData.transactions || []).find(x => x.id === txId);
+  if (tx) {
+    openTxDrawer(txId);
+    return;
+  }
+  // Widen query temporarily if transaction is outside current month filter
+  try {
+    const resp = await api("/api/transactions?mode=custom&date_from=2000-01-01&date_to=2099-12-31");
+    const hit = (resp.transactions || []).find(x => x.id === txId);
+    if (hit) {
+      state.dateMode = "cycle";
+      state.month = (hit.booked_at || state.month).slice(0, 7);
+      state.account = "all";
+      state.page = "transactions";
+      await loadAll();
+      openTxDrawer(txId);
+      return;
+    }
+  } catch (_) {}
+  toast("Transaction not found");
+}
+
+function openRepayModal(rec) {
+  if (!rec) return;
+  openActionDialog(t("rec.repay_title"), `${rec.borrower_name} · ${fmt(rec.amount, false, rec.currency)}`, `
+    <form id="f-repay-rec" class="stack" style="gap:12px" data-no-i18n>
+      <div class="stack" style="gap:6px">
+        <label class="switch"><input type="radio" name="repay_mode" value="tx" checked> <strong>${esc(t("rec.repay_mode_tx"))}</strong></label>
+        <div id="repay-tx-box">
+          <select class="mini-select" name="repaid_tx_id" id="repay-tx-sel" style="width:100%"><option value="">Loading…</option></select>
+        </div>
+      </div>
+      <div class="stack" style="gap:6px;padding-top:8px;border-top:1px solid var(--line-soft)">
+        <label class="switch"><input type="radio" name="repay_mode" value="manual"> <strong>${esc(t("rec.repay_mode_manual"))}</strong></label>
+        <div id="repay-manual-box" class="grid-2" style="display:none;gap:8px">
+          <label class="field">${esc(t("rec.repay_date"))}<input name="repaid_at" type="date" value="${new Date().toISOString().slice(0, 10)}"></label>
+          <label class="field">${esc(t("rec.repay_note"))}<input name="repaid_note" placeholder="Cash / bank"></label>
+        </div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+        <button class="ctl primary" type="submit">${esc(t("rec.mark_repaid"))}</button>
+      </div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    const txBox = document.getElementById("repay-tx-box");
+    const manBox = document.getElementById("repay-manual-box");
+    document.querySelectorAll('input[name="repay_mode"]').forEach(r => {
+      r.onchange = () => {
+        const isTx = document.querySelector('input[name="repay_mode"]:checked').value === "tx";
+        txBox.style.display = isTx ? "" : "none";
+        manBox.style.display = isTx ? "none" : "";
+      };
+    });
+    api("/api/receivables/candidates").then(cands => {
+      const sel = document.getElementById("repay-tx-sel");
+      if (!sel) return;
+      const sorted = (cands || []).slice().sort((a, b) => Math.abs(a.amount - rec.amount) - Math.abs(b.amount - rec.amount));
+      sel.innerHTML = sorted.length
+        ? sorted.map(tx => `<option value="${tx.id}">${esc(tx.booked_at)} · ${esc(tx.note || tx.merchant_name)} (${fmt(tx.amount, true, tx.currency)})${Math.abs(tx.amount - rec.amount) < 0.01 ? " ★" : ""}</option>`).join("")
+        : `<option value="">No incoming transactions found</option>`;
+    }).catch(() => {});
+    document.getElementById("f-repay-rec").onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      const isTx = document.querySelector('input[name="repay_mode"]:checked').value === "tx";
+      try {
+        const body = isTx
+          ? { repaid_transaction_id: f.repaid_tx_id.value ? Number(f.repaid_tx_id.value) : null }
+          : { repaid_at: f.repaid_at.value, repaid_note: f.repaid_note.value };
+        if (isTx && !body.repaid_transaction_id) {
+          toast("Select an incoming transaction or switch to manual");
+          return;
+        }
+        await api(`/api/receivables/${rec.id}/repay`, { method: "POST", body: JSON.stringify(body) });
+        closeActionDialog();
+        toast(t("rec.status_repaid"));
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function openAddReceivableModal() {
+  const baseCur = state.settings?.base_currency || "EUR";
+  openActionDialog(t("rec.add_title"), t("rec.add_sub"), `
+    <form id="f-add-rec" class="stack" style="gap:10px" data-no-i18n>
+      <label class="field">${esc(t("rec.borrower"))}<input name="borrower_name" required placeholder="${esc(t("rec.borrower_ph"))}"></label>
+      <div class="grid-3" style="gap:8px">
+        <label class="field">${esc(t("tx.amount_hint"))}<input name="amount" type="number" step="0.01" min="0.01" required></label>
+        <label class="field">${esc(t("tx.currency"))}<select name="currency">${["EUR", "USD", "GBP", "CNY", "CHF", "JPY"].map(c => `<option value="${c}" ${c === baseCur ? "selected" : ""}>${c}</option>`).join("")}</select></label>
+        <label class="field">${esc(t("rec.lent_date"))}<input name="lent_date" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
+      </div>
+      <label class="field">${esc(t("rec.repay_note"))}<input name="note" placeholder="Dinner / tickets / deposit"></label>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+        <button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button>
+      </div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-add-rec").onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api("/api/receivables", {
+          method: "POST",
+          body: JSON.stringify({
+            borrower_name: f.borrower_name.value.trim(),
+            amount: Number(f.amount.value),
+            currency: f.currency.value,
+            lent_date: f.lent_date.value,
+            note: f.note.value.trim(),
+          }),
+        });
+        closeActionDialog();
+        toast("Saved");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
 function openTxDrawer(id) {
   const tx = state.txData.transactions.find(t => t.id === id);
   if (!tx) return;
@@ -3014,6 +3205,29 @@ function openTxDrawer(id) {
     api("/api/reimbursements/purchases").then(purchases => {
       state.reimbursementPurchases = purchases || [];
       if (state.activeTxId !== id) return;
+      const linkedLoans = tx.repaid_receivables || [];
+      const openLoans = (state.receivablesData?.receivables || []).filter(r => r.status === "open");
+      const loanHtml = linkedLoans.length ? `
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)" data-no-i18n>
+          <strong style="font-size:12.5px;color:var(--good)">✓ ${esc(t("rec.repay_panel_title"))}</strong>
+          ${linkedLoans.map(l => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap">
+            <span class="tx-sub">${esc(l.borrower_name)} · ${fmt(l.amount, false, l.currency)}${l.source_transaction_id ? ` · <button type="button" class="text-link" data-drawer-jump="${l.source_transaction_id}" style="font-size:12px">← ${esc(t("rec.view_source"))} (${esc(l.source_tx_date || "")})</button>` : ""}</span>
+            <button type="button" class="ctl sm ghost" data-drawer-reopen="${l.id}">${esc(t("rec.reopen"))}</button>
+          </div>`).join("")}
+        </div>
+      ` : (openLoans.length ? `
+        <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft)" data-no-i18n>
+          <strong style="font-size:12.5px">${esc(t("rec.repay_panel_title"))}</strong>
+          <div class="tx-sub" style="margin:3px 0 6px">${esc(t("rec.repay_panel_link"))}</div>
+          <div style="display:flex;gap:6px">
+            <select class="mini-select" id="tx-repay-loan-sel" style="flex:1">
+              <option value="">—</option>
+              ${openLoans.slice().sort((a, b) => Math.abs(a.amount - tx.amount) - Math.abs(b.amount - tx.amount)).map(r => `<option value="${r.id}">${esc(r.borrower_name)} · ${fmt(r.amount, false, r.currency)} (${esc(r.lent_date)})${Math.abs(r.amount - tx.amount) < 0.01 ? " ★" : ""}</option>`).join("")}
+            </select>
+            <button type="button" class="ctl sm primary" id="tx-repay-loan-btn">${esc(t("rec.repay_panel_btn"))}</button>
+          </div>
+        </div>
+      ` : "");
       refundBox.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
           <strong style="font-size:12.5px">Linked purchase (refund / reimbursement)</strong>
@@ -3023,7 +3237,32 @@ function openTxDrawer(id) {
           <option value="">Not linked to a purchase</option>
           ${state.reimbursementPurchases.map(p => `<option value="${p.id}" ${tx.refund_of_transaction_id === p.id ? "selected" : ""}>${esc(p.booked_at)} · ${esc(p.note || p.merchant_name)} (${fmt(p.amount, true, p.currency)})</option>`).join("")}
         </select>
+        ${loanHtml}
       `;
+      refundBox.querySelectorAll("[data-drawer-jump]").forEach(b => {
+        b.onclick = () => { closeDrawers(); jumpToTransaction(Number(b.dataset.drawerJump)); };
+      });
+      refundBox.querySelectorAll("[data-drawer-reopen]").forEach(b => {
+        b.onclick = async () => {
+          try {
+            await api(`/api/receivables/${b.dataset.drawerReopen}/reopen`, { method: "POST" });
+            toast(t("rec.status_open"));
+            await loadAll();
+            openTxDrawer(tx.id);
+          } catch (err) { toast(err.message); }
+        };
+      });
+      const rbtn = document.getElementById("tx-repay-loan-btn");
+      if (rbtn) rbtn.onclick = async () => {
+        const rid = document.getElementById("tx-repay-loan-sel").value;
+        if (!rid) return;
+        try {
+          await api(`/api/receivables/${rid}/repay`, { method: "POST", body: JSON.stringify({ repaid_transaction_id: tx.id }) });
+          toast(t("rec.status_repaid"));
+          await loadAll();
+          openTxDrawer(tx.id);
+        } catch (err) { toast(err.message); }
+      };
       const unlinkBtn = document.getElementById("tx-refund-unlink");
       if (unlinkBtn) {
         unlinkBtn.onclick = async () => {
@@ -3046,8 +3285,19 @@ function openTxDrawer(id) {
 
   state.splitMode = !!(tx.splits && tx.splits.length);
   state.splitDraft = state.splitMode
-    ? tx.splits.map(s => ({ category_id: s.category_id, amount: s.amount }))
-    : [{ category_id: tx.category_id, amount: Number((tx.amount * 0.6).toFixed(2)) }, { category_id: "household", amount: Number((tx.amount - Number((tx.amount * 0.6).toFixed(2))).toFixed(2)) }];
+    ? tx.splits.map(s => ({
+        category_id: s.category_id,
+        amount: s.amount,
+        note: s.note || "",
+        is_loan: Boolean(s.is_loan),
+        borrower_name: s.borrower_name || "",
+        receivable_id: s.loan?.id || null,
+        loan: s.loan || null,
+      }))
+    : [
+        { category_id: tx.category_id, amount: Number((tx.amount * 0.5).toFixed(2)), is_loan: false, borrower_name: "", receivable_id: null, loan: null },
+        { category_id: "other", amount: Number((tx.amount - Number((tx.amount * 0.5).toFixed(2))).toFixed(2)), is_loan: false, borrower_name: "", receivable_id: null, loan: null },
+      ];
 
   const renderSplits = () => {
     const sum = state.splitDraft.reduce((s, r) => s + Number(r.amount || 0), 0);
@@ -3057,11 +3307,23 @@ function openTxDrawer(id) {
       <label class="switch" style="color:var(--ink)"><input type="checkbox" id="sp-toggle" ${state.splitMode ? "checked" : ""}> <strong>Split across categories</strong></label>
       ${state.splitMode ? `
         <div style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmt(rem, true)} ${ok ? "✓" : ""}</div>
-        <div style="margin-top:6px;display:grid;gap:6px">
-          ${state.splitDraft.map((r, i) => `<div style="display:grid;grid-template-columns:1fr 94px 26px;gap:6px">
-            <select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
-            <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
-            <button type="button" class="icon-btn" data-sp-del="${i}" style="font-size:16px">×</button>
+        <div style="margin-top:6px;display:grid;gap:8px">
+          ${state.splitDraft.map((r, i) => `<div style="padding:8px;border-radius:8px;border:1px solid var(--line-soft);background:var(--bg)">
+            <div style="display:grid;grid-template-columns:1fr 88px 24px;gap:6px;align-items:center">
+              ${r.is_loan
+                ? `<input class="mini-select" type="text" data-sp-borrower="${i}" placeholder="${esc(t("rec.borrower_ph"))}" value="${esc(r.borrower_name || "")}">`
+                : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`}
+              <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
+              <button type="button" class="icon-btn" data-sp-del="${i}" style="font-size:16px">×</button>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap" data-no-i18n>
+              ${tx.amount < 0 ? `<label class="switch" style="font-size:12px;color:var(--ink-2)"><input type="checkbox" data-sp-loan="${i}" ${r.is_loan ? "checked" : ""}> ${esc(t("rec.split_loan"))}</label>` : `<span></span>`}
+              ${r.loan ? (r.loan.status === "repaid"
+                ? (r.loan.repaid_transaction_id
+                  ? `<button type="button" class="text-link" data-sp-jump="${r.loan.repaid_transaction_id}" style="font-size:11.5px;color:var(--good)">✓ ${esc(t("rec.status_repaid"))} · ${esc(t("rec.view_repay"))} (${esc(r.loan.repaid_tx_date || "")}) →</button>`
+                  : `<span class="tag ok" style="font-size:11px">✓ ${esc(t("rec.manual_repaid"))} · ${esc(r.loan.repaid_at || "")}</span>`)
+                : `<button type="button" class="text-link" data-sp-repay="${r.loan.id}" style="font-size:11.5px;color:var(--warn)">${esc(t("rec.status_open"))} · ${esc(t("rec.mark_repaid"))} →</button>`) : ""}
+            </div>
           </div>`).join("")}
         </div>
         <button class="ctl sm" type="button" id="sp-add" style="margin-top:8px">+ Add line</button>
@@ -3069,10 +3331,27 @@ function openTxDrawer(id) {
     document.getElementById("sp-toggle").onchange = e => { state.splitMode = e.target.checked; renderSplits(); };
     if (state.splitMode) {
       document.querySelectorAll("[data-sp-cat]").forEach(s => { s.onchange = () => { state.splitDraft[Number(s.dataset.spCat)].category_id = s.value; }; });
+      document.querySelectorAll("[data-sp-borrower]").forEach(inp => { inp.oninput = () => { state.splitDraft[Number(inp.dataset.spBorrower)].borrower_name = inp.value; }; });
+      document.querySelectorAll("[data-sp-loan]").forEach(cb => {
+        cb.onchange = () => {
+          const item = state.splitDraft[Number(cb.dataset.spLoan)];
+          item.is_loan = cb.checked;
+          if (cb.checked) item.category_id = "other";
+          renderSplits();
+        };
+      });
       document.querySelectorAll("[data-sp-amt]").forEach(inp => { inp.onchange = () => { state.splitDraft[Number(inp.dataset.spAmt)].amount = Number(inp.value); renderSplits(); }; });
       document.querySelectorAll("[data-sp-del]").forEach(b => { b.onclick = () => { if (state.splitDraft.length > 2) { state.splitDraft.splice(Number(b.dataset.spDel), 1); renderSplits(); } }; });
+      document.querySelectorAll("[data-sp-jump]").forEach(b => { b.onclick = () => { closeDrawers(); jumpToTransaction(Number(b.dataset.spJump)); }; });
+      document.querySelectorAll("[data-sp-repay]").forEach(b => {
+        b.onclick = () => {
+          const rec = (state.receivablesData?.receivables || []).find(x => x.id === Number(b.dataset.spRepay));
+          closeDrawers();
+          if (rec) openRepayModal(rec);
+        };
+      });
       const add = document.getElementById("sp-add");
-      if (add) add.onclick = () => { state.splitDraft.push({ category_id: "other", amount: 0 }); renderSplits(); };
+      if (add) add.onclick = () => { state.splitDraft.push({ category_id: "other", amount: 0, is_loan: false, borrower_name: "", receivable_id: null, loan: null }); renderSplits(); };
     }
   };
   renderSplits();
@@ -3082,6 +3361,37 @@ function openTxDrawer(id) {
 
 function bindEvents() {
   document.querySelectorAll("[data-nav]").forEach(b => { b.onclick = () => { state.page = b.dataset.nav; render(); }; });
+  document.querySelectorAll("[data-recf]").forEach(b => { b.onclick = () => { state.recFilter = b.dataset.recf; render(); }; });
+  const addRecBtn = document.getElementById("add-rec-btn");
+  if (addRecBtn) addRecBtn.onclick = openAddReceivableModal;
+  document.querySelectorAll("[data-repay-rec]").forEach(b => {
+    b.onclick = () => {
+      const rec = (state.receivablesData?.receivables || []).find(x => x.id === Number(b.dataset.repayRec));
+      if (rec) openRepayModal(rec);
+    };
+  });
+  document.querySelectorAll("[data-reopen-rec]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        await api(`/api/receivables/${b.dataset.reopenRec}/reopen`, { method: "POST" });
+        toast(t("rec.status_open"));
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll("[data-del-rec]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        await api(`/api/receivables/${b.dataset.delRec}`, { method: "DELETE" });
+        toast("Deleted");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll("[data-jump-tx]").forEach(b => {
+    b.onclick = () => jumpToTransaction(Number(b.dataset.jumpTx));
+  });
+
   const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
   const ot = document.getElementById("open-todo"); if (ot) ot.onclick = openTodoModal;
   const otm = document.getElementById("open-todo-mobile"); if (otm) otm.onclick = openTodoModal;
