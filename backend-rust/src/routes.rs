@@ -242,7 +242,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/password", post(auth_change_password))
         .route("/auth/sessions", get(auth_sessions))
         .route("/auth/sessions/:prefix", delete(auth_revoke_session))
-        // Per-user Vault & BYOK Envelope Encryption
+        // Per-user SQLCipher Vault Encryption
         .route("/vault/status", get(vault_status))
         .route("/vault/unlock", post(vault_unlock))
         .route("/vault/lock", post(vault_lock))
@@ -549,7 +549,7 @@ async fn optional_auth_middleware(
                             .get(user.id, meta.auto_lock_minutes)
                             .or_else(|| {
                                 if meta.kek_mode == "managed" {
-                                    let kr = unwrap_user_dek(&meta, &state.keyring, None, None).ok()?;
+                                    let kr = unwrap_user_dek(&meta, &state.keyring, None).ok()?;
                                     state.vault_cache.store(user.id, kr.clone());
                                     Some(kr)
                                 } else {
@@ -569,7 +569,7 @@ async fn optional_auth_middleware(
                         return (
                             StatusCode::UNAUTHORIZED,
                             Json(json!({
-                                "error": "Vault is locked. Unlock with your password or BYOK key.",
+                                "error": "Vault is locked. Unlock with your password.",
                                 "vault_locked": true,
                                 "kek_mode": meta.kek_mode,
                             })),
@@ -734,7 +734,6 @@ struct AuthCredsInput {
     password: String,
     device_label: Option<String>,
     kek_mode: Option<String>,
-    byok_key: Option<String>,
 }
 
 async fn create_user_and_vault(state: &AppState, p: AuthCredsInput, require_empty: bool) -> AppResult<Response> {
@@ -769,7 +768,6 @@ async fn create_user_and_vault(state: &AppState, p: AuthCredsInput, require_empt
         is_first,
         mode,
         &p.password,
-        p.byok_key.as_deref(),
     ) {
         Ok(res) => res,
         Err(e) => {
@@ -824,13 +822,9 @@ async fn auth_login(
     }
     clear_failed_attempts(&conn, uid);
 
-    // Unwrap per-user DEK if vault envelope metadata exists (BYOK waits for unlock step if omitted).
+    // Unwrap per-user DEK if vault envelope metadata exists.
     let maybe_dek = if let Some(meta) = load_vault_meta(&conn, uid) {
-        match unwrap_user_dek(&meta, &state.keyring, Some(&p.password), p.byok_key.as_deref()) {
-            Ok(kr) => Some(kr),
-            Err(_) if meta.kek_mode == "byok" && p.byok_key.as_deref().unwrap_or("").trim().is_empty() => None,
-            Err(e) => return Err(e),
-        }
+        Some(unwrap_user_dek(&meta, &state.keyring, Some(&p.password))?)
     } else {
         None
     };
@@ -918,7 +912,6 @@ async fn auth_screen_lock(
 #[derive(Deserialize)]
 struct ScreenUnlockInput {
     password: String,
-    byok_key: Option<String>,
 }
 
 async fn auth_screen_unlock(
@@ -941,13 +934,10 @@ async fn auth_screen_unlock(
     clear_failed_attempts(&conn, user.id);
 
     if let Some(meta) = load_vault_meta(&conn, user.id) {
-        if meta.kek_mode == "byok" {
-            let kr = unwrap_user_dek(&meta, &state.keyring, Some(&p.password), p.byok_key.as_deref())?;
+        if meta.kek_mode == "password" {
+            let kr = unwrap_user_dek(&meta, &state.keyring, Some(&p.password))?;
             state.vault_cache.store(user.id, kr);
-        } else if meta.kek_mode == "password" {
-            let kr = unwrap_user_dek(&meta, &state.keyring, Some(&p.password), None)?;
-            state.vault_cache.store(user.id, kr);
-        } else if let Ok(kr) = unwrap_user_dek(&meta, &state.keyring, None, None) {
+        } else if let Ok(kr) = unwrap_user_dek(&meta, &state.keyring, None) {
             state.vault_cache.store(user.id, kr);
         }
     }
@@ -1000,7 +990,7 @@ async fn auth_biometric_enroll(
     if let Some(meta) = load_vault_meta(&conn, user.id) {
         if meta.kek_mode != "managed" {
             return Err(AppError::bad_request(
-                "Biometric unlock currently supports Standard (managed) mode so Password/BYOK keys stay offline",
+                "Biometric unlock currently supports Standard (managed) mode so Password-derived keys stay offline",
             ));
         }
     }
@@ -1074,11 +1064,11 @@ async fn auth_unlock_biometric(
     );
     if let Some(meta) = load_vault_meta(&conn, user.id) {
         if meta.kek_mode == "managed" {
-            if let Ok(kr) = unwrap_user_dek(&meta, &state.keyring, None, None) {
+            if let Ok(kr) = unwrap_user_dek(&meta, &state.keyring, None) {
                 state.vault_cache.store(user.id, kr);
             }
         } else {
-            return Err(AppError::unauthorized("Password or BYOK key required in this mode"));
+            return Err(AppError::unauthorized("Password required in this mode"));
         }
     }
     if let Some(t) = tok.as_deref() {
@@ -1209,7 +1199,7 @@ async fn auth_change_password(
     if let Some(meta) = load_vault_meta(&conn, user.id) {
         if meta.kek_mode == "password" {
             if let Some(unlocked) = state.vault_cache.get(user.id, meta.auto_lock_minutes) {
-                let _ = rotate_user_kek(&conn, &meta, &unlocked, &state.keyring, "password", Some(&p.new_password), None);
+                let _ = rotate_user_kek(&conn, &meta, &unlocked, &state.keyring, "password", Some(&p.new_password));
             }
         }
     }
@@ -1244,7 +1234,7 @@ async fn auth_revoke_session(
     Ok(Json(json!({ "revoked": prefix })))
 }
 
-/* ================= Per-User Vault & BYOK Management ================= */
+/* ================= Per-User SQLCipher Vault Management ================= */
 
 async fn vault_status(
     State(state): State<Arc<AppState>>,
@@ -1284,7 +1274,6 @@ async fn vault_status(
 #[derive(Deserialize)]
 struct VaultUnlockInput {
     password: Option<String>,
-    byok_key: Option<String>,
 }
 
 async fn vault_unlock(
@@ -1296,7 +1285,7 @@ async fn vault_unlock(
     let auth_conn = state.auth_conn()?;
     let meta = load_vault_meta(&auth_conn, user.id)
         .ok_or_else(|| AppError::bad_request("Vault metadata not found"))?;
-    let kr = unwrap_user_dek(&meta, &state.keyring, p.password.as_deref(), p.byok_key.as_deref())?;
+    let kr = unwrap_user_dek(&meta, &state.keyring, p.password.as_deref())?;
     state.vault_cache.store(user.id, kr);
     Ok(Json(json!({ "unlocked": true, "kek_mode": meta.kek_mode })))
 }
@@ -1310,7 +1299,7 @@ async fn vault_lock(
     if let Some(meta) = load_vault_meta(&auth_conn, user.id) {
         if meta.kek_mode == "managed" {
             return Err(AppError::bad_request(
-                "Vault locking requires Password or BYOK mode. Switch key mode to lock your vault.",
+                "Vault locking requires Password mode. Switch key mode to lock your vault.",
             ));
         }
     }
@@ -1322,7 +1311,6 @@ async fn vault_lock(
 struct RotateKekInput {
     new_mode: String,
     new_password: Option<String>,
-    new_byok_key: Option<String>,
 }
 
 async fn vault_rotate_kek(
@@ -1339,7 +1327,7 @@ async fn vault_rotate_kek(
         .get(user.id, meta.auto_lock_minutes)
         .or_else(|| {
             if meta.kek_mode == "managed" {
-                unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+                unwrap_user_dek(&meta, &state.keyring, None).ok()
             } else {
                 None
             }
@@ -1352,7 +1340,6 @@ async fn vault_rotate_kek(
         &state.keyring,
         &p.new_mode,
         p.new_password.as_deref(),
-        p.new_byok_key.as_deref(),
     )?;
     state.vault_cache.store(user.id, unlocked);
     Ok(Json(json!({ "rotated": true, "kek_mode": mode, "dek_fingerprint": meta.dek_fingerprint })))
@@ -1407,7 +1394,6 @@ async fn auth_reset_with_recovery(
             &state.keyring,
             "password",
             Some(&p.new_password),
-            None,
         )?;
     }
     revoke_other_sessions(&conn, uid, None);
@@ -1420,7 +1406,6 @@ async fn auth_reset_with_recovery(
 struct EncryptDbInput {
     new_mode: Option<String>,
     password: Option<String>,
-    byok_key: Option<String>,
 }
 
 async fn vault_encrypt_db(
@@ -1437,7 +1422,7 @@ async fn vault_encrypt_db(
         .get(user.id, meta.auto_lock_minutes)
         .or_else(|| {
             if meta.kek_mode == "managed" {
-                unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+                unwrap_user_dek(&meta, &state.keyring, None).ok()
             } else {
                 None
             }
@@ -1463,7 +1448,6 @@ async fn vault_encrypt_db(
         &state.keyring,
         Some(target_mode),
         p.password.as_deref(),
-        p.byok_key.as_deref(),
     )?;
     state.vault_cache.store(user.id, dek_out);
     Ok(Json(json!({
@@ -1496,7 +1480,7 @@ async fn vault_rotate_recovery_key(
         .get(user.id, meta.auto_lock_minutes)
         .or_else(|| {
             if meta.kek_mode == "managed" {
-                unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+                unwrap_user_dek(&meta, &state.keyring, None).ok()
             } else {
                 None
             }

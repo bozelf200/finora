@@ -106,12 +106,6 @@ pub fn keyring_to_dek_hex(kr: &Keyring) -> Zeroizing<String> {
     Zeroizing::new(hex::encode(&*raw))
 }
 
-pub fn generate_random_dek_hex() -> String {
-    let mut raw = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut raw);
-    hex::encode(raw)
-}
-
 /// Generates a human-friendly 256-bit offline Recovery Key:
 /// `finora-rk-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX-XXXXXXXX`
 pub fn generate_recovery_key() -> String {
@@ -139,20 +133,6 @@ pub fn normalize_recovery_key(input: &str) -> AppResult<Zeroizing<String>> {
         ));
     }
     Ok(clean)
-}
-
-pub fn parse_byok_hex(input: &str) -> AppResult<[u8; 32]> {
-    let clean: String = input.chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
-    if clean.len() != 64 {
-        return Err(AppError::bad_request(
-            "BYOK key must be a 64-character hex string (256-bit key)",
-        ));
-    }
-    let bytes = hex::decode(&clean)
-        .map_err(|_| AppError::bad_request("BYOK key must contain valid hex characters"))?;
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&bytes);
-    Ok(arr)
 }
 
 fn derive_kek_from_secret(secret: &str, salt_b64: &str) -> AppResult<[u8; 32]> {
@@ -315,11 +295,10 @@ pub fn provision_user_vault(
     is_first_user: bool,
     kek_mode: &str,
     password: &str,
-    byok_key: Option<&str>,
 ) -> AppResult<(VaultMeta, Keyring, String)> {
     let mode = match kek_mode {
-        "password" | "byok" | "managed" => kek_mode,
-        _ => return Err(AppError::bad_request("kek_mode must be managed, password, or byok")),
+        "password" | "managed" => kek_mode,
+        _ => return Err(AppError::bad_request("kek_mode must be managed or password")),
     };
 
     if is_first_user && has_existing_financial_data(primary_db) {
@@ -345,14 +324,6 @@ pub fn provision_user_vault(
             let kek = derive_kek_from_secret(password, &salt)?;
             let kek_kr = Keyring::from_raw(kek, "kek-password");
             (salt, wrap_dek_with_kek(&dek_raw, &kek_kr, user_id)?)
-        }
-        "byok" => {
-            let raw_key = byok_key
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| AppError::bad_request("A 64-character hex BYOK key is required"))?;
-            let kek = parse_byok_hex(raw_key)?;
-            let kek_kr = Keyring::from_raw(kek, "kek-byok");
-            (String::new(), wrap_dek_with_kek(&dek_raw, &kek_kr, user_id)?)
         }
         _ => unreachable!(),
     };
@@ -417,23 +388,19 @@ pub fn migrate_vault_to_sqlcipher(
     system_kr: &Keyring,
     new_mode: Option<&str>,
     new_password: Option<&str>,
-    new_byok_key: Option<&str>,
 ) -> AppResult<(MigrationReport, Keyring)> {
     if meta.db_encrypted && is_sqlite_encrypted(&meta.vault_path) {
         return Err(AppError::bad_request("Vault database is already SQLCipher-encrypted"));
     }
     let target_mode = new_mode.unwrap_or(&meta.kek_mode);
     match target_mode {
-        "managed" | "password" | "byok" => {}
-        _ => return Err(AppError::bad_request("kek_mode must be managed, password, or byok")),
+        "managed" | "password" => {}
+        _ => return Err(AppError::bad_request("kek_mode must be managed or password")),
     }
     if target_mode == "password" && new_password.map(|s| s.len() < 8).unwrap_or(true) {
         return Err(AppError::bad_request(
             "Enter your password (min 8 chars) to protect the encrypted vault",
         ));
-    }
-    if target_mode == "byok" && new_byok_key.map(|s| s.trim().is_empty()).unwrap_or(true) {
-        return Err(AppError::bad_request("A 64-character hex BYOK key is required"));
     }
 
     let src_path = meta.vault_path.clone();
@@ -506,11 +473,6 @@ pub fn migrate_vault_to_sqlcipher(
             let kek_kr = Keyring::from_raw(kek, "kek-password");
             (salt, wrap_dek_with_kek(&dek_bytes, &kek_kr, meta.user_id)?)
         }
-        "byok" => {
-            let kek = parse_byok_hex(new_byok_key.unwrap())?;
-            let kek_kr = Keyring::from_raw(kek, "kek-byok");
-            (String::new(), wrap_dek_with_kek(&dek_bytes, &kek_kr, meta.user_id)?)
-        }
         _ => unreachable!(),
     };
     let (recovery_key, rec_salt, rec_wrapped, rec_fp) =
@@ -564,7 +526,6 @@ pub fn unwrap_user_dek(
     meta: &VaultMeta,
     system_kr: &Keyring,
     password: Option<&str>,
-    byok_key: Option<&str>,
 ) -> AppResult<Keyring> {
     match meta.kek_mode.as_str() {
         "managed" => unwrap_dek_with_kek(&meta.wrapped_dek, system_kr, meta.user_id),
@@ -574,14 +535,6 @@ pub fn unwrap_user_dek(
                 .ok_or_else(|| AppError::unauthorized("Password required to unlock vault"))?;
             let kek = derive_kek_from_secret(pw, &meta.kek_salt)?;
             let kek_kr = Keyring::from_raw(kek, "kek-password");
-            unwrap_dek_with_kek(&meta.wrapped_dek, &kek_kr, meta.user_id)
-        }
-        "byok" => {
-            let key = byok_key
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| AppError::unauthorized("BYOK 256-bit key required to unlock vault"))?;
-            let kek = parse_byok_hex(key)?;
-            let kek_kr = Keyring::from_raw(kek, "kek-byok");
             unwrap_dek_with_kek(&meta.wrapped_dek, &kek_kr, meta.user_id)
         }
         _ => Err(AppError::internal("Unsupported vault KEK mode")),
@@ -596,7 +549,6 @@ pub fn rotate_user_kek(
     system_kr: &Keyring,
     new_mode: &str,
     new_password: Option<&str>,
-    new_byok_key: Option<&str>,
 ) -> AppResult<String> {
     let dek_bytes = unlocked_dek.raw_bytes();
     let (kek_salt, wrapped_dek) = match new_mode {
@@ -610,15 +562,7 @@ pub fn rotate_user_kek(
             let kek_kr = Keyring::from_raw(kek, "kek-password");
             (salt, wrap_dek_with_kek(&dek_bytes, &kek_kr, meta.user_id)?)
         }
-        "byok" => {
-            let k = new_byok_key
-                .filter(|s| !s.trim().is_empty())
-                .ok_or_else(|| AppError::bad_request("A 64-character hex BYOK key is required"))?;
-            let kek = parse_byok_hex(k)?;
-            let kek_kr = Keyring::from_raw(kek, "kek-byok");
-            (String::new(), wrap_dek_with_kek(&dek_bytes, &kek_kr, meta.user_id)?)
-        }
-        _ => return Err(AppError::bad_request("kek_mode must be managed, password, or byok")),
+        _ => return Err(AppError::bad_request("kek_mode must be managed or password")),
     };
     auth_conn.execute(
         "UPDATE user_vaults SET kek_mode = ?1, wrapped_dek = ?2, kek_salt = ?3, updated_at = CURRENT_TIMESTAMP WHERE user_id = ?4",
@@ -634,7 +578,7 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn envelope_byok_wrap_unwrap_and_zero_rewrite_rotate() {
+    fn envelope_password_wrap_unwrap_and_zero_rewrite_rotate() {
         let dir = tempdir().unwrap();
         let db_path = dir.path().join("auth.sqlite");
         let key_path = dir.path().join(".master.key");
@@ -648,11 +592,9 @@ mod tests {
         )
         .unwrap();
         let uid = conn.last_insert_rowid();
-        let byok_a = generate_random_dek_hex();
-        let byok_b = generate_random_dek_hex();
 
         let (meta, dek, rk) =
-            provision_user_vault(&conn, &db_path, &sys_kr, uid, false, "byok", "", Some(&byok_a))
+            provision_user_vault(&conn, &db_path, &sys_kr, uid, false, "password", "FirstPass!123")
                 .unwrap();
         assert!(meta.vault_path.exists());
         assert_ne!(meta.vault_path, db_path);
@@ -669,10 +611,10 @@ mod tests {
         // Encrypt a secret with the user's DEK
         let ct = dek.encrypt("bank-secret-123", "test:col:1").unwrap();
 
-        // Wrong BYOK key fails
-        assert!(unwrap_user_dek(&meta, &sys_kr, None, Some(&byok_b)).is_err());
-        // Correct BYOK key unlocks exact same DEK
-        let unlocked = unwrap_user_dek(&meta, &sys_kr, None, Some(&byok_a)).unwrap();
+        // Wrong password fails
+        assert!(unwrap_user_dek(&meta, &sys_kr, Some("WrongPass!999")).is_err());
+        // Correct password unlocks exact same DEK
+        let unlocked = unwrap_user_dek(&meta, &sys_kr, Some("FirstPass!123")).unwrap();
         assert_eq!(unlocked.decrypt(&ct, "test:col:1").unwrap().as_str(), "bank-secret-123");
 
         // Recovery key unlocks the exact same DEK and works even with whitespace/lowercase!
@@ -687,11 +629,11 @@ mod tests {
         assert!(unwrap_dek_with_recovery(&meta_rk, &rk).is_err());
         assert!(unwrap_dek_with_recovery(&meta_rk, &rk2).is_ok());
 
-        // Rotate BYOK A -> BYOK B without re-encrypting the secret!
-        rotate_user_kek(&conn, &meta_rk, &unlocked, &sys_kr, "byok", None, Some(&byok_b)).unwrap();
+        // Rotate password A -> password B without re-encrypting the secret!
+        rotate_user_kek(&conn, &meta_rk, &unlocked, &sys_kr, "password", Some("SecondPass!456")).unwrap();
         let meta2 = load_vault_meta(&conn, uid).unwrap();
-        assert!(unwrap_user_dek(&meta2, &sys_kr, None, Some(&byok_a)).is_err());
-        let unlocked_b = unwrap_user_dek(&meta2, &sys_kr, None, Some(&byok_b)).unwrap();
+        assert!(unwrap_user_dek(&meta2, &sys_kr, Some("FirstPass!123")).is_err());
+        let unlocked_b = unwrap_user_dek(&meta2, &sys_kr, Some("SecondPass!456")).unwrap();
         assert_eq!(unlocked_b.decrypt(&ct, "test:col:1").unwrap().as_str(), "bank-secret-123");
     }
 
@@ -730,7 +672,7 @@ mod tests {
         )
         .unwrap();
         let uid = conn.last_insert_rowid();
-        assert!(provision_user_vault(&conn, &db_path, &sys_kr, uid, true, "password", "StrongPass!1", None).is_err());
+        assert!(provision_user_vault(&conn, &db_path, &sys_kr, uid, true, "password", "StrongPass!1").is_err());
 
         // Simulate legacy user_vaults row pointing at plaintext finance-os.sqlite
         let mut dek_raw = [0u8; 32];
@@ -755,7 +697,6 @@ mod tests {
             &sys_kr,
             Some("password"),
             Some("NewStrongPass!9"),
-            None,
         )
         .unwrap();
         assert_eq!(report.transactions, 1);
@@ -779,7 +720,7 @@ mod tests {
         // Recovery key unlocks the migrated vault DEK!
         let meta_after = load_vault_meta(&conn, uid).unwrap();
         assert!(meta_after.db_encrypted);
-        assert!(unwrap_user_dek(&meta_after, &sys_kr, Some("NewStrongPass!9"), None).is_ok());
+        assert!(unwrap_user_dek(&meta_after, &sys_kr, Some("NewStrongPass!9")).is_ok());
         assert!(unwrap_dek_with_recovery(&meta_after, &report.recovery_key).is_ok());
     }
 }

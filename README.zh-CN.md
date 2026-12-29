@@ -42,7 +42,7 @@
 | 加密备份（`.fosbak`） | **v2** X25519 临时 ECDH + HKDF-SHA256 + AES-256-GCM（私钥永不存储在服务端）；兼容 **v1** Argon2id 密码备份 |
 | 登录与 MFA | Argon2id 密码哈希、SHA-256 会话令牌、RFC 6238 TOTP（离线 SVG 二维码）、8 个一次性恢复码、防爆破锁定 |
 | 锁屏与指纹 | 服务端强制 `is_locked`、闲置自动锁屏、macOS 原生 `LocalAuthentication` + Keychain（数据库仅保存 SHA-256 哈希） |
-| 多账户隔离与 BYOK | 每用户独立 SQLite 账本（`0600`），支持 `managed` / `password` / `byok` 信封加密与零重写 `rotate-kek` |
+| 独立 SQLCipher 加密账本 | 每用户独立 SQLCipher AES-256 整库加密 SQLite 账本（`0600`），支持 `password`（Argon2id + 离线恢复密钥）与 `managed` 模式及零重写 `rotate-kek` |
 | 网络隔离 | 桌面端始终仅绑定 `127.0.0.1:17420`。可选局域网同步（`0.0.0.0:17421`，**默认关闭**）默认启用自签名 ECDSA P-256 **TLS 1.2/1.3**（`HSTS` + `; Secure` Cookie），无账号拒绝开启，局域网端禁止修改网络与 MCP 设置（`403 Forbidden`），mDNS 与二维码附带 SHA-256 `cert_fp` |
 | 安全加固 | 严格 CSP（`script-src 'self'`）、`nosniff`、`DENY`、`no-referrer`、`no-store`，无通配符 CORS 凭证 |
 

@@ -42,7 +42,7 @@
 | Back-ups (`.fosbak`) | **v2** X25519 efemere ECDH + HKDF-SHA256 + AES-256-GCM (privésleutel wordt nooit opgeslagen op de server); **v1** Argon2id-wachtwoordcompatibiliteit |
 | Inloggen & MFA | Argon2id-wachtwoordhash, SHA-256 sessietokens, RFC 6238 TOTP (offline SVG-QR), 8 eenmalige herstelcodes, brute-force-blokkering |
 | Vergrendeling & Touch ID | Server-afgedwongen `is_locked`, automatische vergrendeling bij inactiviteit, macOS `LocalAuthentication` + Sleutelhanger (alleen SHA-256-hash in DB) |
-| Geïsoleerde kluizen & BYOK | Afzonderlijke SQLite-kluis per gebruiker (`0600`) met `managed`, `password` of `byok` KEK-envelopversleuteling & `rotate-kek` |
+| Geïsoleerde SQLCipher-kluizen | Afzonderlijke SQLCipher AES-256 SQLite-kluis per gebruiker (`0600`) met `password` (Argon2id + offline herstelsleutel) of `managed`-modus & `rotate-kek` |
 | Netwerk | Loopback-eerst (`127.0.0.1:17420`). Optionele LAN-sync (`0.0.0.0:17421`, **standaard UIT**) biedt zelfondertekende ECDSA P-256 **TLS 1.2/1.3** (`HSTS` + `; Secure` cookies), start niet zonder login, blokkeert netwerk-/MCP-beheerroutes (`403 Forbidden`) en zet SHA-256 `cert_fp` in mDNS & QR |
 | Hardening | Strikte CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `no-store`, geen wildcard CORS-credentials |
 

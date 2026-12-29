@@ -89,7 +89,7 @@ fn is_due(conn: &Connection, provider: &str) -> Option<i64> {
 }
 
 /// Resolves the target vault connection & keyring for background sync jobs.
-/// For SQLCipher-encrypted vaults in `password` / `byok` mode, returns `None` while locked (true zero-trust).
+/// For SQLCipher-encrypted vaults in `password` mode, returns `None` while locked (true zero-trust).
 fn open_scheduler_vault(state: &Arc<AppState>) -> Option<(rusqlite::Connection, crate::crypto::Keyring)> {
     let auth_conn = open_connection(&state.config.database_path).ok()?;
     let uid_opt: Option<i64> = auth_conn
@@ -99,7 +99,7 @@ fn open_scheduler_vault(state: &Arc<AppState>) -> Option<(rusqlite::Connection, 
         if let Some(meta) = load_vault_meta(&auth_conn, uid) {
             let kr = state.vault_cache.get(uid, meta.auto_lock_minutes).or_else(|| {
                 if meta.kek_mode == "managed" {
-                    unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+                    unwrap_user_dek(&meta, &state.keyring, None).ok()
                 } else {
                     None
                 }

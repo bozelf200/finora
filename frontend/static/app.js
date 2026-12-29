@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.19";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.20";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -704,12 +704,10 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
     stepHtml = `
       <div class="auth-step-slide">
         <h1 class="auth-title">Unlock your vault</h1>
-        <p class="auth-sub">${kekMode === "byok" ? "Enter your 256-bit BYOK hex key to decrypt your vault DEK in memory." : "Enter your password to unwrap your vault encryption key."}</p>
+        <p class="auth-sub">Enter your password to unwrap your vault encryption key.</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
         <form id="vault-unlock-form" class="stack" style="gap:14px">
-          ${kekMode === "byok"
-            ? `<label class="auth-field">BYOK Key (64 hex chars)<input name="byok_key" type="password" autocomplete="off" placeholder="64-character hex key" required autofocus></label>`
-            : `<label class="auth-field">Password<input name="password" type="password" autocomplete="current-password" required autofocus></label>`}
+          <label class="auth-field">Password<input name="password" type="password" autocomplete="current-password" required autofocus></label>
           <button class="ctl primary auth-submit" type="submit">Unlock vault</button>
         </form>
         <div class="auth-footer-links">
@@ -735,23 +733,13 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
             <input name="confirm" type="password" autocomplete="new-password" minlength="8" required>
           </label>
           <details class="auth-adv">
-            <summary>Advanced: Encryption &amp; BYOK key mode</summary>
-            <label class="auth-field">Key wrapping mode (KEK)
+            <summary>${esc(t("analytics.current_period") === "当前周期" ? "高级：加密解锁模式" : (t("analytics.current_period") === "Gekozen periode" ? "Geavanceerd: Versleutelingsmodus" : "Advanced: Encryption unlock mode"))}</summary>
+            <label class="auth-field">${esc(t("enc.mig_mode"))}
               <select name="kek_mode" id="onb-kek-mode" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:var(--surface);color:var(--ink)">
-                <option value="managed">${esc(t("analytics.current_period") === "当前周期" ? "托管模式（本机自动解锁）" : (t("analytics.current_period") === "Gekozen periode" ? "Beheerd (automatisch ontgrendeld)" : "Managed (auto-unlocked on this host)"))}</option>
-                <option value="password">${esc(t("analytics.current_period") === "当前周期" ? "密码派生（Argon2id · 磁盘不存密钥）" : (t("analytics.current_period") === "Gekozen periode" ? "Wachtwoord-afgeleid (Argon2id)" : "Password-derived (Argon2id · zero key on disk)"))}</option>
-                <option value="byok">${esc(t("analytics.current_period") === "当前周期" ? "BYOK（自带 256 位十六进制密钥）" : "BYOK (Bring Your Own 256-bit hex key)")}</option>
+                <option value="password">${esc(t("enc.mig_mode_pw"))}</option>
+                <option value="managed">${esc(t("enc.mig_mode_mg"))}</option>
               </select>
             </label>
-            <div id="onb-byok-wrap" hidden style="margin-top:8px">
-              <label class="auth-field">Your 256-bit hex key (64 chars)
-                <input name="byok_key" id="onb-byok-input" autocomplete="off" placeholder="Click Generate or paste 64 hex chars">
-              </label>
-              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px;gap:8px">
-                <button type="button" class="ctl sm" id="onb-byok-gen">Generate 256-bit key</button>
-                <span class="tx-sub">Save this key — lost keys cannot be recovered</span>
-              </div>
-            </div>
           </details>
           <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
@@ -769,10 +757,6 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
         <form id="login-form" class="stack" style="gap:14px">
           <label class="auth-field">Username<input name="username" autocomplete="username" required autofocus></label>
           <label class="auth-field">Password<input name="password" type="password" autocomplete="current-password" required></label>
-          <details class="auth-adv">
-            <summary>Have a BYOK vault key?</summary>
-            <label class="auth-field">BYOK 256-bit hex key<input name="byok_key" type="password" autocomplete="off" placeholder="Leave blank unless BYOK mode"></label>
-          </details>
           <button class="ctl primary auth-submit" type="submit">Sign in</button>
         </form>
         <div class="auth-footer-links">
@@ -807,24 +791,6 @@ function bindAuthPaneEvents(scope, mode, extra) {
     const pwMeter = document.getElementById("onb-pw-meter");
     if (pwInp && pwMeter) {
       pwInp.oninput = () => { pwMeter.dataset.score = String(passwordScore(pwInp.value)); };
-    }
-
-    const genHex256 = () => {
-      const buf = new Uint8Array(32);
-      crypto.getRandomValues(buf);
-      return Array.from(buf).map(b => b.toString(16).padStart(2, "0")).join("");
-    };
-    const kekSel = document.getElementById("onb-kek-mode");
-    const byokWrap = document.getElementById("onb-byok-wrap");
-    if (kekSel && byokWrap) {
-      kekSel.onchange = () => { byokWrap.hidden = kekSel.value !== "byok"; };
-    }
-    const byokGen = document.getElementById("onb-byok-gen");
-    if (byokGen) {
-      byokGen.onclick = () => {
-        const inp = document.getElementById("onb-byok-input");
-        if (inp) { inp.value = genHex256(); inp.select(); toast("Generated 256-bit key — save it safely!"); }
-      };
     }
     const gotoReg = document.getElementById("goto-register-btn");
     if (gotoReg) gotoReg.onclick = () => renderAuthExperience("setup", "");
@@ -893,7 +859,6 @@ function bindAuthPaneEvents(scope, mode, extra) {
           method: "POST",
           body: JSON.stringify({
             password: e.target.password?.value || null,
-            byok_key: e.target.byok_key?.value?.trim() || null,
           }),
         });
         showWorkspaceShell();
@@ -917,8 +882,7 @@ function bindAuthPaneEvents(scope, mode, extra) {
         renderAuthExperience("setup", "Passwords do not match");
         return;
       }
-      const modeVal = e.target.kek_mode?.value || "managed";
-      const byokVal = e.target.byok_key?.value?.trim() || null;
+      const modeVal = e.target.kek_mode?.value || "password";
       const endpoint = state.authStatus?.auth_configured ? "/api/auth/register" : "/api/auth/setup";
       try {
         const res = await api(endpoint, {
@@ -927,7 +891,6 @@ function bindAuthPaneEvents(scope, mode, extra) {
             username: e.target.username.value.trim(),
             password: e.target.password.value,
             kek_mode: modeVal,
-            byok_key: modeVal === "byok" ? byokVal : null,
             device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
           }),
         });
@@ -1008,7 +971,6 @@ function bindAuthPaneEvents(scope, mode, extra) {
           body: JSON.stringify({
             username: e.target.username.value.trim(),
             password: e.target.password.value,
-            byok_key: e.target.byok_key?.value?.trim() || null,
             device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
           }),
         });
@@ -3253,7 +3215,7 @@ function renderWorkspaceSettings() {
   const sec = state.security || {};
   const auth = state.authStatus || {};
   const kekMode = state.vaultStatus?.kek_mode || auth.kek_mode || "managed";
-  const canLock = kekMode === "password" || kekMode === "byok";
+  const canLock = kekMode === "password";
   const hasPubKey = Boolean(state.backupStatus?.backup_public_key);
   const bakFp = state.backupStatus?.backup_key_fingerprint || "";
   return `
@@ -3398,17 +3360,17 @@ function renderWorkspaceSettings() {
       </div>
 
       <details class="settings-adv">
-        <summary>Advanced security &amp; encryption <span class="tx-sub">(BYOK, vault lock, technical details)</span></summary>
+        <summary>Advanced security &amp; encryption <span class="tx-sub">(vault lock, technical details)</span></summary>
         <div class="settings-adv-body stack" style="gap:16px">
           <div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px">
-              <strong>Custom key &amp; vault locking</strong>
+              <strong>Encryption unlock mode &amp; vault locking</strong>
               <span class="tag ${canLock ? "ok" : ""}">${esc(kekMode.toUpperCase())}</span>
             </div>
             <p class="tx-sub" style="margin:0 0 10px">
               ${canLock
                 ? `Your vault key stays unlocked in memory only. <strong>Lock vault</strong> clears it right away while keeping your sign-in session open.`
-                : `<strong>Standard mode (recommended for most people):</strong> this computer stores the encryption key securely so you only need your login password. Switch to <strong>Password</strong> or <strong>BYOK</strong> if you want manual locking or to manage your own 256-bit key.`
+                : `<strong>Managed mode:</strong> this computer stores the unlock key so Touch ID works conveniently. Switch to <strong>Password</strong> mode for zero keys on disk and manual vault locking.`
               }
             </p>
             <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center">
@@ -5954,34 +5916,27 @@ function bindEvents() {
   };
   const rotBtn = document.getElementById("btn-rotate-kek");
   if (rotBtn) rotBtn.onclick = () => openActionDialog(
-    "Rotate / change KEK mode (BYOK)",
-    "Re-wraps your existing DEK instantaneously without rewriting transaction rows",
+    "Change encryption unlock mode",
+    "Re-wraps your existing SQLCipher DEK instantaneously without rewriting database rows",
     `<form id="f-rot-kek" class="stack u-gap-10">
-      <label class="field">New key wrapping mode
+      <label class="field">New unlock mode
         <select name="mode" id="rot-mode-sel">
-          <option value="managed">Managed (auto-unlocked on host)</option>
-          <option value="password">Password-derived (Argon2id)</option>
-          <option value="byok">BYOK (256-bit hex key)</option>
+          <option value="password">Password-derived (Argon2id · zero key on disk)</option>
+          <option value="managed">Managed (auto-unlocked on host · Touch ID)</option>
         </select>
       </label>
-      <label class="field" id="rot-pw-wrap" hidden>Password (min 8 chars)<input name="pw" type="password" minlength="8"></label>
-      <div id="rot-byok-wrap" hidden>
-        <label class="field">New BYOK key (64 hex chars)<input name="byok" id="rot-byok-inp" autocomplete="off"></label>
-        <button type="button" class="ctl sm" id="rot-byok-gen" style="margin-top:6px">Generate 256-bit key</button>
-      </div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Rotate key</button></div>
+      <label class="field" id="rot-pw-wrap">Password (min 8 chars)<input name="pw" type="password" minlength="8" required></label>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update mode</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
       const ms = document.getElementById("rot-mode-sel");
       const pwW = document.getElementById("rot-pw-wrap");
-      const bkW = document.getElementById("rot-byok-wrap");
-      ms.onchange = () => { pwW.hidden = ms.value !== "password"; bkW.hidden = ms.value !== "byok"; };
-      document.getElementById("rot-byok-gen").onclick = () => {
-        const buf = new Uint8Array(32); crypto.getRandomValues(buf);
-        const hex = Array.from(buf).map(b => b.toString(16).padStart(2, "0")).join("");
-        const i = document.getElementById("rot-byok-inp"); i.value = hex; i.select();
-        toast("Generated — save this key before rotating!");
+      const pwInp = pwW.querySelector("input");
+      ms.onchange = () => {
+        const needPw = ms.value === "password";
+        pwW.hidden = !needPw;
+        pwInp.required = needPw;
       };
       document.getElementById("f-rot-kek").onsubmit = async e => {
         e.preventDefault();
@@ -5990,11 +5945,10 @@ function bindEvents() {
             method: "POST",
             body: JSON.stringify({
               new_mode: ms.value,
-              new_password: e.target.pw.value || null,
-              new_byok_key: e.target.byok.value.trim() || null,
+              new_password: ms.value === "password" ? e.target.pw.value : null,
             }),
           });
-          closeActionDialog(); toast("KEK rotated successfully"); await loadAll();
+          closeActionDialog(); toast("Unlock mode updated"); await loadAll();
         } catch (err) { toast(err.message); }
       };
     },
@@ -6323,7 +6277,6 @@ function showLockScreen(reason = "Locked") {
   isScreenLockedUi = true;
   if (shell) shell.classList.add("is-locked");
   const user = state.authStatus?.username || "Finora";
-  const needByok = (state.authStatus?.kek_mode || state.vaultStatus?.kek_mode) === "byok";
   const { time, date } = formatLockClock();
 
   root.classList.remove("is-unlocking");
@@ -6375,7 +6328,7 @@ function showLockScreen(reason = "Locked") {
   }, 1000);
 
   const form = document.getElementById("lock-unlock-form");
-  const canTouchId = () => Boolean(state.touchidAvailable && state.biometricStatus?.enabled && !needByok);
+  const canTouchId = () => Boolean(state.touchidAvailable && state.biometricStatus?.enabled);
   let lockMode = canTouchId() ? "touchid" : "password";
   let userTypedPw = false;
 
@@ -6438,7 +6391,6 @@ function showLockScreen(reason = "Locked") {
     } else {
       form.innerHTML = `
         <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="${esc(t("lock.password_ph"))}" required autofocus>
-        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="${esc(t("lock.byok_ph"))}" style="margin-top:8px" required>` : ""}
         <div class="lock-err" id="lock-err-el" role="alert">${esc(errMsg)}</div>
         <button class="lock-unlock-btn" type="submit">${esc(t("lock.unlock"))}</button>
         <div class="lock-footer">
@@ -6474,13 +6426,12 @@ function showLockScreen(reason = "Locked") {
     const pwEl = document.getElementById("lock-pw-input");
     errEl.textContent = "";
     const password = form.elements.password.value;
-    const byok_key = form.elements.byok?.value?.trim() || null;
     try {
       const res = await fetch(`${getApiBase()}/api/auth/unlock`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders() },
         credentials: "include",
-        body: JSON.stringify({ password, byok_key }),
+        body: JSON.stringify({ password }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -6503,7 +6454,7 @@ function showLockScreen(reason = "Locked") {
 
   renderLockForm("");
 
-  if (!needByok && !state.touchidProbed) {
+  if (!state.touchidProbed) {
     Promise.all([
       probeTouchIdStatus(),
       fetch(`${getApiBase()}/api/auth/biometric/status`, { headers: authHeaders(), credentials: "include" })

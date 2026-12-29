@@ -555,7 +555,7 @@ pub fn initialize_conn(conn: &Connection) -> AppResult<()> {
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
-        -- Database-per-user isolation + BYOK Envelope Encryption metadata
+        -- Database-per-user SQLCipher vault & envelope encryption metadata
         CREATE TABLE IF NOT EXISTS user_vaults (
             user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
             vault_path TEXT NOT NULL UNIQUE,

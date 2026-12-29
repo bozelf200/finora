@@ -612,19 +612,13 @@ impl McpServerManager {
         if let Some(uid) = settings.user_id {
             if let Ok(auth_conn) = open_connection(&self.auth_db_path) {
                 if let Some(meta) = load_vault_meta(&auth_conn, uid) {
-                    if meta.kek_mode == "byok" {
-                        return Err(AppError::new(
-                            StatusCode::LOCKED,
-                            "BYOK vaults cannot be read via MCP",
-                        ));
-                    }
                     let dek_opt = if let Ok(ctx) = self.vault_ctx.read() {
                         if let Some((sys_kr, cache)) = ctx.as_ref() {
                             cache
                                 .get(uid, meta.auto_lock_minutes)
                                 .or_else(|| {
                                     if meta.kek_mode == "managed" {
-                                        unwrap_user_dek(&meta, sys_kr, None, None).ok()
+                                        unwrap_user_dek(&meta, sys_kr, None).ok()
                                     } else {
                                         None
                                     }

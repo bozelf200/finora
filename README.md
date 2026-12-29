@@ -42,7 +42,7 @@
 | Backups (`.fosbak`) | **v2** X25519 ephemeral ECDH + HKDF-SHA256 + AES-256-GCM (private key never stored on server); **v1** Argon2id passphrase compatibility |
 | Auth & MFA | Argon2id password hashing, SHA-256 session tokens, RFC 6238 TOTP (offline SVG QR), 8 single-use recovery codes, brute-force lockout |
 | Screen lock & Touch ID | Server-enforced `is_locked`, idle auto-lock, native macOS `LocalAuthentication` + Keychain (only SHA-256 token hash in DB) |
-| Isolated vaults & BYOK | Per-user isolated SQLite vaults (`0600`) with `managed`, `password`, or `byok` KEK envelope encryption & zero-rewrite `rotate-kek` |
+| Isolated SQLCipher vaults | Per-user isolated SQLCipher AES-256 SQLite vaults (`0600`) with `password` (Argon2id + offline Recovery Key) or `managed` mode & zero-rewrite `rotate-kek` |
 | Networking | Loopback-first (`127.0.0.1:17420`). Optional LAN sync (`0.0.0.0:17421`, **OFF by default**) serves self-signed ECDSA P-256 **TLS 1.2/1.3** (`HSTS` + `; Secure` cookies), refuses to start without auth, blocks network/MCP admin routes (`403 Forbidden`), embeds SHA-256 `cert_fp` in mDNS & QR |
 | Hardening | Strict CSP (`script-src 'self'`), `nosniff`, `DENY`, `no-referrer`, `no-store`, no wildcard `Access-Control-Allow-Credentials` |
 
