@@ -20,6 +20,42 @@ extern "C" {
 }
 
 #[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("Only http/https URLs can be opened externally".into());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed opening browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("Failed opening browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", trimmed])
+            .spawn()
+            .map_err(|e| format!("Failed opening browser: {e}"))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        Err("External browser launch unsupported on this platform".into())
+    }
+}
+
+#[tauri::command]
 fn touchid_status() -> bool {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -430,6 +466,7 @@ pub fn run() {
             touchid_save,
             touchid_unlock,
             touchid_delete,
+            open_external_url,
             mobile_sync_summary,
             mobile_list_txs,
             mobile_create_tx,

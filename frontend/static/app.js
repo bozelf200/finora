@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.26";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.27";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -1206,7 +1206,9 @@ async function loadAll() {
       state.mcpBlockedRemote = false;
       state.mcpStatus = mcpStatus;
     }
-    const cbParam = new URLSearchParams(location.search).get("cb");
+    const cbParams = new URLSearchParams(location.search);
+    const cbParam = cbParams.get("cb");
+    const cbErrDetail = cbParams.get("error") || "";
     if (cbParam) {
       state.page = "accounts";
       history.replaceState(null, "", location.pathname);
@@ -1219,7 +1221,7 @@ async function loadAll() {
             ? `${t("ebcode.err_prefix")}Missing authorization code`
             : cbParam === "not_configured"
               ? `${t("ebcode.err_prefix")}Enable Banking not configured`
-              : `${t("ebcode.err_prefix")}Authorization exchange failed`;
+              : `${t("ebcode.err_prefix")}${cbErrDetail || "Authorization not completed"}`;
       setTimeout(() => {
         openActionDialog(
           t("ebcode.title"),
@@ -5479,15 +5481,27 @@ function bindEvents() {
       err: "",
       loading: false,
     };
+    const openExternally = async url => {
+      const inv = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+      if (inv) {
+        try {
+          await inv("open_external_url", { url });
+          return true;
+        } catch { /* fall back below */ }
+      }
+      const w = window.open(url, "_blank", "noopener,noreferrer");
+      return Boolean(w);
+    };
     const renderWiz = () => {
       const sub = wiz.step === 1
         ? t("ebw.sub1")
-        : (wiz.step === 2 ? t("ebw.sub2", { n: wiz.banks.length, c: wiz.country }) : t("ebw.sub3"));
+        : (wiz.step === 2 ? t("ebw.sub2", { n: wiz.banks.length, c: wiz.country }) : (wiz.step === 4 ? t("ebw.wait_sub") : t("ebw.sub3")));
+      const activeStepIdx = wiz.step >= 3 ? 3 : wiz.step;
       const stepsBar = `<div style="display:flex;gap:6px;margin-bottom:14px" data-no-i18n>
         ${[t("ebw.step1"), t("ebw.step2"), t("ebw.step3")].map((lbl, idx) => {
           const n = idx + 1;
-          const active = wiz.step === n;
-          const done = wiz.step > n;
+          const active = activeStepIdx === n;
+          const done = activeStepIdx > n;
           return `<span class="tag ${active ? "" : (done ? "ok" : "")}" style="flex:1;justify-content:center;padding:5px 8px;${active ? "background:var(--accent-fill);color:#fff" : ""}">${esc(lbl)}</span>`;
         }).join("")}
       </div>`;
@@ -5535,6 +5549,25 @@ function bindEvents() {
               <button class="ctl primary" type="button" id="ebw-next-2" ${wiz.selectedBank ? "" : "disabled"}>${esc(t("ebw.next"))}</button>
             </div>
           </div>`;
+      } else if (wiz.step === 4) {
+        body = `
+          <form id="ebw-form-4" class="stack u-gap-12" data-no-i18n>
+            <div class="guide-box" style="margin:0">
+              <strong>${esc(wiz.selectedBank?.name || "")}</strong>
+              <div class="tx-sub" style="margin-top:3px">${esc(t("ebw.wait_hint"))}</div>
+            </div>
+            <label class="field">${esc(t("ebcode.label"))}
+              <textarea name="code" rows="3" placeholder="Paste either the code or https://...?code=..." required></textarea>
+            </label>
+            <div id="ebw-wait-status" role="alert">${wiz.err ? `<div class="banner warn" style="margin:0">${esc(t("ebcode.err_prefix"))}${esc(wiz.err)}</div>` : ""}</div>
+            <div class="u-row-end" style="justify-content:space-between;flex-wrap:wrap">
+              <button class="ctl sm" type="button" id="ebw-reopen">${esc(t("ebw.reopen"))}</button>
+              <div style="display:flex;gap:8px">
+                <button class="ctl ghost" type="button" id="ebw-back-4">${esc(t("ebw.back"))}</button>
+                <button class="ctl primary" type="submit" id="ebw-wait-submit">${esc(t("ebcode.submit"))}</button>
+              </div>
+            </div>
+          </form>`;
       } else {
         body = `
           <form id="ebw-form-3" class="stack u-gap-12" data-no-i18n>
@@ -5618,6 +5651,44 @@ function bindEvents() {
           bindBankBtns();
           document.getElementById("ebw-back-2").onclick = () => { wiz.err = ""; wiz.step = 1; renderWiz(); };
           document.getElementById("ebw-next-2").onclick = () => { if (wiz.selectedBank) { wiz.err = ""; wiz.step = 3; renderWiz(); } };
+        } else if (wiz.step === 4) {
+          const reopenBtn = document.getElementById("ebw-reopen");
+          if (reopenBtn) reopenBtn.onclick = () => { if (wiz.authUrl) openExternally(wiz.authUrl); };
+          document.getElementById("ebw-back-4").onclick = () => { wiz.err = ""; wiz.step = 3; renderWiz(); };
+          const formEl = document.getElementById("ebw-form-4");
+          const submitBtn = document.getElementById("ebw-wait-submit");
+          const statusEl = document.getElementById("ebw-wait-status");
+          let linkedOk = false;
+          formEl.onsubmit = async e => {
+            e.preventDefault();
+            if (linkedOk) { closeActionDialog(); return; }
+            statusEl.innerHTML = "";
+            submitBtn.disabled = true;
+            submitBtn.textContent = t("ebcode.verifying");
+            try {
+              const res = await api("/api/integrations/enable-banking/exchange", {
+                method: "POST",
+                body: JSON.stringify({ code: formEl.elements.code.value.trim() }),
+              });
+              linkedOk = true;
+              const okText = res.review_required
+                ? t("ebcode.ok_pending", { n: res.pending ?? 1 })
+                : t("ebcode.ok_done");
+              statusEl.innerHTML = `<div class="banner" style="margin:0;border-color:var(--good);color:var(--good);background:rgba(14,124,90,0.08)">${esc(okText)}</div>`;
+              formEl.elements.code.disabled = true;
+              document.getElementById("ebw-back-4").hidden = true;
+              reopenBtn.hidden = true;
+              submitBtn.disabled = false;
+              submitBtn.textContent = t("ebcode.done");
+              if (res.review_required) state.page = "accounts";
+              await loadAll();
+            } catch (err) {
+              const msg = err?.message || "Authorization not completed";
+              statusEl.innerHTML = `<div class="banner warn" style="margin:0">${esc(t("ebcode.err_prefix"))}${esc(msg)}</div>`;
+              submitBtn.disabled = false;
+              submitBtn.textContent = t("ebcode.submit");
+            }
+          };
         } else {
           document.getElementById("ebw-back-3").onclick = () => { wiz.err = ""; wiz.step = 2; renderWiz(); };
           document.getElementById("ebw-redirect").oninput = e => { wiz.redirectUrl = e.target.value; };
@@ -5641,8 +5712,11 @@ function bindEvents() {
                 }),
               });
               if (res.url) {
-                closeActionDialog();
-                location.assign(res.url);
+                wiz.authUrl = res.url;
+                wiz.loading = false;
+                wiz.step = 4;
+                renderWiz();
+                await openExternally(res.url);
               } else {
                 wiz.err = "No authorization URL returned";
                 wiz.loading = false;

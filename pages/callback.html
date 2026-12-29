@@ -35,6 +35,9 @@
 
       <div id="cb-error" hidden>
         <div class="code-box" id="cb-error-msg"></div>
+        <div class="actions" style="margin-top:14px">
+          <a class="btn primary" id="cb-err-back" href="http://127.0.0.1:17420/?cb=exchange_failed">← Return to Finora</a>
+        </div>
       </div>
 
       <nav class="legal-nav" aria-label="Legal pages">
@@ -62,6 +65,7 @@
       document.getElementById("cb-title").textContent = "Authorization not completed";
       document.getElementById("cb-error").hidden = false;
       document.getElementById("cb-error-msg").textContent = err;
+      document.getElementById("cb-err-back").href = `http://127.0.0.1:17420/?cb=exchange_failed&error=${encodeURIComponent(err)}`;
     } else if (code) {
       document.getElementById("cb-title").textContent = "Authorization received";
       document.getElementById("cb-desc").textContent = "Returning you to your local Finora app (127.0.0.1:17420). Your code never leaves your browser.";
