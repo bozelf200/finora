@@ -1400,6 +1400,22 @@ async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<V
     })))
 }
 
+/// Returns the billing cycle label (`YYYY-MM`) that contains `date` for `month_start_day` (1..=28).
+/// Example: `(2026-12-29, 25)` -> `"2027-01"` (covers `2026-12-25..=2027-01-24`).
+pub fn cycle_month_for_date(date: chrono::NaiveDate, month_start_day: u32) -> String {
+    use chrono::Datelike;
+    let day = month_start_day.clamp(1, 28);
+    let (mut y, mut m) = (date.year(), date.month());
+    if day > 1 && date.day() >= day {
+        m += 1;
+        if m > 12 {
+            m = 1;
+            y += 1;
+        }
+    }
+    format!("{y:04}-{m:02}")
+}
+
 /// Computes the inclusive `[date_from, date_to]` ISO window for a `YYYY-MM` label and billing `month_start_day` (1..=28).
 /// Example: `("2026-12", 25)` -> `("2026-11-25", "2026-12-24")`; `("2026-12", 1)` -> `("2026-12-01", "2026-12-31")`.
 pub fn resolve_cycle_dates(month: &str, month_start_day: u32) -> AppResult<(String, String)> {
@@ -1466,7 +1482,7 @@ fn resolve_query_period(
         .get("month")
         .filter(|s| !s.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| chrono::Utc::now().format("%Y-%m").to_string());
+        .unwrap_or_else(|| cycle_month_for_date(chrono::Local::now().date_naive(), start_day));
     if month == "all" {
         return Ok(("all".into(), "all".into(), "0000-01-01".into(), "9999-12-31".into(), start_day));
     }

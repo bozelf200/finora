@@ -35,9 +35,26 @@ function setEbRedirectUrl(url) {
 }
 const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#f2ece1"/><path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/><path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/></svg></span>`;
 
+function localIsoToday() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+function cycleMonthForDate(isoDate, monthStartDay = 1) {
+  const dayStart = Math.min(28, Math.max(1, Number(monthStartDay) || 1));
+  const parts = String(isoDate || localIsoToday()).slice(0, 10).split("-").map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return localIsoToday().slice(0, 7);
+  let [y, m, d] = parts;
+  if (dayStart > 1 && d >= dayStart) {
+    m += 1;
+    if (m > 12) { m = 1; y += 1; }
+  }
+  return `${y}-${String(m).padStart(2, "0")}`;
+}
+
 const state = {
   page: "dashboard",
-  month: new Date().toISOString().slice(0, 7),
+  month: localIsoToday().slice(0, 7),
+  monthInitialized: false,
   dateMode: "cycle",
   dateFrom: "",
   dateTo: "",
@@ -957,6 +974,16 @@ async function loadAll() {
       return;
     }
     showWorkspaceShell();
+
+    // On initial app load, resolve the active billing cycle using the saved payday/month_start_day
+    if (!state.monthInitialized) {
+      const initialSettings = await api("/api/settings").catch(() => null);
+      if (initialSettings) state.settings = initialSettings;
+      if (state.dateMode === "cycle") {
+        state.month = cycleMonthForDate(localIsoToday(), state.settings?.month_start_day || 1);
+      }
+      state.monthInitialized = true;
+    }
 
     const q = new URLSearchParams();
     const txq = new URLSearchParams();
@@ -3147,7 +3174,7 @@ function openAddTxModal() {
           }),
         });
         closeActionDialog();
-        state.month = f.date.value.slice(0, 7);
+        state.month = cycleMonthForDate(f.date.value, state.settings?.month_start_day || 1);
         toast(t("tx.saved"));
         await loadAll();
       } catch (err) { toast(err.message); }
@@ -3167,7 +3194,7 @@ async function jumpToTransaction(txId) {
     const hit = (resp.transactions || []).find(x => x.id === txId);
     if (hit) {
       state.dateMode = "cycle";
-      state.month = (hit.booked_at || state.month).slice(0, 7);
+      state.month = cycleMonthForDate(hit.booked_at || localIsoToday(), state.settings?.month_start_day || 1);
       state.account = "all";
       state.page = "transactions";
       await loadAll();
@@ -3666,6 +3693,7 @@ function bindEvents() {
           try {
             await api("/api/settings", { method: "PUT", body: JSON.stringify({ month_start_day: day }) });
             state.dateMode = "cycle";
+            state.month = cycleMonthForDate(localIsoToday(), day);
             closeActionDialog();
             toast(`Cycle start day set to ${day}`);
             await loadAll();
@@ -4718,7 +4746,12 @@ function bindEvents() {
   if (wsForm) wsForm.onsubmit = async e => {
     e.preventDefault();
     try {
-      await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: wsForm.elements.base.value.toUpperCase(), month_start_day: Number(wsForm.elements.start.value), recurring_tolerance_pct: Number(wsForm.elements.tol.value) }) });
+      const newStartDay = Number(wsForm.elements.start.value);
+      const prevStartDay = Number(state.settings?.month_start_day || 1);
+      await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: wsForm.elements.base.value.toUpperCase(), month_start_day: newStartDay, recurring_tolerance_pct: Number(wsForm.elements.tol.value) }) });
+      if (newStartDay !== prevStartDay && state.dateMode === "cycle") {
+        state.month = cycleMonthForDate(localIsoToday(), newStartDay);
+      }
       localStorage.setItem("finora_prefs_reviewed", "1");
       toast("Preferences saved"); await loadAll();
     } catch (err) { toast(err.message); }
