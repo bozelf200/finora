@@ -399,9 +399,13 @@ pub fn active_eb_sync_targets(conn: &Connection) -> Vec<(String, String, String)
         })
         .unwrap_or_default();
     if targets.is_empty() {
-        // Fallback for any legacy pre-link Enable Banking accounts.
+        // Fallback ONLY for legacy Enable Banking accounts that have no row in `account_external_links`.
         targets = conn
-            .prepare("SELECT id, external_id, name FROM accounts WHERE provider = 'enablebanking' AND is_active = 1")
+            .prepare(
+                "SELECT id, external_id, name FROM accounts
+                 WHERE provider = 'enablebanking' AND is_active = 1
+                   AND id NOT IN (SELECT account_id FROM account_external_links WHERE provider = 'enablebanking')",
+            )
             .ok()
             .and_then(|mut stmt| {
                 stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))

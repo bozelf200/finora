@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.29";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.30";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2770,11 +2770,12 @@ function renderAccounts() {
         ${state.accountsList.map(a => `<div class="list-row" style="gap:8px;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px">
             <input class="input" data-acct-name="${esc(a.id)}" value="${esc(a.name)}" style="height:32px;padding:0 10px;flex:1;min-width:110px">
-            <span class="tag ${a.is_active ? "" : "warn"}">${esc(a.provider)}${a.is_active ? "" : " · archived"}</span>
+            <span class="tag ${!a.is_active || a.sync_paused ? "warn" : ""}" data-no-i18n>${esc(a.provider)}${!a.is_active ? " · archived" : (a.sync_paused ? ` · ${t("conn.sync_paused_tag")}` : "")}</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="ctl sm" data-acct-save="${esc(a.id)}" type="button">Save</button>
-            ${a.provider === "enablebanking" && a.is_active ? `<button class="ctl sm" data-acct-sync="${esc(a.id)}" type="button">Sync</button>` : ""}
+            ${a.provider === "enablebanking" && a.is_active && !a.sync_paused ? `<button class="ctl sm" data-acct-sync="${esc(a.id)}" type="button">Sync</button>` : ""}
+            ${a.provider === "enablebanking" && a.is_active ? `<button class="ctl sm ghost" data-acct-pause="${esc(a.id)}" data-pause-next="${a.sync_paused ? "0" : "1"}" type="button" data-no-i18n>${esc(a.sync_paused ? t("conn.resume_sync") : t("conn.pause_sync"))}</button>` : ""}
             <button class="ctl sm ghost" data-acct-archive="${esc(a.id)}" data-acct-next="${a.is_active ? "0" : "1"}" type="button">${a.is_active ? "Archive" : "Restore"}</button>
           </div>
         </div>`).join("")}
@@ -5832,6 +5833,20 @@ function bindEvents() {
         const inp = document.querySelector(`[data-acct-name="${CSS.escape(id)}"]`);
         await api(`/api/accounts/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ name: inp.value }) });
         toast("Account renamed");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+  document.querySelectorAll("[data-acct-pause]").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        const id = btn.dataset.acctPause;
+        const paused = btn.dataset.pauseNext === "1";
+        await api(`/api/accounts/${encodeURIComponent(id)}/sync-pause`, {
+          method: "PUT",
+          body: JSON.stringify({ paused }),
+        });
+        toast(paused ? t("conn.paused_toast") : t("conn.resumed_toast"));
         await loadAll();
       } catch (err) { toast(err.message); }
     };

@@ -132,6 +132,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/accounts/:id", put(rename_account))
         .route("/accounts/:id/archive", post(archive_account))
         .route("/accounts/:id/sync", post(sync_single_account))
+        .route("/accounts/:id/sync-pause", put(set_account_sync_pause))
         // Transfers & Refunds (generic symmetry matching — zero bank hacks)
         .route("/transfers/candidates", get(transfer_candidates))
         .route("/transfers/confirm", post(confirm_transfer))
@@ -3123,7 +3124,11 @@ async fn list_reimbursement_purchases(
 async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
     let conn = state.conn()?;
     let mut stmt = conn.prepare(
-        "SELECT a.id, a.provider, a.external_id, a.name, a.currency, a.account_type, a.is_active, COUNT(t.id) AS tx_count
+        "SELECT a.id, a.provider, a.external_id, a.name, a.currency, a.account_type, a.is_active, COUNT(t.id) AS tx_count,
+                EXISTS (
+                    SELECT 1 FROM account_external_links l
+                    WHERE l.account_id = a.id AND l.provider = 'enablebanking' AND l.is_active = 0
+                ) AS sync_paused
          FROM accounts a
          LEFT JOIN transactions t ON t.account_id = a.id
          GROUP BY a.id
@@ -3140,6 +3145,7 @@ async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec
                 "account_type": r.get::<_, String>(5)?,
                 "is_active": r.get::<_, i64>(6)? != 0,
                 "transaction_count": r.get::<_, i64>(7)?,
+                "sync_paused": r.get::<_, i64>(8)? != 0,
             }))
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -3244,6 +3250,45 @@ async fn archive_account(
     Ok(Json(json!({ "id": id, "is_active": active })))
 }
 
+#[derive(Deserialize)]
+struct SyncPauseInput {
+    paused: bool,
+}
+
+async fn set_account_sync_pause(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(p): Json<SyncPauseInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let acct: Option<(String, String)> = conn
+        .query_row(
+            "SELECT provider, external_id FROM accounts WHERE id = ?1",
+            [&id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok();
+    let Some((provider, ext_id)) = acct else {
+        return Err(AppError::not_found("Account not found"));
+    };
+    if provider != "enablebanking" {
+        return Err(AppError::bad_request("Only synced Enable Banking accounts support pausing sync"));
+    }
+    let next_active = if p.paused { 0_i64 } else { 1_i64 };
+    let updated = conn.execute(
+        "UPDATE account_external_links SET is_active = ?1 WHERE provider = 'enablebanking' AND account_id = ?2",
+        params![next_active, id],
+    )?;
+    if updated == 0 {
+        conn.execute(
+            "INSERT INTO account_external_links(provider, external_uid, account_id, is_active)
+             VALUES ('enablebanking', ?1, ?2, ?3)",
+            params![ext_id, id, next_active],
+        )?;
+    }
+    Ok(Json(json!({ "id": id, "sync_paused": p.paused })))
+}
+
 async fn sync_single_account(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -3251,6 +3296,16 @@ async fn sync_single_account(
 ) -> AppResult<Json<Value>> {
     let (provider, uid, name, creds) = {
         let conn = state.conn()?;
+        let is_paused: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM account_external_links WHERE provider = 'enablebanking' AND account_id = ?1 AND is_active = 0",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if is_paused > 0 {
+            return Err(AppError::bad_request("Sync is paused for this account. Resume it in Connections to sync."));
+        }
         // Resolve mapped Enable Banking UID first, falling back to legacy account row.
         let linked: Option<(String, String)> = conn
             .query_row(
