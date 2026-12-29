@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.14";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.15";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -245,6 +245,11 @@ const fmtQty = q => {
   const n = Number(q || 0);
   if (!Number.isFinite(n)) return "0";
   return n.toFixed(2).replace(/\.?0+$/, "");
+};
+const fmtMonthShort = ym => {
+  const [y, m] = String(ym || "").split("-").map(Number);
+  if (!y || !m) return String(ym || "");
+  return new Date(y, m - 1, 1).toLocaleDateString(getDateLocale(), { month: "short" });
 };
 const catById = id => state.categories.find(c => c.id === id) || { id, name: id, color: "#64748b", monthly_budget: 0, is_system: false };
 
@@ -2089,7 +2094,7 @@ function renderMonthlyTrendSvg(trend) {
       const cx = PL + slot * i + slot / 2;
       const ih = Math.max(0, yZero - yOf(t.income));
       const sh = Math.max(0, yZero - yOf(t.spend));
-      const label = trend.length > 8 ? t.month.slice(5) : t.month.slice(2);
+      const label = fmtMonthShort(t.month);
       return `<g class="chart-bar-hit" data-an-month="${esc(t.month)}" data-an-inc="${t.income}" data-an-sp="${t.spend}" data-an-net="${t.net}">
         <rect x="${(cx - slot / 2).toFixed(1)}" y="${PT}" width="${slot.toFixed(1)}" height="${ph}" fill="transparent"/>
         <rect x="${(cx - bw - 1.5).toFixed(1)}" y="${yOf(t.income).toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(ih > 0 ? 2 : 0, ih).toFixed(1)}" rx="3" fill="#0e7c5a"/>
@@ -3441,7 +3446,7 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
         const ym = String(tx.booked_at || "").slice(0, 7);
         if (mTotals.has(ym)) mTotals.set(ym, mTotals.get(ym) + Math.abs(Number(dispAmt || 0)));
       }
-      const series = trendMonths.map(m => ({ label: m, monthShort: trendMonths.length > 8 ? m.slice(5) : m.slice(2), spend: Math.round(mTotals.get(m) * 100) / 100 }));
+      const series = trendMonths.map(m => ({ label: m, monthShort: fmtMonthShort(m), spend: Math.round(mTotals.get(m) * 100) / 100 }));
       const catColor = (state.analytics?.category_breakdown || []).find(c => c.id === categoryId)?.color || catById(categoryId)?.color || "var(--accent-fill)";
       catTrendHtml = `<div style="margin:0 0 12px;padding:10px 12px;border:1px solid var(--line-soft);border-radius:10px;background:var(--bg)">
         <div class="chart-wrap">
