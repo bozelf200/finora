@@ -195,7 +195,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
         },
         McpToolInfo {
             name: "list_external_assets".into(),
-            description: "List all assets currently stored in the isolated external_assets table (tagged source='external').".into(),
+            description: "List assets stored in the isolated external_assets table grouped by external account (tagged source='external').".into(),
             category: "External".into(),
             requires_raw: false,
             requires_write: false,
@@ -267,7 +267,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
         },
         McpToolInfo {
             name: "clear_external_assets".into(),
-            description: "Clear rows from external_assets (optionally filtered by source_label, supports dry_run). Never touches native bank or broker tables.".into(),
+            description: "Clear rows from external_assets (optionally filtered by source_label and/or account_name, supports dry_run) and prune empty external accounts.".into(),
             category: "External".into(),
             requires_raw: false,
             requires_write: false,
@@ -498,11 +498,12 @@ fn tool_definitions_json(allow_raw: bool, allow_write: bool, allow_external_asse
         }));
         defs.push(json!({
             "name": "clear_external_assets",
-            "description": "Clears rows from the isolated external_assets table only (never modifies native bank, eToro, or transaction tables). Supports dry_run=true and optional source_label filter.",
+            "description": "Clears rows from the isolated external_assets table only (never modifies native bank, eToro, or transaction tables) and removes matching empty external account rows. Supports dry_run=true and optional source_label/account_name filters.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "source_label": { "type": "string", "description": "Optional source_label to clear; omit to clear all external assets." },
+                    "account_name": { "type": "string", "description": "Optional account_name to clear only one external account." },
                     "dry_run": { "type": "boolean" }
                 },
                 "additionalProperties": false
@@ -1832,73 +1833,72 @@ fn tool_list_accounts(conn: &Connection) -> AppResult<Value> {
     }))
 }
 
+pub fn external_account_id(source_label: &str, account_name: &str) -> String {
+    let eff = if account_name.trim().is_empty() {
+        source_label.trim()
+    } else {
+        account_name.trim()
+    };
+    format!("ext-{}", crate::db::stable_slug(&format!("{} {}", source_label.trim(), eff), "acc"))
+}
+
 pub fn query_external_assets_json(conn: &Connection, source_label: Option<&str>) -> AppResult<Value> {
+    query_external_assets_filtered(conn, source_label, None)
+}
+
+pub fn query_external_assets_filtered(
+    conn: &Connection,
+    source_label: Option<&str>,
+    account_name: Option<&str>,
+) -> AppResult<Value> {
     let base: String = conn
         .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
         .unwrap_or_else(|_| "EUR".into());
 
-    let mut stmt = if source_label.is_some() {
-        conn.prepare(
-            "SELECT id, source, source_label, external_key, kind, asset_class, account_name, symbol, name,
-                    quantity, avg_cost, current_price, value, currency, as_of_date, note, updated_at
-             FROM external_assets
-             WHERE source_label = ?1
-             ORDER BY source_label ASC, kind ASC, name ASC",
-        )?
-    } else {
-        conn.prepare(
-            "SELECT id, source, source_label, external_key, kind, asset_class, account_name, symbol, name,
-                    quantity, avg_cost, current_price, value, currency, as_of_date, note, updated_at
-             FROM external_assets
-             ORDER BY source_label ASC, kind ASC, name ASC",
-        )?
-    };
+    let mut stmt = conn.prepare(
+        "SELECT id, source, source_label, external_key, kind, asset_class, account_name, symbol, name,
+                quantity, avg_cost, current_price, value, currency, as_of_date, note, updated_at
+         FROM external_assets
+         WHERE (?1 IS NULL OR source_label = ?1)
+           AND (?2 IS NULL OR (CASE WHEN trim(account_name) = '' THEN source_label ELSE account_name END) = ?2)
+         ORDER BY source_label ASC, account_name ASC, kind ASC, name ASC",
+    )?;
 
     let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
         let kind: String = r.get(4)?;
+        let src_lbl: String = r.get(2)?;
+        let raw_acct: String = r.get(6)?;
+        let acct_eff = if raw_acct.trim().is_empty() { src_lbl.clone() } else { raw_acct };
+        let acct_id = external_account_id(&src_lbl, &acct_eff);
         let qty: f64 = r.get(9)?;
         let price: f64 = r.get(11)?;
         let val: f64 = r.get(12)?;
         let cur: String = r.get(13)?;
         let fx = latest_fx_rate(conn, &cur, &base);
         let eff_orig = match kind.as_str() {
-            "cash" => {
-                if val != 0.0 {
-                    val
-                } else {
-                    qty * price
-                }
-            }
-            "liability" => {
-                if val != 0.0 {
-                    val.abs()
-                } else {
-                    (qty * price).abs()
-                }
-            }
-            _ => {
-                if price > 0.0 && qty > 0.0 {
-                    qty * price
-                } else {
-                    val
-                }
-            }
+            "cash" => if val != 0.0 { val } else { qty * price },
+            "liability" => if val != 0.0 { val.abs() } else { (qty * price).abs() },
+            _ => if price > 0.0 && qty > 0.0 { qty * price } else { val },
         };
+        let signed_base = if kind == "liability" { -(eff_orig * fx) } else { eff_orig * fx };
         Ok(json!({
             "id": r.get::<_, i64>(0)?,
             "source": r.get::<_, String>(1)?,
-            "source_label": r.get::<_, String>(2)?,
+            "source_label": src_lbl,
+            "account_id": acct_id,
             "external_key": r.get::<_, String>(3)?,
             "kind": kind,
             "asset_class": r.get::<_, String>(5)?,
-            "account_name": r.get::<_, String>(6)?,
+            "account_name": acct_eff,
             "symbol": r.get::<_, String>(7)?,
             "name": r.get::<_, String>(8)?,
             "quantity": qty,
             "avg_cost": r.get::<_, f64>(10)?,
             "current_price": price,
             "value": val,
+            "value_orig": (eff_orig * 100.0).round() / 100.0,
             "value_base": (eff_orig * fx * 100.0).round() / 100.0,
+            "signed_value_base": (signed_base * 100.0).round() / 100.0,
             "fx_rate_to_base": fx,
             "currency": cur,
             "as_of_date": r.get::<_, String>(14)?,
@@ -1907,24 +1907,46 @@ pub fn query_external_assets_json(conn: &Connection, source_label: Option<&str>)
         }))
     };
 
-    let items: Vec<Value> = if let Some(lbl) = source_label {
-        stmt.query_map(params![lbl], map_row)?
-            .collect::<Result<_, _>>()?
-    } else {
-        stmt.query_map([], map_row)?.collect::<Result<_, _>>()?
-    };
+    let items: Vec<Value> = stmt
+        .query_map(params![source_label, account_name], map_row)?
+        .collect::<Result<_, _>>()?;
 
     let mut label_set = std::collections::BTreeSet::new();
+    let mut grouped: std::collections::BTreeMap<(String, String), (String, String, f64, Vec<Value>)> =
+        std::collections::BTreeMap::new();
     for item in &items {
-        if let Some(lbl) = item.get("source_label").and_then(|v| v.as_str()) {
-            label_set.insert(lbl.to_string());
-        }
+        let lbl = item.get("source_label").and_then(|v| v.as_str()).unwrap_or("External AI").to_string();
+        let acct = item.get("account_name").and_then(|v| v.as_str()).unwrap_or(&lbl).to_string();
+        let acct_id = item.get("account_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let cur = item.get("currency").and_then(|v| v.as_str()).unwrap_or(&base).to_string();
+        let sbase = item.get("signed_value_base").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        label_set.insert(lbl.clone());
+        let entry = grouped.entry((lbl, acct)).or_insert_with(|| (acct_id, cur, 0.0, Vec::new()));
+        entry.2 += sbase;
+        entry.3.push(item.clone());
     }
+
+    let accounts: Vec<Value> = grouped
+        .into_iter()
+        .map(|((lbl, acct), (acct_id, cur, total_base, acct_items))| {
+            json!({
+                "account_id": acct_id,
+                "source_label": lbl,
+                "account_name": acct,
+                "currency": cur,
+                "item_count": acct_items.len(),
+                "total_value_base": (total_base * 100.0).round() / 100.0,
+                "items": acct_items,
+            })
+        })
+        .collect();
 
     Ok(json!({
         "base_currency": base,
         "count": items.len(),
+        "account_count": accounts.len(),
         "source_labels": label_set.into_iter().collect::<Vec<_>>(),
+        "accounts": accounts,
         "items": items,
     }))
 }
@@ -2128,6 +2150,18 @@ fn tool_import_external_assets(conn: &Connection, args: &Value) -> AppResult<Val
         };
 
         if !dry_run {
+            let eff_acct_name = if item.account_name.trim().is_empty() {
+                source_label.as_str()
+            } else {
+                item.account_name.trim()
+            };
+            let acct_id = external_account_id(&source_label, eff_acct_name);
+            let acct_type = if item.kind == "cash" { "cash" } else { "investment" };
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency, account_type, is_active)
+                 VALUES (?1, 'external', ?1, ?2, ?3, ?4, 1)",
+                params![acct_id, eff_acct_name, item.currency, acct_type],
+            );
             conn.execute(
                 "INSERT INTO external_assets(
                     source, source_label, external_key, kind, asset_class, account_name,
@@ -2158,7 +2192,7 @@ fn tool_import_external_assets(conn: &Connection, args: &Value) -> AppResult<Val
                     item.external_key,
                     item.kind,
                     item.asset_class,
-                    item.account_name,
+                    eff_acct_name,
                     item.symbol,
                     item.name,
                     item.quantity,
@@ -2198,9 +2232,64 @@ fn tool_import_external_assets(conn: &Connection, args: &Value) -> AppResult<Val
     }))
 }
 
+pub fn delete_external_assets_filtered(
+    conn: &Connection,
+    source_label: Option<&str>,
+    account_name: Option<&str>,
+) -> AppResult<usize> {
+    let deleted = conn.execute(
+        "DELETE FROM external_assets
+         WHERE (?1 IS NULL OR source_label = ?1)
+           AND (?2 IS NULL OR (CASE WHEN trim(account_name) = '' THEN source_label ELSE account_name END) = ?2)",
+        params![source_label, account_name],
+    )?;
+    if let (Some(lbl), Some(acct)) = (source_label, account_name) {
+        let aid = external_account_id(lbl, acct);
+        let remaining: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM external_assets WHERE source_label = ?1 AND (CASE WHEN trim(account_name) = '' THEN source_label ELSE account_name END) = ?2",
+                params![lbl, acct],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if remaining == 0 {
+            let _ = conn.execute("DELETE FROM accounts WHERE id = ?1 AND provider = 'external'", [aid]);
+        }
+    } else if source_label.is_none() && account_name.is_none() {
+        let _ = conn.execute("DELETE FROM accounts WHERE provider = 'external'", []);
+    } else {
+        let mut active_ids = std::collections::HashSet::new();
+        if let Ok(mut st) = conn.prepare("SELECT DISTINCT source_label, account_name FROM external_assets") {
+            if let Ok(iter) = st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+                for (l, a) in iter.flatten() {
+                    active_ids.insert(external_account_id(&l, &a));
+                }
+            }
+        }
+        let mut all_ext = Vec::new();
+        if let Ok(mut st) = conn.prepare("SELECT id FROM accounts WHERE provider = 'external'") {
+            if let Ok(iter) = st.query_map([], |r| r.get::<_, String>(0)) {
+                all_ext = iter.flatten().collect();
+            }
+        }
+        for aid in all_ext {
+            if !active_ids.contains(&aid) {
+                let _ = conn.execute("DELETE FROM accounts WHERE id = ?1 AND provider = 'external'", [aid]);
+            }
+        }
+    }
+    let _ = record_net_worth_snapshot(conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(deleted)
+}
+
 fn tool_clear_external_assets(conn: &Connection, args: &Value) -> AppResult<Value> {
     let source_label = args
         .get("source_label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let account_name = args
+        .get("account_name")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty());
@@ -2209,32 +2298,24 @@ fn tool_clear_external_assets(conn: &Connection, args: &Value) -> AppResult<Valu
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let matched: i64 = match source_label {
-        Some(lbl) => conn.query_row(
-            "SELECT COUNT(*) FROM external_assets WHERE source_label = ?1",
-            params![lbl],
-            |r| r.get(0),
-        )?,
-        None => conn.query_row("SELECT COUNT(*) FROM external_assets", [], |r| r.get(0))?,
-    };
+    let matched: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM external_assets
+         WHERE (?1 IS NULL OR source_label = ?1)
+           AND (?2 IS NULL OR (CASE WHEN trim(account_name) = '' THEN source_label ELSE account_name END) = ?2)",
+        params![source_label, account_name],
+        |r| r.get(0),
+    )?;
 
     let cleared = if dry_run {
         0
     } else {
-        let n = match source_label {
-            Some(lbl) => conn.execute(
-                "DELETE FROM external_assets WHERE source_label = ?1",
-                params![lbl],
-            )?,
-            None => conn.execute("DELETE FROM external_assets", [])?,
-        };
-        let _ = record_net_worth_snapshot(conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
-        n as i64
+        delete_external_assets_filtered(conn, source_label, account_name)? as i64
     };
 
     Ok(json!({
         "dry_run": dry_run,
         "source_label": source_label,
+        "account_name": account_name,
         "matched_count": matched,
         "cleared_count": cleared,
     }))

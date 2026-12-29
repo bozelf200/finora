@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.6";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.7";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -114,6 +114,7 @@ const state = {
   mcpStatus: { enabled: false, running: false, port: 17422, url: "http://127.0.0.1:17422/mcp", token_configured: false, token_prefix: "", allow_raw_transactions: false, allow_write: false, allow_external_assets: false, external_asset_count: 0, is_lan_listener: false, tools: [] },
   mcpNewToken: "",
   mcpBlockedRemote: false,
+  externalAssetsData: { count: 0, account_count: 0, accounts: [], items: [] },
   settings: { base_currency: "EUR", month_start_day: 1, recurring_tolerance_pct: 10 },
   credentials: [],
   accountsList: [],
@@ -1055,7 +1056,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules,
-      transfers, refunds, events, goalsData, receivablesData, wealth, tax, mcpStatus, settings,
+      transfers, refunds, events, goalsData, receivablesData, wealth, tax, mcpStatus, externalAssetsData, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -1073,6 +1074,7 @@ async function loadAll() {
       api("/api/wealth"),
       api(`/api/wealth/tax-summary?year=${state.taxYear}`),
       api("/api/mcp/status").catch(err => (err.status === 403 ? { __blocked: true } : state.mcpStatus)),
+      api("/api/mcp/external-assets").catch(() => ({ count: 0, account_count: 0, accounts: [], items: [] })),
       api("/api/settings"),
       api("/api/credentials"),
       api("/api/accounts"),
@@ -1088,6 +1090,7 @@ async function loadAll() {
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, receivablesData, wealth, tax, settings,
+      externalAssetsData: externalAssetsData || { count: 0, account_count: 0, accounts: [], items: [] },
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
       syncConflicts: syncConflictsResp?.conflicts || [],
       accessLog, integrations, pendingBankAccounts,
@@ -2814,12 +2817,46 @@ function renderMcpSettings() {
             <label class="switch"><input type="checkbox" id="mcp-external-toggle" ${m.allow_external_assets ? "checked" : ""}> <span data-no-i18n>${esc(t("mcp.ext_toggle"))}</span> <span class="tx-sub" style="margin-left:6px" data-no-i18n>${esc(t("mcp.ext_hint"))}</span></label>
           </div>
 
-          <div class="list-row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft);gap:10px;flex-wrap:wrap;border-bottom:0">
-            <div style="flex:1;min-width:200px">
-              <strong data-no-i18n>${esc(t("mcp.ext_title"))} <span class="tag" style="margin-left:6px;${Number(m.external_asset_count || 0) > 0 ? "background:rgba(29,78,216,0.1);color:var(--cobalt)" : ""}">${esc(t("mcp.ext_count", { n: Number(m.external_asset_count || 0) }))}</span></strong>
-              <div class="tx-sub" data-no-i18n>${t("mcp.ext_desc")}</div>
+          <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft)">
+            <div class="list-row" style="padding:0 0 8px;border-bottom:0;gap:10px;flex-wrap:wrap">
+              <div style="flex:1;min-width:200px">
+                <strong data-no-i18n>${esc(t("mcp.ext_title"))} <span class="tag" style="margin-left:6px;${Number(m.external_asset_count || 0) > 0 ? "background:rgba(29,78,216,0.1);color:var(--cobalt)" : ""}">${esc(t("mcp.ext_acct_count", { a: Number((state.externalAssetsData?.accounts || []).length), n: Number(m.external_asset_count || 0) }))}</span></strong>
+                <div class="tx-sub" data-no-i18n>${t("mcp.ext_desc")}</div>
+              </div>
+              <button class="ctl sm danger" type="button" id="btn-mcp-clear-ext" data-no-i18n ${Number(m.external_asset_count || 0) === 0 ? "disabled" : ""}>${esc(t("mcp.ext_clear"))}</button>
             </div>
-            <button class="ctl sm danger" type="button" id="btn-mcp-clear-ext" data-no-i18n ${Number(m.external_asset_count || 0) === 0 ? "disabled" : ""}>${esc(t("mcp.ext_clear"))}</button>
+            ${(() => {
+              const extAccts = state.externalAssetsData?.accounts || [];
+              if (!extAccts.length) return `<div class="tx-sub" style="padding:4px 0" data-no-i18n>${esc(t("mcp.ext_items_empty"))}</div>`;
+              return `<div class="stack" style="gap:8px;margin-top:6px">
+                ${extAccts.map(acc => `<details class="settings-adv" style="margin:0">
+                  <summary style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+                    <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
+                      <strong>${esc(acc.account_name)}</strong>
+                      <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)">external</span>
+                      <span class="tx-sub">${esc(acc.source_label)} · ${acc.item_count}</span>
+                    </span>
+                    <span style="display:inline-flex;align-items:center;gap:10px">
+                      <strong class="num">${fmt(acc.total_value_base, false, state.externalAssetsData?.base_currency || "EUR")}</strong>
+                      <button type="button" class="ctl sm danger" data-del-ext-acct="${esc(acc.account_name)}" data-del-ext-lbl="${esc(acc.source_label)}" data-del-ext-n="${acc.item_count}" data-no-i18n>${esc(t("mcp.ext_del_acct"))}</button>
+                    </span>
+                  </summary>
+                  <div class="settings-adv-body" style="padding-top:8px">
+                    ${(acc.items || []).map(it => `<div class="list-row" style="padding:6px 0">
+                      <div>
+                        <strong>${esc(it.symbol ? `${it.symbol} · ${it.name}` : it.name)}</strong>
+                        <span class="tag" style="margin-left:6px">${esc(it.kind)}</span>
+                        <div class="tx-sub">${esc(it.as_of_date || "—")} · ${esc(it.asset_class)}${it.quantity && it.quantity !== 1 ? ` · ${fmtQty(it.quantity)} sh` : ""}${it.note ? ` · ${esc(it.note)}` : ""}</div>
+                      </div>
+                      <div style="text-align:right">
+                        <strong class="num">${it.kind === "liability" ? "−" : ""}${fmt(it.value_base, false, state.externalAssetsData?.base_currency || "EUR")}</strong>
+                        ${it.currency && it.currency !== (state.externalAssetsData?.base_currency || "EUR") ? `<div class="tx-sub num">${fmt(it.value_orig ?? it.value, false, it.currency)}</div>` : ""}
+                      </div>
+                    </div>`).join("")}
+                  </div>
+                </details>`).join("")}
+              </div>`;
+            })()}
           </div>
 
           <details class="auth-adv" style="margin-top:14px">
@@ -4714,6 +4751,29 @@ function bindEvents() {
       },
     });
   };
+  document.querySelectorAll("[data-del-ext-acct]").forEach(btn => {
+    btn.onclick = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      const acct = btn.dataset.delExtAcct;
+      const lbl = btn.dataset.delExtLbl;
+      const n = Number(btn.dataset.delExtN || 0);
+      openConfirmDialog({
+        title: t("mcp.ext_del_acct_title"),
+        message: t("mcp.ext_del_acct_confirm", { acct, lbl, n }),
+        confirmLabel: t("mcp.ext_del_acct"),
+        danger: true,
+        onConfirm: async () => {
+          try {
+            const q = new URLSearchParams({ source_label: lbl, account_name: acct });
+            const res = await api(`/api/mcp/external-assets?${q}`, { method: "DELETE" });
+            toast(t("mcp.ext_cleared", { n: res.cleared ?? n }));
+            await loadAll();
+          } catch (err) { toast(err.message); }
+        },
+      });
+    };
+  });
 
   const btnMcpRotate = document.getElementById("btn-mcp-rotate");
   if (btnMcpRotate) btnMcpRotate.onclick = () => {

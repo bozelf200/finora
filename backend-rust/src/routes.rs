@@ -3858,8 +3858,9 @@ async fn list_mcp_external_assets(
         ));
     }
     let conn = state.conn()?;
-    let label = q.get("source_label").map(|s| s.as_str()).unwrap_or("");
-    let res = crate::mcp::query_external_assets_json(&conn, if label.trim().is_empty() { None } else { Some(label.trim()) })?;
+    let label = q.get("source_label").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let acct = q.get("account_name").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let res = crate::mcp::query_external_assets_filtered(&conn, label, acct)?;
     Ok(Json(res))
 }
 
@@ -3873,13 +3874,10 @@ async fn clear_mcp_external_assets(
         ));
     }
     let conn = state.conn()?;
-    let label = q.get("source_label").map(|s| s.as_str()).filter(|s| !s.trim().is_empty());
-    let deleted = match label {
-        Some(lbl) => conn.execute("DELETE FROM external_assets WHERE source_label = ?1", params![lbl.trim()])?,
-        None => conn.execute("DELETE FROM external_assets", [])?,
-    };
-    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
-    Ok(Json(json!({ "cleared": deleted, "source_label": label })))
+    let label = q.get("source_label").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let acct = q.get("account_name").map(|s| s.trim()).filter(|s| !s.is_empty());
+    let deleted = crate::mcp::delete_external_assets_filtered(&conn, label, acct)?;
+    Ok(Json(json!({ "cleared": deleted, "source_label": label, "account_name": acct })))
 }
 
 async fn rotate_mcp_token(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
