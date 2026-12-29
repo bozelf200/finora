@@ -2820,10 +2820,13 @@ function renderMcpSettings() {
           <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft)">
             <div class="list-row" style="padding:0 0 8px;border-bottom:0;gap:10px;flex-wrap:wrap">
               <div style="flex:1;min-width:200px">
-                <strong data-no-i18n>${esc(t("mcp.ext_title"))} <span class="tag" style="margin-left:6px;${Number(m.external_asset_count || 0) > 0 ? "background:rgba(29,78,216,0.1);color:var(--cobalt)" : ""}">${esc(t("mcp.ext_acct_count", { a: Number((state.externalAssetsData?.accounts || []).length), n: Number(m.external_asset_count || 0) }))}</span></strong>
+                <strong data-no-i18n>${esc(t("mcp.ext_title"))} <span class="tag" style="margin-left:6px;${Number(state.externalAssetsData?.count ?? m.external_asset_count ?? 0) > 0 ? "background:rgba(29,78,216,0.1);color:var(--cobalt)" : ""}">${esc(t("mcp.ext_acct_count", { a: Number((state.externalAssetsData?.accounts || []).length), n: Number(state.externalAssetsData?.count ?? m.external_asset_count ?? 0) }))}</span></strong>
                 <div class="tx-sub" data-no-i18n>${t("mcp.ext_desc")}</div>
               </div>
-              <button class="ctl sm danger" type="button" id="btn-mcp-clear-ext" data-no-i18n ${Number(m.external_asset_count || 0) === 0 ? "disabled" : ""}>${esc(t("mcp.ext_clear"))}</button>
+              <div class="u-row-wrap">
+                <button class="ctl sm" type="button" id="btn-mcp-refresh-ext" data-no-i18n>${esc(t("topbar.apply") === "应用" ? "刷新" : (t("topbar.apply") === "Toepassen" ? "Vernieuwen" : "Refresh"))}</button>
+                <button class="ctl sm danger" type="button" id="btn-mcp-clear-ext" data-no-i18n ${Number(state.externalAssetsData?.count ?? m.external_asset_count ?? 0) === 0 ? "disabled" : ""}>${esc(t("mcp.ext_clear"))}</button>
+              </div>
             </div>
             ${(() => {
               const extAccts = state.externalAssetsData?.accounts || [];
@@ -3762,7 +3765,22 @@ function openTxDrawer(id) {
 }
 
 function bindEvents() {
-  document.querySelectorAll("[data-nav]").forEach(b => { b.onclick = () => { state.page = b.dataset.nav; render(); }; });
+  document.querySelectorAll("[data-nav]").forEach(b => {
+    b.onclick = () => {
+      state.page = b.dataset.nav;
+      render();
+      if (state.page === "mcpSettings" && !state.mcpBlockedRemote) {
+        Promise.all([
+          api("/api/mcp/status").catch(() => null),
+          api("/api/mcp/external-assets").catch(() => null),
+        ]).then(([ms, ext]) => {
+          if (ms) state.mcpStatus = ms;
+          if (ext) state.externalAssetsData = ext;
+          if (state.page === "mcpSettings") render();
+        });
+      }
+    };
+  });
   document.querySelectorAll("[data-recf]").forEach(b => { b.onclick = () => { state.recFilter = b.dataset.recf; render(); }; });
   const addRecBtn = document.getElementById("add-rec-btn");
   if (addRecBtn) addRecBtn.onclick = openAddReceivableModal;
@@ -4733,6 +4751,18 @@ function bindEvents() {
   if (mcpWrite) mcpWrite.onchange = saveMcpPerms;
   if (mcpExternal) mcpExternal.onchange = saveMcpPerms;
 
+  const btnMcpRefreshExt = document.getElementById("btn-mcp-refresh-ext");
+  if (btnMcpRefreshExt) btnMcpRefreshExt.onclick = async () => {
+    try {
+      const [ms, ext] = await Promise.all([
+        api("/api/mcp/status"),
+        api("/api/mcp/external-assets"),
+      ]);
+      state.mcpStatus = ms;
+      state.externalAssetsData = ext || { count: 0, account_count: 0, accounts: [], items: [] };
+      render();
+    } catch (err) { toast(err.message); }
+  };
   const btnMcpClearExt = document.getElementById("btn-mcp-clear-ext");
   if (btnMcpClearExt) btnMcpClearExt.onclick = () => {
     const n = Number(state.mcpStatus?.external_asset_count || 0);
