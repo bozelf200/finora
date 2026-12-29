@@ -205,6 +205,27 @@ function workspaceOf(p) {
 }
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+function extractTxTime(tx) {
+  const booked = String(tx?.booked_at || "");
+  const bm = booked.match(/[T\s]([01]\d|2[0-3]):([0-5]\d)/);
+  if (bm) return `${bm[1]}:${bm[2]}`;
+  const desc = String(tx?.description || "");
+  if (!desc) return "";
+  const m1 = desc.match(/\b\d{2}-\d{2}-\d{4}\s+([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b/);
+  if (m1) return `${m1[1]}:${m1[2]}`;
+  const m2 = desc.match(/\b\d{4}-\d{2}-\d{2}[T\s]([01]\d|2[0-3]):([0-5]\d)(?::[0-5]\d)?\b/);
+  if (m2) return `${m2[1]}:${m2[2]}`;
+  const m3 = desc.match(/(?:tijd|time|um|om|at)\s*:?\s*([01]\d|2[0-3]):([0-5]\d)/i);
+  if (m3) return `${m3[1]}:${m3[2]}`;
+  return "";
+}
+function renderTxDateCell(tx) {
+  const datePart = String(tx?.booked_at || "").slice(0, 10);
+  const timePart = extractTxTime(tx);
+  return timePart
+    ? `<div>${esc(datePart)}</div><div class="tx-time num">${esc(timePart)}</div>`
+    : esc(datePart);
+}
 const fmtRaw = (n, sign = false, cur = "EUR") => {
   const sym = { EUR: "€", USD: "$", GBP: "£", CHF: "CHF " }[cur] || `${cur} `;
   const v = Number(n || 0);
@@ -1720,7 +1741,7 @@ function renderDashboard() {
               const cat = catById(tx.category_id);
               const splitTag = tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : "";
               return `<tr class="clickable" data-open-tx="${tx.id}">
-                <td class="num tx-sub col-date">${esc(tx.booked_at)}</td>
+                <td class="num tx-sub col-date">${renderTxDateCell(tx)}</td>
                 <td class="col-main"><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}${tx.is_recurring ? " · floor" : ""}</div></td>
                 <td class="col-cat">${splitTag || (tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : `<span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span>`)}</td>
                 <td class="r num col-amt ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
@@ -1800,7 +1821,7 @@ function renderTransactions() {
         <tbody>${rows.map(tx => {
           const cat = catById(tx.category_id);
           return `<tr class="clickable" data-open-tx="${tx.id}">
-            <td class="num tx-sub col-date">${esc(tx.booked_at)}</td>
+            <td class="num tx-sub col-date">${renderTxDateCell(tx)}</td>
             <td class="col-main"><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}</div></td>
             <td class="col-cat"><span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span></td>
             <td class="col-flag">${(() => {
@@ -3435,7 +3456,8 @@ function openTxDrawer(id) {
   if (!tx) return;
   state.activeTxId = id;
   document.getElementById("tx-drawer-title").textContent = tx.merchant_name;
-  document.getElementById("tx-drawer-sub").textContent = `${tx.booked_at} · ${tx.account_name} · ${fmt(tx.amount, true, tx.currency)}`;
+  const txTime = extractTxTime(tx);
+  document.getElementById("tx-drawer-sub").textContent = `${String(tx.booked_at || "").slice(0, 10)}${txTime ? ` ${txTime}` : ""} · ${tx.account_name} · ${fmt(tx.amount, true, tx.currency)}`;
   document.getElementById("tx-note").value = tx.note || "";
   document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   document.getElementById("tx-trip").innerHTML = `<option value="">${esc(t("drawer.no_trip"))}</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
