@@ -151,11 +151,27 @@ fn decode_chunked(data: &[u8]) -> Vec<u8> {
     out
 }
 
-fn parse_http_response(raw: &[u8]) -> Result<(u16, String), String> {
-    let Some(sep) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
-        return Err("Invalid HTTP response".into());
+async fn read_http_response<S: AsyncReadExt + Unpin>(stream: &mut S) -> Result<(u16, String), String> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut tmp = [0u8; 4096];
+    let sep = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        let n = stream
+            .read(&mut tmp)
+            .await
+            .map_err(|e| format!("Read failed: {e}"))?;
+        if n == 0 {
+            return Err("Server closed connection before headers".into());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if buf.len() > 65_536 {
+            return Err("Response headers too large".into());
+        }
     };
-    let head = std::str::from_utf8(&raw[..sep]).map_err(|_| "Invalid HTTP headers")?;
+
+    let head = std::str::from_utf8(&buf[..sep]).map_err(|_| "Invalid HTTP headers")?;
     let mut lines = head.split("\r\n");
     let status_line = lines.next().ok_or("Missing status line")?;
     let status: u16 = status_line
@@ -163,17 +179,54 @@ fn parse_http_response(raw: &[u8]) -> Result<(u16, String), String> {
         .nth(1)
         .and_then(|c| c.parse().ok())
         .ok_or("Invalid HTTP status code")?;
-    let is_chunked = lines.any(|l| {
+
+    let mut content_len: Option<usize> = None;
+    let mut is_chunked = false;
+    for l in lines {
         let low = l.to_lowercase();
-        low.starts_with("transfer-encoding:") && low.contains("chunked")
-    });
-    let body_bytes = &raw[sep + 4..];
-    let decoded = if is_chunked {
-        decode_chunked(body_bytes)
-    } else {
-        body_bytes.to_vec()
-    };
-    Ok((status, String::from_utf8_lossy(&decoded).to_string()))
+        if let Some(val) = low.strip_prefix("content-length:") {
+            content_len = val.trim().parse::<usize>().ok();
+        } else if low.starts_with("transfer-encoding:") && low.contains("chunked") {
+            is_chunked = true;
+        }
+    }
+
+    let body_start = sep + 4;
+    if let Some(cl) = content_len {
+        while buf.len() < body_start + cl {
+            let n = stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| format!("Read body failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let end = (body_start + cl).min(buf.len());
+        return Ok((status, String::from_utf8_lossy(&buf[body_start..end]).to_string()));
+    }
+
+    if is_chunked {
+        loop {
+            if buf[body_start..].windows(5).any(|w| w == b"0\r\n\r\n") {
+                break;
+            }
+            let n = stream
+                .read(&mut tmp)
+                .await
+                .map_err(|e| format!("Read chunk failed: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let decoded = decode_chunked(&buf[body_start..]);
+        return Ok((status, String::from_utf8_lossy(&decoded).to_string()));
+    }
+
+    let _ = stream.read_to_end(&mut buf).await;
+    Ok((status, String::from_utf8_lossy(&buf[body_start..]).to_string()))
 }
 
 pub async fn http_request(
@@ -209,10 +262,10 @@ pub async fn http_request(
         let tcp = TcpStream::connect(&addr)
             .await
             .map_err(|e| format!("Cannot reach {addr}: {e}"))?;
-        let mut resp = Vec::new();
         let mut peer_cert_fp = String::new();
 
-        if is_tls {
+        let (status, text) = if is_tls {
+            #[allow(deprecated)]
             let crypto = Arc::new(rustls::crypto::ring::default_provider());
             let seen_pin = Arc::new(Mutex::new(String::new()));
             let verifier = Arc::new(PinningVerifier {
@@ -244,17 +297,15 @@ pub async fn http_request(
                 .await
                 .map_err(|e| format!("Write failed: {e}"))?;
             tls.flush().await.ok();
-            let _ = tls.read_to_end(&mut resp).await;
+            read_http_response(&mut tls).await?
         } else {
             let mut tcp = tcp;
             tcp.write_all(req.as_bytes())
                 .await
                 .map_err(|e| format!("Write failed: {e}"))?;
             tcp.flush().await.ok();
-            let _ = tcp.read_to_end(&mut resp).await;
-        }
-
-        let (status, text) = parse_http_response(&resp)?;
+            read_http_response(&mut tcp).await?
+        };
         Ok::<MobileHttpResponse, String>(MobileHttpResponse {
             status,
             body: text,
@@ -296,7 +347,7 @@ pub async fn probe_lan_subnet(port: u16) -> Vec<ProbedServer> {
         return Vec::new();
     };
     let [a, b, c, _] = my_ip.octets();
-    let sem = Arc::new(tokio::sync::Semaphore::new(48));
+    let sem = Arc::new(tokio::sync::Semaphore::new(64));
     let mut handles = Vec::with_capacity(254);
     for last in 1u8..=254u8 {
         let ip = Ipv4Addr::new(a, b, c, last);
@@ -307,7 +358,7 @@ pub async fn probe_lan_subnet(port: u16) -> Vec<ProbedServer> {
         handles.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
             let sock_addr = SocketAddr::new(IpAddr::V4(ip), port);
-            if tokio::time::timeout(Duration::from_millis(260), TcpStream::connect(sock_addr))
+            if tokio::time::timeout(Duration::from_millis(450), TcpStream::connect(sock_addr))
                 .await
                 .is_err()
             {
@@ -317,7 +368,7 @@ pub async fn probe_lan_subnet(port: u16) -> Vec<ProbedServer> {
             for is_tls in [true, false] {
                 let scheme = if is_tls { "https" } else { "http" };
                 let base = format!("{scheme}://{ip}:{port}");
-                if let Ok(r) = http_request("GET", &format!("{base}/api/health"), None, None, None, None, 1200).await {
+                if let Ok(r) = http_request("GET", &format!("{base}/api/health"), None, None, None, None, 2000).await {
                     if r.status == 200 {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.body) {
                             if v.get("status").and_then(|x| x.as_str()) == Some("ok") {

@@ -1120,14 +1120,23 @@ function bindMobileEvents(root) {
     mState.scanning = true;
     renderMobileApp();
     try {
-      let list = await invoke("discover_lan_servers").catch(() => []);
-      list = Array.isArray(list) ? list : [];
-      if (list.length === 0) {
-        const probed = await invoke("mobile_probe_lan", { port: 17421 }).catch(() => []);
+      let list = [];
+      try {
+        const probed = await invoke("mobile_probe_lan", { port: 17421 });
         if (Array.isArray(probed) && probed.length > 0) list = probed;
+      } catch (err) {
+        mToast(String(err));
+      }
+      if (list.length === 0) {
+        const mdns = await invoke("discover_lan_servers").catch(() => []);
+        if (Array.isArray(mdns) && mdns.length > 0) list = mdns;
       }
       mState.discovered = list;
-    } catch { mState.discovered = []; }
+      if (list.length > 0) mToast(`Found ${list.length} desktop(s)`);
+    } catch (err) {
+      mState.discovered = [];
+      mToast(String(err));
+    }
     mState.scanning = false;
     renderMobileApp();
   };
