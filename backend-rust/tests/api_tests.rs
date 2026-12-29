@@ -658,3 +658,26 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
     let cfg_raw = std::fs::read_to_string(dir.path().join("mcp.json")).unwrap();
     assert!(!cfg_raw.contains(&rotated));
 }
+
+#[test]
+fn extract_enable_banking_code_handles_raw_and_full_url() {
+    use finance_os_server::routes::extract_eb_code;
+
+    assert_eq!(extract_eb_code(Some("  abc-123  "), None), Some("abc-123".into()));
+    assert_eq!(
+        extract_eb_code(
+            None,
+            Some("https://bozelf200.github.io/personal-finance-os/callback.html?state=xyz&code=tok_999#done")
+        ),
+        Some("tok_999".into())
+    );
+    assert_eq!(
+        extract_eb_code(
+            Some("https://example.com/cb?code=from_code_field"),
+            None
+        ),
+        Some("from_code_field".into())
+    );
+    assert_eq!(extract_eb_code(Some(""), Some("https://example.com/cb?error=denied")), None);
+    assert_eq!(extract_eb_code(None, None), None);
+}

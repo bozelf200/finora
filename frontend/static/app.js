@@ -2,6 +2,18 @@
 import { LANG_OPTIONS, getLang, setLang, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.19.0";
 
 const BRAND_NAME = "财序 · Finora";
+const DEFAULT_EB_PAGES_BASE = "https://bozelf200.github.io/personal-finance-os";
+const DEFAULT_EB_REDIRECT_URL = `${DEFAULT_EB_PAGES_BASE}/callback.html`;
+const DEFAULT_EB_PRIVACY_URL = `${DEFAULT_EB_PAGES_BASE}/privacy.html`;
+const DEFAULT_EB_TERMS_URL = `${DEFAULT_EB_PAGES_BASE}/terms.html`;
+function getEbRedirectUrl() {
+  return (localStorage.getItem("finora_eb_redirect_url") || DEFAULT_EB_REDIRECT_URL).trim();
+}
+function setEbRedirectUrl(url) {
+  const clean = (url || "").trim();
+  if (clean) localStorage.setItem("finora_eb_redirect_url", clean);
+  else localStorage.removeItem("finora_eb_redirect_url");
+}
 const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#f2ece1"/><path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/><path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/></svg></span>`;
 
 const state = {
@@ -2129,7 +2141,7 @@ function renderAccounts() {
             <div class="tx-sub">${esc(c.sub)}</div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap">
-            ${c.id === "eb" ? `<button class="ctl sm" id="eb-find-btn" type="button">Link bank</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
+            ${c.id === "eb" ? `<button class="ctl sm" id="eb-find-btn" type="button">Link bank</button><button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
             ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
           </div>
         </div>`).join("") : `
@@ -3364,26 +3376,86 @@ function bindEvents() {
   );
   const openEbModal = () => {
     const eb = state.integrations?.enable_banking || {};
+    const curRedirect = getEbRedirectUrl();
     openActionDialog("Enable Banking", "Direct EU bank sync (credentials stored encrypted on this device)", `
       <form id="m-eb-form" class="stack" style="gap:10px">
         <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
         <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="4" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
-        <div class="tx-sub">Redirect URL: <code>${esc(location.origin)}/callback</code></div>
+        <label class="field">Allowed Redirect URL (HTTPS)
+          <input name="redirect_url" value="${esc(curRedirect)}" placeholder="${esc(DEFAULT_EB_REDIRECT_URL)}" required>
+          <small class="tx-sub">Production Enable Banking requires an HTTPS URL. Leave the default GitHub Pages relay or enter your own.</small>
+        </label>
+        <details class="auth-adv">
+          <summary>Public URLs for Enable Banking Control Panel</summary>
+          <div class="stack" style="gap:8px;margin-top:8px">
+            <div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap">
+              <div style="min-width:0;flex:1"><div class="tx-sub">Allowed Redirect URL</div><code style="font-size:11.5px;word-break:break-all">${esc(DEFAULT_EB_REDIRECT_URL)}</code></div>
+              <button class="ctl sm" type="button" data-eb-copy="${esc(DEFAULT_EB_REDIRECT_URL)}">Copy</button>
+            </div>
+            <div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap">
+              <div style="min-width:0;flex:1"><div class="tx-sub">Privacy Policy URL</div><code style="font-size:11.5px;word-break:break-all">${esc(DEFAULT_EB_PRIVACY_URL)}</code></div>
+              <button class="ctl sm" type="button" data-eb-copy="${esc(DEFAULT_EB_PRIVACY_URL)}">Copy</button>
+            </div>
+            <div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap">
+              <div style="min-width:0;flex:1"><div class="tx-sub">Terms of Service URL</div><code style="font-size:11.5px;word-break:break-all">${esc(DEFAULT_EB_TERMS_URL)}</code></div>
+              <button class="ctl sm" type="button" data-eb-copy="${esc(DEFAULT_EB_TERMS_URL)}">Copy</button>
+            </div>
+          </div>
+        </details>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
           <button class="ctl primary" type="submit">Save connection</button>
         </div>
       </form>`, () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.querySelectorAll("[data-eb-copy]").forEach(btn => {
+        btn.onclick = async () => {
+          const ok = await copyTextSafe(btn.dataset.ebCopy);
+          toast(ok ? "URL copied" : "Copy failed");
+        };
+      });
       document.getElementById("m-eb-form").onsubmit = async e => {
         e.preventDefault();
         try {
-          await api("/api/credentials/enablebanking", { method: "PUT", body: JSON.stringify({ application_id: e.target.app_id.value || null, private_key_pem: e.target.pem.value || null }) });
+          setEbRedirectUrl(e.target.redirect_url.value);
+          if (e.target.app_id.value.trim() || e.target.pem.value.trim()) {
+            await api("/api/credentials/enablebanking", { method: "PUT", body: JSON.stringify({ application_id: e.target.app_id.value || null, private_key_pem: e.target.pem.value || null }) });
+          }
           closeActionDialog(); toast("Enable Banking saved"); await loadAll();
         } catch (err) { toast(err.message); }
       };
     });
   };
+  const openEbPasteModal = () => openActionDialog(
+    "Paste bank authorization code",
+    "Use this if your browser did not redirect back to Finora automatically",
+    `<form id="m-eb-code-form" class="stack" style="gap:10px">
+      <label class="field">Authorization code or full callback URL
+        <textarea name="code" rows="3" placeholder="Paste either the code or https://...?code=..." required autofocus></textarea>
+      </label>
+      <div style="display:flex;justify-content:flex-end;gap:8px">
+        <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+        <button class="ctl primary" type="submit">Finish linking</button>
+      </div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("m-eb-code-form").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          const raw = e.target.code.value.trim();
+          const res = await api("/api/integrations/enable-banking/exchange", {
+            method: "POST",
+            body: JSON.stringify({ code: raw }),
+          });
+          closeActionDialog();
+          toast(res.review_required ? `Linked! ${res.pending} account(s) waiting for mapping` : "Bank connected");
+          if (res.review_required) state.page = "accounts";
+          await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
   const openEtModal = () => {
     const et = state.integrations?.etoro || {};
     openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
@@ -3627,11 +3699,14 @@ function bindEvents() {
       toast(`Found ${state.aspsps.length} banks`); render();
     } catch (err) { toast(err.message); }
   };
+  const ebPaste = document.getElementById("eb-paste-code-btn");
+  if (ebPaste) ebPaste.onclick = openEbPasteModal;
   const ebauth = document.getElementById("eb-auth-btn");
   if (ebauth) ebauth.onclick = async () => {
     try {
       const [name, country] = document.getElementById("eb-bank-select").value.split("|");
-      const res = await api("/api/integrations/enable-banking/authorize", { method: "POST", body: JSON.stringify({ aspsp_name: name, country, redirect_url: `${location.origin}/callback` }) });
+      const redirect_url = getEbRedirectUrl();
+      const res = await api("/api/integrations/enable-banking/authorize", { method: "POST", body: JSON.stringify({ aspsp_name: name, country, redirect_url }) });
       if (res.url) location.assign(res.url);
       else toast("No authorization URL returned");
     } catch (err) { toast(err.message); }

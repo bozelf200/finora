@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="no-referrer">
+  <link rel="icon" type="image/svg+xml" href="./logo.svg">
+  <title>Bank Authorization Callback · 财序 · Finora</title>
+  <link rel="stylesheet" href="./legal.css">
+</head>
+<body>
+  <div class="legal-shell">
+    <header class="legal-header">
+      <a class="brand" href="./index.html"><span class="brand-mark"><img src="./logo.svg" alt="" width="28" height="28"></span> 财序 · Finora</a>
+      <span class="pill">Client-side only · Nothing stored</span>
+    </header>
+    <main class="legal-document" id="cb-main">
+      <h1 id="cb-title">Bank authorization callback</h1>
+      <p class="muted" id="cb-desc">This page never sends or stores your authorization code anywhere. It only runs locally in your browser.</p>
+
+      <div id="cb-content" hidden>
+        <div class="code-box" id="cb-code"></div>
+        <div class="actions">
+          <a class="btn primary" id="cb-open-local" href="#">Open in Finora (macOS)</a>
+          <button class="btn" type="button" id="cb-copy-code">Copy code</button>
+          <button class="btn" type="button" id="cb-copy-url">Copy full URL</button>
+        </div>
+        <p class="muted" style="margin-top:16px;font-size:13.5px">If Finora does not open automatically, click <strong>Copy code</strong> and paste it into <strong>Finora → Settings → Connections → Paste callback URL / code</strong>.</p>
+      </div>
+
+      <div id="cb-empty" hidden>
+        <p>No <code>code</code> parameter was found in this URL. If you are configuring Enable Banking, use this page's address as your <strong>Allowed Redirect URL</strong>.</p>
+      </div>
+
+      <div id="cb-error" hidden>
+        <div class="code-box" id="cb-error-msg"></div>
+      </div>
+
+      <nav class="legal-nav" aria-label="Legal pages">
+        <a href="./index.html">Setup URLs</a>
+        <a href="./privacy.html">Privacy Policy</a>
+        <a href="./terms.html">Terms of Service</a>
+      </nav>
+    </main>
+  </div>
+  <script>
+    const params = new URLSearchParams(location.search);
+    const code = (params.get("code") || "").trim();
+    const err = params.get("error") || params.get("error_description") || "";
+
+    const copyText = async (text, btn, label) => {
+      try { await navigator.clipboard.writeText(text); } catch {
+        const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+      }
+      const prev = btn.textContent;
+      btn.textContent = label || "Copied";
+      setTimeout(() => { btn.textContent = prev; }, 1600);
+    };
+
+    if (err) {
+      document.getElementById("cb-title").textContent = "Authorization not completed";
+      document.getElementById("cb-error").hidden = false;
+      document.getElementById("cb-error-msg").textContent = err;
+    } else if (code) {
+      document.getElementById("cb-title").textContent = "Authorization received";
+      document.getElementById("cb-desc").textContent = "Returning you to your local Finora app (127.0.0.1:17420). Your code never leaves your browser.";
+      document.getElementById("cb-content").hidden = false;
+      document.getElementById("cb-code").textContent = code;
+      const localUrl = `http://127.0.0.1:17420/callback?code=${encodeURIComponent(code)}`;
+      document.getElementById("cb-open-local").href = localUrl;
+      document.getElementById("cb-copy-code").onclick = e => copyText(code, e.currentTarget, "Code copied");
+      document.getElementById("cb-copy-url").onclick = e => copyText(location.href, e.currentTarget, "URL copied");
+      // Keep the code visible on screen while attempting the local loopback redirect.
+      setTimeout(() => { location.href = localUrl; }, 1200);
+    } else {
+      document.getElementById("cb-empty").hidden = false;
+    }
+  </script>
+</body>
+</html>

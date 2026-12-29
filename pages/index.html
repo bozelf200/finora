@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" type="image/svg+xml" href="./logo.svg">
+  <title>财序 · Finora — Enable Banking Static URLs</title>
+  <link rel="stylesheet" href="./legal.css">
+</head>
+<body>
+  <div class="legal-shell">
+    <header class="legal-header">
+      <a class="brand" href="./index.html"><span class="brand-mark"><img src="./logo.svg" alt="" width="28" height="28"></span> 财序 · Finora</a>
+      <span class="pill">Static · Zero backend · Zero tracking</span>
+    </header>
+    <main class="legal-document">
+      <h1>Enable Banking URLs</h1>
+      <p class="muted">Use these public HTTPS URLs when creating your own personal Enable Banking application (Restricted Mode). No Cloudflare account, domain, or tunnel is required.</p>
+
+      <h2>Copy into Enable Banking Control Panel</h2>
+      <div class="url-row">
+        <div>
+          <span class="url-label">Allowed Redirect URL</span>
+          <code id="u-cb">https://bozelf200.github.io/personal-finance-os/callback.html</code>
+        </div>
+        <button class="btn" type="button" data-copy="u-cb">Copy</button>
+      </div>
+      <div class="url-row">
+        <div>
+          <span class="url-label">Privacy Policy URL</span>
+          <code id="u-priv">https://bozelf200.github.io/personal-finance-os/privacy.html</code>
+        </div>
+        <button class="btn" type="button" data-copy="u-priv">Copy</button>
+      </div>
+      <div class="url-row">
+        <div>
+          <span class="url-label">Terms of Service URL</span>
+          <code id="u-terms">https://bozelf200.github.io/personal-finance-os/terms.html</code>
+        </div>
+        <button class="btn" type="button" data-copy="u-terms">Copy</button>
+      </div>
+
+      <h2>Privacy &amp; security note</h2>
+      <p>These pages are 100% static HTML served from GitHub Pages with zero backend, zero cookies, and zero analytics. An OAuth authorization <code>code</code> alone cannot access any bank account without your own Enable Banking Application ID and RSA private key, which stay encrypted strictly on your device.</p>
+
+      <nav class="legal-nav" aria-label="Legal pages">
+        <a href="./callback.html">OAuth Callback Relay</a>
+        <a href="./privacy.html">Privacy Policy</a>
+        <a href="./terms.html">Terms of Service</a>
+        <a href="https://github.com/bozelf200/personal-finance-os">Source Code</a>
+      </nav>
+    </main>
+  </div>
+  <script>
+    const base = location.origin + location.pathname.replace(/\/[^/]*$/, "");
+    if (location.protocol === "https:") {
+      document.getElementById("u-cb").textContent = base + "/callback.html";
+      document.getElementById("u-priv").textContent = base + "/privacy.html";
+      document.getElementById("u-terms").textContent = base + "/terms.html";
+    }
+    document.querySelectorAll("[data-copy]").forEach(btn => {
+      btn.onclick = async () => {
+        const text = document.getElementById(btn.dataset.copy).textContent;
+        try { await navigator.clipboard.writeText(text); } catch {
+          const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select(); document.execCommand("copy"); t.remove();
+        }
+        const prev = btn.textContent;
+        btn.textContent = "Copied";
+        setTimeout(() => { btn.textContent = prev; }, 1400);
+      };
+    });
+  </script>
+</body>
+</html>

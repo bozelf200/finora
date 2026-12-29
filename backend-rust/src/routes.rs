@@ -170,6 +170,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/sync-all", post(sync_all_integrations))
         .route("/integrations/enable-banking/aspsps", get(eb_aspsps))
         .route("/integrations/enable-banking/authorize", post(eb_authorize))
+        .route("/integrations/enable-banking/exchange", post(eb_exchange_manual))
         .route("/integrations/enable-banking/sync", post(eb_sync))
         .route("/integrations/enable-banking/pending-accounts", get(eb_pending_accounts))
         .route("/integrations/enable-banking/confirm-mapping", post(eb_confirm_mapping))
@@ -3668,7 +3669,8 @@ async fn eb_oauth_callback(
     let Some(code) = q.get("code").filter(|s| !s.is_empty()) else {
         return axum::response::Redirect::temporary("/?cb=missing_code").into_response();
     };
-    let creds = match state.conn().and_then(|c| load_enable_banking_creds(&c, &state.keyring)) {
+    let keyring = state.active_keyring();
+    let creds = match state.conn().and_then(|c| load_enable_banking_creds(&c, &keyring)) {
         Ok(c) => c,
         Err(_) => return axum::response::Redirect::temporary("/?cb=not_configured").into_response(),
     };
@@ -3678,7 +3680,7 @@ async fn eb_oauth_callback(
     };
     let mut pending_added = 0usize;
     if let Ok(conn) = state.conn() {
-        if let Ok((_sid, linked, pending)) = store_eb_session_pending(&conn, &state.keyring, &session) {
+        if let Ok((_sid, linked, pending)) = store_eb_session_pending(&conn, &keyring, &session) {
             pending_added = pending;
             let _ = conn.execute(
                 "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, ?2)",
@@ -3693,6 +3695,60 @@ async fn eb_oauth_callback(
         return axum::response::Redirect::temporary("/?cb=review_accounts").into_response();
     }
     axum::response::Redirect::temporary("/?cb=connected").into_response()
+}
+
+#[derive(Deserialize)]
+struct EbExchangeInput {
+    code: Option<String>,
+    callback_url: Option<String>,
+}
+
+/// Extracts an OAuth `code` from either a raw code string or a full callback URL.
+pub fn extract_eb_code(raw_code: Option<&str>, raw_url: Option<&str>) -> Option<String> {
+    if let Some(c) = raw_code.map(str::trim).filter(|s| !s.is_empty()) {
+        if c.starts_with("http://") || c.starts_with("https://") {
+            return extract_eb_code(None, Some(c));
+        }
+        return Some(c.to_string());
+    }
+    let url_str = raw_url.map(str::trim).filter(|s| !s.is_empty())?;
+    let parsed = reqwest::Url::parse(url_str).ok()?;
+    for (k, v) in parsed.query_pairs() {
+        if k == "code" && !v.trim().is_empty() {
+            return Some(v.trim().to_string());
+        }
+    }
+    None
+}
+
+async fn eb_exchange_manual(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<EbExchangeInput>,
+) -> AppResult<Json<Value>> {
+    let code = extract_eb_code(p.code.as_deref(), p.callback_url.as_deref())
+        .ok_or_else(|| AppError::bad_request("Missing authorization code (paste the code or full callback URL containing ?code=...)"))?;
+    let keyring = state.active_keyring();
+    let creds = {
+        let conn = state.conn()?;
+        load_enable_banking_creds(&conn, &keyring)?
+    };
+    let session = eb_exchange_code(&creds, &code).await?;
+    let conn = state.conn()?;
+    let (session_id, linked, pending) = store_eb_session_pending(&conn, &keyring, &session)?;
+    let _ = conn.execute(
+        "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, ?2)",
+        params![
+            (linked + pending) as i64,
+            format!("{linked} linked, {pending} awaiting account mapping")
+        ],
+    );
+    Ok(Json(json!({
+        "connected": true,
+        "session_id": session_id,
+        "linked": linked,
+        "pending": pending,
+        "review_required": pending > 0,
+    })))
 }
 
 async fn eb_pending_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {

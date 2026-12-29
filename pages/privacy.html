@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="index,follow">
+  <link rel="icon" type="image/svg+xml" href="./logo.svg">
+  <title>Privacy Policy · 财序 · Finora</title>
+  <link rel="stylesheet" href="./legal.css">
+</head>
+<body>
+  <div class="legal-shell">
+    <header class="legal-header">
+      <a class="brand" href="./index.html"><span class="brand-mark"><img src="./logo.svg" alt="" width="28" height="28"></span> 财序 · Finora</a>
+    </header>
+    <main class="legal-document">
+      <h1>Privacy Policy</h1>
+      <p class="updated">Last updated: December 29, 2026</p>
+
+      <p>财序 · Finora is a personal, local-first financial information application. Each user runs Finora on their own device with their own credentials and local encrypted database.</p>
+
+      <h2>Data processed</h2>
+      <p>Depending on the integrations enabled by the user, Finora processes:</p>
+      <ul>
+        <li>bank account identifiers, account names, currencies, balances, and transaction records;</li>
+        <li>transaction dates, amounts, descriptions, merchant information, and user-defined categories;</li>
+        <li>investment positions, liabilities, and ECB/manual exchange rates; and</li>
+        <li>budgets, savings goals, recurring classifications, and trip labels created locally.</li>
+      </ul>
+
+      <h2>How OAuth callback works</h2>
+      <p>When connecting a bank via Enable Banking, the optional static callback page (<code>callback.html</code>) runs exclusively in your browser with zero backend, zero storage, and zero analytics. An OAuth <code>code</code> alone cannot access any bank account without the user's own Application ID and RSA private key, which remain encrypted locally on the user's device.</p>
+
+      <h2>Storage and retention</h2>
+      <p>All financial records are stored locally in SQLite on the user's machine. Sensitive API credentials and private keys are encrypted at rest with AES-256-GCM (AAD-bound). Finora does not operate any central cloud database and does not sell or transmit personal data to its author.</p>
+
+      <h2>Third-party services</h2>
+      <ul>
+        <li><strong>Enable Banking</strong> facilitates bank authorization and account-information access under your own Enable Banking application.</li>
+        <li><strong>eToro</strong> supplies read-only portfolio information when configured by the user.</li>
+        <li><strong>External AI tools (optional MCP server)</strong> can only access Finora when the user explicitly turns on the loopback-only MCP server (<code>127.0.0.1</code>) in Settings and supplies its Bearer token.</li>
+      </ul>
+
+      <h2>Your choices and rights</h2>
+      <p>You can stop synchronization, delete local data, or revoke bank consent at any time through your bank or Enable Banking's consent-management interface.</p>
+
+      <nav class="legal-nav" aria-label="Legal pages">
+        <a href="./index.html">Setup URLs</a>
+        <a href="./callback.html">OAuth Callback Relay</a>
+        <a href="./terms.html">Terms of Service</a>
+      </nav>
+    </main>
+  </div>
+</body>
+</html>
