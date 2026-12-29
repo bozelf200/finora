@@ -1,7 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.19.0";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.20.3";
 
-const BRAND_NAME = "财序 · Finora";
 const DEFAULT_EB_PAGES_BASE = "https://bozelf200.github.io/personal-finance-os";
 const DEFAULT_EB_REDIRECT_URL = `${DEFAULT_EB_PAGES_BASE}/callback.html`;
 const DEFAULT_EB_PRIVACY_URL = `${DEFAULT_EB_PAGES_BASE}/privacy.html`;
@@ -318,7 +317,7 @@ function authShowcaseHtml() {
       </svg>
 
       <div class="auth-top-brand" data-tauri-drag-region>
-        <div class="auth-brand-row">${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
+        <div class="auth-brand-row">${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
         <span class="auth-brand-pill">Encrypted · v0.2</span>
       </div>
 
@@ -1216,7 +1215,7 @@ function renderChrome() {
 
   document.getElementById("sidebar").innerHTML = `
     <div class="brand-row-mobile" data-tauri-drag-region>
-      <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
+      <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
       ${todos.openCount ? `<button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">${t("nav.todo")} <span>${todos.openCount}</span></button>` : ""}
     </div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">

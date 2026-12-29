@@ -25,6 +25,10 @@ export function getLang() {
   return currentLang;
 }
 
+export function getBrandName() {
+  return currentLang === "zh" ? "财序 · Finora" : "Finora";
+}
+
 export function getDateLocale() {
   return LANG_OPTIONS.find(o => o.id === currentLang)?.dateLocale || "en-GB";
 }
@@ -94,7 +98,7 @@ const DICT = {
     "mcp.closed_desc": "No MCP port is open on your computer. When turned on, Finora listens strictly on <code>127.0.0.1</code> (never Wi-Fi or the internet) and requires a Bearer token. By default it shares only totals, budgets, goals, and wealth — never individual transactions or bank credentials.",
     "mcp.tools_on": "Available MCP tools ({n} active / {total} total)",
     "mcp.tools_off": "Tools when turned on ({n} enabled / {total} total)",
-    "onb.welcome": "Welcome to 财序 · Finora",
+    "onb.welcome": "Welcome to Finora",
     "onb.desc": "Start by connecting your bank, adding a transaction, or recording your current cash and investments.",
     "onb.connect_bank": "Connect bank",
     "onb.add_cash_debt": "Add cash / debt",
@@ -115,7 +119,7 @@ const DICT = {
     "drawer.cancel": "Cancel",
     "drawer.save_changes": "Save changes",
     "drawer.action": "Action",
-    "drawer.capabilities": "财序 · Finora Capabilities",
+    "drawer.capabilities": "Finora Capabilities",
     "drawer.cap_sub": "Rust + AES-256-GCM + X25519 · Local-first",
   },
   zh: {
@@ -252,7 +256,7 @@ const DICT = {
     "mcp.closed_desc": "Er staat geen MCP-poort open. Bij inschakeling luistert Finora uitsluitend op <code>127.0.0.1</code> (nooit wifi of internet) met een Bearer-token. Standaard worden alleen totalen, budgetten, doelen en vermogen gedeeld.",
     "mcp.tools_on": "Beschikbare MCP-tools ({n} actief / {total} totaal)",
     "mcp.tools_off": "Tools bij inschakeling ({n} standaard aan / {total} totaal)",
-    "onb.welcome": "Welkom bij 财序 · Finora",
+    "onb.welcome": "Welkom bij Finora",
     "onb.desc": "Begin met het koppelen van je bank, een transactie toevoegen, of je saldo en beleggingen vastleggen.",
     "onb.connect_bank": "Bank koppelen",
     "onb.add_cash_debt": "Cash / schuld toevoegen",
@@ -273,7 +277,7 @@ const DICT = {
     "drawer.cancel": "Annuleren",
     "drawer.save_changes": "Opslaan",
     "drawer.action": "Actie",
-    "drawer.capabilities": "财序 · Finora Mogelijkheden",
+    "drawer.capabilities": "Finora Mogelijkheden",
     "drawer.cap_sub": "Rust + AES-256-GCM + X25519 · Lokaal-eerst",
   },
 };
@@ -293,6 +297,13 @@ export function applyStaticI18n() {
     const el = document.querySelector(sel);
     if (el) el.textContent = t(key);
   };
+  document.title = currentLang === "zh"
+    ? "财序 · Finora — 本地加密个人账本"
+    : (currentLang === "nl"
+      ? "Finora — Lokaal versleuteld kasboek"
+      : "Finora — Local-First Encrypted Ledger");
+  const authBrand = document.querySelector(".auth-brand-row span:not(.brand-mark)");
+  if (authBrand) authBrand.textContent = getBrandName();
   setText("#tx-drawer-title", "drawer.organize_tx");
   setText("#tx-delete-btn", "drawer.delete");
   setText("#tx-drawer-cancel", "drawer.cancel");
