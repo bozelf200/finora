@@ -2865,16 +2865,19 @@ function render() {
 }
 
 function openAddTxModal() {
-  const activeAccts = (state.accountsList?.length ? state.accountsList : (state.dashboard?.accounts || []))
+  const allActive = (state.accountsList?.length ? state.accountsList : (state.dashboard?.accounts || []))
     .filter(a => a.is_active !== false);
-  const defaultAcctId = (state.account && state.account !== "all" && activeAccts.some(a => a.id === state.account))
+  const manualAccts = allActive.filter(a => !a.provider || a.provider === "manual");
+  const hidSynced = allActive.length > manualAccts.length;
+  const defaultAcctId = (state.account && state.account !== "all" && manualAccts.some(a => a.id === state.account))
     ? state.account
-    : (activeAccts[0]?.id || "__new__");
+    : (manualAccts[0]?.id || "__new__");
   const baseCur = state.settings?.base_currency || "EUR";
   const showNewInitially = defaultAcctId === "__new__";
 
   openActionDialog(t("tx.add_title"), t("tx.add_sub"), `
     <form id="f-add-tx" class="stack" style="gap:10px" data-no-i18n>
+      ${hidSynced ? `<div class="tx-sub" style="padding:7px 10px;border-radius:8px;background:var(--surface);color:var(--ink-2)">${esc(t("tx.manual_only_hint"))}</div>` : ""}
       <label class="field">${esc(t("tx.merchant"))}<input name="merchant" required placeholder="${esc(t("tx.merchant_ph"))}"></label>
       <div class="grid-2">
         <label class="field">${esc(t("tx.amount_hint"))}<input name="amount" type="number" step="0.01" required value="-25.00"></label>
@@ -2883,7 +2886,7 @@ function openAddTxModal() {
       <div class="grid-2">
         <label class="field">${esc(t("tx.account"))}
           <select name="acct_id" id="tx-acct-select">
-            ${activeAccts.map(a => `<option value="${esc(a.id)}" ${a.id === defaultAcctId ? "selected" : ""}>${esc(a.name)} (${esc(a.currency || baseCur)})</option>`).join("")}
+            ${manualAccts.map(a => `<option value="${esc(a.id)}" ${a.id === defaultAcctId ? "selected" : ""}>${esc(a.name)} (${esc(a.currency || baseCur)})</option>`).join("")}
             <option value="__new__" ${showNewInitially ? "selected" : ""}>${esc(t("tx.new_acct_opt"))}</option>
           </select>
         </label>
