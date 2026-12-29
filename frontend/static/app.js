@@ -49,7 +49,9 @@ const state = {
   analyticsHoverCat: null,
   wealth: null,
   tax: null,
-  aiStatus: { providers: [] },
+  mcpStatus: { enabled: false, running: false, port: 17422, url: "http://127.0.0.1:17422/mcp", token_configured: false, token_prefix: "", allow_raw_transactions: false, allow_write: false, is_lan_listener: false, tools: [] },
+  mcpNewToken: "",
+  mcpBlockedRemote: false,
   settings: { base_currency: "EUR", month_start_day: 1, recurring_tolerance_pct: 10 },
   credentials: [],
   accountsList: [],
@@ -81,7 +83,7 @@ const WORKSPACE_TABS = {
     ["general", "General"],
     ["accounts", "Connections"],
     ["categorySettings", "Categories"],
-    ["aiSettings", "AI"],
+    ["mcpSettings", "MCP"],
     ["devices", "Devices"],
     ["settings", "Security"],
   ],
@@ -103,7 +105,7 @@ const PAGE_META = {
   general: ["Settings", "Currency, monthly cycle, and everyday preferences"],
   accounts: ["Settings", "Connect banks, brokers, or import CSV statements"],
   categorySettings: ["Settings", "Organize categories and automatic labeling rules"],
-  aiSettings: ["Settings", "Choose an AI provider for spending summaries"],
+  mcpSettings: ["Settings", "Local MCP server for external AI tools"],
   devices: ["Settings", "Connect your phone or tablet to sync with this computer"],
   settings: ["Settings", "Sign-in protection, backups, and advanced security"],
 };
@@ -133,7 +135,7 @@ function workspaceOf(p) {
   if (["transactions", "analytics", "review"].includes(p)) return "activity";
   if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "taxStatements"].includes(p)) return "wealth";
-  if (["general", "accounts", "categorySettings", "aiSettings", "devices", "settings"].includes(p)) return "settings";
+  if (["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"].includes(p)) return "settings";
   return null;
 }
 
@@ -915,7 +917,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules,
-      transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
+      transfers, refunds, events, goalsData, wealth, tax, mcpStatus, settings,
       credentials, accountsList, backupStatus, networkStatus, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -931,7 +933,7 @@ async function loadAll() {
       api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
       api("/api/wealth"),
       api(`/api/wealth/tax-summary?year=${state.taxYear}`),
-      api("/api/ai/status"),
+      api("/api/mcp/status").catch(err => (err.status === 403 ? { __blocked: true } : state.mcpStatus)),
       api("/api/settings"),
       api("/api/credentials"),
       api("/api/accounts"),
@@ -944,9 +946,15 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules,
-      transfers, refunds, events, goalsData, wealth, tax, aiStatus, settings,
+      transfers, refunds, events, goalsData, wealth, tax, settings,
       credentials, accountsList, backupStatus, networkStatus, accessLog, integrations, pendingBankAccounts,
     });
+    if (mcpStatus && mcpStatus.__blocked) {
+      state.mcpBlockedRemote = true;
+    } else if (mcpStatus) {
+      state.mcpBlockedRemote = false;
+      state.mcpStatus = mcpStatus;
+    }
     if (new URLSearchParams(location.search).get("cb") === "review_accounts") {
       state.page = "accounts";
       history.replaceState(null, "", location.pathname);
@@ -1017,7 +1025,6 @@ const closeActionDialog = () => document.getElementById("action-dialog").close()
 function closeDrawers() {
   document.getElementById("scrim").classList.remove("open");
   document.getElementById("tx-drawer").classList.remove("open");
-  document.getElementById("ai-drawer").classList.remove("open");
 }
 
 function openFeatures() {
@@ -1030,7 +1037,7 @@ function openFeatures() {
         <div><strong>Cipher:</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
         <div><strong>Key FP:</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
         <div><strong>Special rules:</strong> Disabled (100% user-defined)</div>
-        <div><strong>AI boundary:</strong> Aggregated summaries only</div>
+        <div><strong>External AI access:</strong> Local MCP server (off by default, Bearer token)</div>
       </div>
       <div class="banner warn">Planned: Automated broker PDF/Flex importers (IBKR, DEGIRO, Trade Republic) &amp; multi-user auth.</div>
     </div>`;
@@ -1171,7 +1178,7 @@ function renderChrome() {
     { id: "transactions", match: ["transactions", "analytics", "review"], label: "Activity", badge: uncat || "" },
     { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: "Plan" },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: "Wealth" },
-    { id: "general", match: ["general", "accounts", "categorySettings", "aiSettings", "devices", "settings"], label: "Settings" },
+    { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: "Settings" },
   ];
 
   const todos = computeTodos();
@@ -1253,7 +1260,6 @@ function renderChrome() {
       ` : ""}
       ${isSettingsPage ? "" : `
       <button class="ctl" id="btn-sync-all" type="button" ${state.syncingAll ? "disabled" : ""}>${state.syncingAll ? "Syncing…" : "Sync all"}</button>
-      <button class="ctl" id="btn-ai" type="button">AI summary</button>
       <button class="ctl primary" id="btn-quick-add" type="button">+ Add transaction</button>
       `}
     </div>
@@ -2223,44 +2229,115 @@ function renderCategorySettings() {
   `;
 }
 
-const AI_LABELS = {
-  openai: ["OpenAI", "GPT models via OpenAI"],
-  gemini: ["Google Gemini", "Fast, low-cost summaries"],
-  deepseek: ["DeepSeek", "Affordable reasoning models"],
-  openrouter: ["OpenRouter", "One key for many models"],
-  local: ["Local model", "Ollama / LM Studio / MLX on this device"],
-};
-
-function renderAiSettings() {
-  const configured = (state.aiStatus?.providers || []).filter(p => p.is_enabled || p.has_saved_key);
+function renderMcpSettings() {
+  const m = state.mcpStatus || {};
+  if (state.mcpBlockedRemote || m.is_lan_listener) {
+    return `
+      <div class="settings-col">
+        <div class="settings-sheet">
+          <div class="settings-head">
+            <h2>MCP server (external AI access)</h2>
+            <p class="tx-sub">For safety, the local MCP interface can only be turned on or managed directly on the host computer.</p>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+  const activeUrl = m.url || `http://127.0.0.1:${m.port || 17422}/mcp`;
+  const clientConfig = JSON.stringify({
+    mcpServers: {
+      finora: {
+        url: activeUrl,
+        headers: {
+          Authorization: `Bearer ${state.mcpNewToken || "<your-mcp-token>"}`,
+        },
+      },
+    },
+  }, null, 2);
+  const tools = m.tools || [];
   return `
     <div class="settings-col">
       <div class="settings-sheet">
         <div class="settings-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
-            <h2>AI assistants</h2>
-            <p class="tx-sub">Optional. Finora only ever shares summarized totals — never your raw transactions, merchant names, or account numbers.</p>
+            <h2>MCP server <span class="tag ${m.running ? "ok" : ""}" style="margin-left:6px">${m.running ? "On" : "Off"}</span></h2>
+            <p class="tx-sub">Turn on this private, local-only MCP endpoint (<code>127.0.0.1</code>) to let Claude Desktop, Cursor, or your own AI tools query Finora.</p>
           </div>
-          <button class="ctl sm primary" type="button" id="btn-add-ai" style="flex:0 0 auto;white-space:nowrap">+ Add AI assistant</button>
+          ${m.enabled
+            ? `<button class="ctl sm danger" type="button" id="btn-mcp-toggle" data-next="0" style="flex:0 0 auto;white-space:nowrap">Turn off</button>`
+            : `<button class="ctl sm primary" type="button" id="btn-mcp-toggle" data-next="1" style="flex:0 0 auto;white-space:nowrap">Turn on MCP server</button>`}
         </div>
 
-        ${configured.length ? configured.map(p => {
-          const [title] = AI_LABELS[p.id] || [p.id.toUpperCase(), ""];
-          return `<div class="list-row" style="gap:10px;flex-wrap:wrap">
-            <div>
-              <strong>${esc(title)} <span class="tag ${p.is_enabled ? "ok" : ""}" style="margin-left:6px">${p.is_enabled ? "Active" : "Paused"}</span></strong>
-              <div class="tx-sub">${esc(p.model)}${p.has_saved_key ? ` · key ${esc(p.masked_key)}` : ""}</div>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button class="ctl sm" type="button" data-ai-edit="${esc(p.id)}">Edit</button>
-            </div>
-          </div>`;
-        }).join("") : `
+        ${!m.enabled ? `
           <div class="guide-box">
-            <strong>No AI assistant added yet</strong>
-            <p class="tx-sub" style="margin:3px 0 0">You do not need AI to track budgets, savings goals, or charts. Add one later if you want plain-language spending summaries.</p>
+            <strong>Closed by default</strong>
+            <p class="tx-sub" style="margin:3px 0 0">No MCP port is open on your computer. When turned on, Finora listens strictly on <code>127.0.0.1</code> (never Wi-Fi or the internet) and requires a Bearer token. By default it shares only totals, budgets, goals, and wealth — never individual transactions or bank credentials.</p>
           </div>
+        ` : `
+          ${state.mcpNewToken ? `
+            <div class="guide-box" style="margin-bottom:14px;border-color:var(--cobalt);background:rgba(29,78,216,0.06)">
+              <strong>Save your MCP access token now</strong>
+              <p class="tx-sub" style="margin:4px 0 8px">This token is shown only once. Finora stores only its SHA-256 hash.</p>
+              <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+                <code style="font-size:12px;word-break:break-all;flex:1;min-width:180px">${esc(state.mcpNewToken)}</code>
+                <button class="ctl sm primary" type="button" id="btn-mcp-copy-tok">Copy token</button>
+              </div>
+            </div>
+          ` : ""}
+
+          <div class="list-row" style="gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>Endpoint URL</strong>
+              <div class="tx-sub"><code>${esc(activeUrl)}</code> · Loopback only</div>
+            </div>
+            <button class="ctl sm" type="button" id="btn-mcp-copy-url">Copy URL</button>
+          </div>
+
+          <div class="list-row" style="gap:10px;flex-wrap:wrap">
+            <div>
+              <strong>Access token</strong>
+              <div class="tx-sub">${m.token_configured ? `Active: <code>${esc(m.token_prefix)}</code> (SHA-256 hashed)` : "No token generated yet"}</div>
+            </div>
+            <button class="ctl sm" type="button" id="btn-mcp-rotate">Rotate token</button>
+          </div>
+
+          <div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:12px" class="stack">
+            <label class="switch"><input type="checkbox" id="mcp-raw-toggle" ${m.allow_raw_transactions ? "checked" : ""}> Allow reading individual transactions <span class="tx-sub" style="margin-left:6px">(off by default)</span></label>
+            <label class="switch"><input type="checkbox" id="mcp-write-toggle" ${m.allow_write ? "checked" : ""}> Allow categorizing transactions <span class="tx-sub" style="margin-left:6px">(read-only by default)</span></label>
+          </div>
+
+          <details class="auth-adv" style="margin-top:14px">
+            <summary>Client setup JSON (Claude / Cursor / MCP)</summary>
+            <div style="margin-top:8px">
+              <pre class="json-box" style="margin:0 0 8px">${esc(clientConfig)}</pre>
+              <button class="ctl sm" type="button" id="btn-mcp-copy-json">Copy JSON</button>
+            </div>
+          </details>
+
+          <details class="auth-adv" style="margin-top:10px">
+            <summary>Advanced: local port</summary>
+            <form id="mcp-port-form" style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap;margin-top:8px">
+              <label class="field" style="max-width:160px">Port (1024–65535)<input name="port" type="number" min="1024" max="65535" value="${esc(m.port || 17422)}" required></label>
+              <button class="ctl sm" type="submit">Apply port</button>
+            </form>
+          </details>
         `}
+      </div>
+
+      <div class="settings-sheet">
+        <div class="settings-head">
+          <h2>${m.running ? `Available MCP tools (${tools.filter(t => t.active).length} active / ${tools.length} total)` : `Tools when turned on (${tools.filter(t => t.active).length} enabled / ${tools.length} total)`}</h2>
+          <p class="tx-sub">Bank credentials, passwords, backup keys, and IBANs are never exposed by any tool.</p>
+        </div>
+        ${tools.map(t => `
+          <div class="list-row" style="gap:10px;align-items:flex-start;flex-wrap:wrap">
+            <div style="flex:1;min-width:220px">
+              <strong><code>${esc(t.name)}</code></strong>
+              <div class="tx-sub">${esc(t.description)}</div>
+            </div>
+            <span class="tag ${m.running && t.active ? "ok" : ""}">${t.active ? (m.running ? "Active" : "When on") : (t.requires_write ? "Needs write" : "Needs raw")}</span>
+          </div>
+        `).join("")}
       </div>
     </div>
   `;
@@ -2529,7 +2606,7 @@ function renderWorkspaceSettings() {
             <div class="list-row"><span>Field cipher</span><strong class="num">${esc(sec.cipher)}</strong></div>
             <div class="list-row"><span>Backup format</span><strong class="num">${esc(sec.backup_kdf)}</strong></div>
             <div class="list-row"><span>DEK fingerprint</span><code>${esc(state.vaultStatus?.dek_fingerprint || sec.key_fingerprint || "—")}</code></div>
-            <div class="list-row"><span>Encrypted secrets (banks / AI)</span><strong class="num">${sec.encrypted_credential_rows || 0} / ${sec.encrypted_ai_key_rows || 0}</strong></div>
+            <div class="list-row"><span>Encrypted bank/broker secrets</span><strong class="num">${sec.encrypted_credential_rows || 0}</strong></div>
           </div>
 
           <div style="border-top:1px solid var(--line-soft);padding-top:12px">
@@ -2562,7 +2639,7 @@ function render() {
     general: renderGeneralSettings,
     accounts: renderAccounts,
     categorySettings: renderCategorySettings,
-    aiSettings: renderAiSettings,
+    mcpSettings: renderMcpSettings,
     devices: renderDevicesSettings,
     settings: renderWorkspaceSettings,
   };
@@ -2859,17 +2936,6 @@ function bindEvents() {
   };
   const ob = document.getElementById("onb-add-tx"); if (ob) ob.onclick = openAddTxModal;
   const ti = document.getElementById("tx-add-inline"); if (ti) ti.onclick = openAddTxModal;
-  const aiBtn = document.getElementById("btn-ai");
-  if (aiBtn) aiBtn.onclick = async () => {
-    try {
-      const summary = await api("/api/ai/summary");
-      document.getElementById("ai-summary-body").innerHTML = `
-        <div class="banner">This exact aggregated payload is all Finora ever sends to an AI provider (zero raw rows, names, or account IDs).</div>
-        <pre class="json-box">${esc(JSON.stringify(summary, null, 2))}</pre>`;
-      document.getElementById("scrim").classList.add("open");
-      document.getElementById("ai-drawer").classList.add("open");
-    } catch (err) { toast(err.message); }
-  };
 
   const ttr = document.getElementById("toggle-trip-ruler"); if (ttr) ttr.onchange = () => { state.includeTripInRuler = ttr.checked; render(); };
   document.querySelectorAll("[data-open-tx]").forEach(el => { el.onclick = () => openTxDrawer(Number(el.dataset.openTx)); });
@@ -3334,75 +3400,100 @@ function bindEvents() {
   const btnEditEt = document.getElementById("btn-edit-et");
   if (btnEditEt) btnEditEt.onclick = openEtModal;
 
-  /* Add-on-demand AI assistant modal */
-  const openAiProviderModal = p => {
-    const [title, desc] = AI_LABELS[p.id] || [p.id.toUpperCase(), ""];
-    openActionDialog(title, desc || "Only summarized totals are ever shared", `
-      <form id="m-ai-form" class="stack" style="gap:10px">
-        <label class="switch"><input name="enabled" type="checkbox" ${p.is_enabled || !p.has_saved_key ? "checked" : ""}> Active</label>
-        ${p.requires_api_key ? `<label class="field">API Key ${p.has_saved_key ? `(Saved: ${esc(p.masked_key)})` : ""}<input name="api_key" type="password" placeholder="${p.has_saved_key ? "Leave blank to keep saved key" : "Paste your API key"}" ${p.has_saved_key ? "" : "required"} autofocus></label>` : ""}
-        <details class="auth-adv">
-          <summary>Advanced: model &amp; endpoint</summary>
-          <div class="stack" style="gap:8px;margin-top:8px">
-            <label class="field">Model<input name="model" value="${esc(p.model)}" required></label>
-            <label class="field">Endpoint<input name="endpoint" value="${esc(p.endpoint)}" required></label>
-          </div>
-        </details>
-        <div style="display:flex;justify-content:flex-end;gap:8px">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
-          <button class="ctl primary" type="submit">Save assistant</button>
-        </div>
-      </form>`, () => {
-      document.getElementById("ad-cancel").onclick = closeActionDialog;
-      document.getElementById("m-ai-form").onsubmit = async e => {
-        e.preventDefault();
-        const f = e.target;
-        try {
-          await api(`/api/ai/providers/${encodeURIComponent(p.id)}`, {
-            method: "PUT",
-            body: JSON.stringify({
-              model: f.model.value,
-              endpoint: f.endpoint.value,
-              is_enabled: f.enabled.checked,
-              api_key: f.api_key?.value || null,
-            }),
-          });
-          closeActionDialog(); toast(`${title} saved`); await loadAll();
-        } catch (err) { toast(err.message); }
-      };
-    });
-  };
-  const btnAddAi = document.getElementById("btn-add-ai");
-  if (btnAddAi) btnAddAi.onclick = () => openActionDialog(
-    "Add an AI assistant",
-    "Optional — pick a provider to unlock spending summaries",
-    `<div class="stack" style="gap:8px">
-      ${(state.aiStatus?.providers || []).map(p => {
-        const [title, desc] = AI_LABELS[p.id] || [p.id.toUpperCase(), ""];
-        return `<button type="button" class="event-card" data-pick-ai="${esc(p.id)}" style="text-align:left;padding:11px 14px">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <strong>${esc(title)}</strong>
-            ${p.is_enabled ? `<span class="tag ok">Active</span>` : (p.has_saved_key ? `<span class="tag">Saved</span>` : "")}
-          </div>
-          <div class="tx-sub">${esc(desc)}</div>
-        </button>`;
-      }).join("")}
-    </div>`,
-    () => {
-      document.querySelectorAll("[data-pick-ai]").forEach(b => {
-        b.onclick = () => {
-          const p = (state.aiStatus?.providers || []).find(x => x.id === b.dataset.pickAi);
-          if (p) openAiProviderModal(p);
-        };
+  /* MCP server (external AI access) controls */
+  const btnMcpToggle = document.getElementById("btn-mcp-toggle");
+  if (btnMcpToggle) btnMcpToggle.onclick = async () => {
+    const enable = btnMcpToggle.dataset.next === "1";
+    try {
+      const res = await api("/api/mcp/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: enable,
+          port: Number(state.mcpStatus?.port || 17422),
+          allow_raw_transactions: Boolean(state.mcpStatus?.allow_raw_transactions),
+          allow_write: Boolean(state.mcpStatus?.allow_write),
+        }),
       });
-    },
-  );
-  document.querySelectorAll("[data-ai-edit]").forEach(b => {
-    b.onclick = () => {
-      const p = (state.aiStatus?.providers || []).find(x => x.id === b.dataset.aiEdit);
-      if (p) openAiProviderModal(p);
-    };
-  });
+      if (res.new_token) state.mcpNewToken = res.new_token;
+      else if (!enable) state.mcpNewToken = "";
+      state.mcpStatus = res;
+      toast(enable ? "MCP server turned on" : "MCP server turned off");
+      render();
+    } catch (err) { toast(err.message); }
+  };
+  const mcpRaw = document.getElementById("mcp-raw-toggle");
+  const mcpWrite = document.getElementById("mcp-write-toggle");
+  const saveMcpPerms = async () => {
+    try {
+      const res = await api("/api/mcp/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: Boolean(state.mcpStatus?.enabled),
+          port: Number(state.mcpStatus?.port || 17422),
+          allow_raw_transactions: Boolean(mcpRaw?.checked),
+          allow_write: Boolean(mcpWrite?.checked),
+        }),
+      });
+      state.mcpStatus = res;
+      toast("MCP permissions updated");
+      render();
+    } catch (err) { toast(err.message); render(); }
+  };
+  if (mcpRaw) mcpRaw.onchange = saveMcpPerms;
+  if (mcpWrite) mcpWrite.onchange = saveMcpPerms;
+
+  const btnMcpRotate = document.getElementById("btn-mcp-rotate");
+  if (btnMcpRotate) btnMcpRotate.onclick = async () => {
+    if (!confirm("Rotate the MCP token? Existing AI clients using the old token will stop working immediately.")) return;
+    try {
+      const res = await api("/api/mcp/rotate-token", { method: "POST" });
+      state.mcpStatus = res;
+      state.mcpNewToken = res.new_token || "";
+      toast("New MCP token generated — copy it now");
+      render();
+    } catch (err) { toast(err.message); }
+  };
+  const btnMcpCopyUrl = document.getElementById("btn-mcp-copy-url");
+  if (btnMcpCopyUrl) btnMcpCopyUrl.onclick = async () => {
+    const ok = await copyTextSafe(state.mcpStatus?.url || `http://127.0.0.1:${state.mcpStatus?.port || 17422}/mcp`);
+    toast(ok ? "MCP URL copied" : "Copy failed");
+  };
+  const btnMcpCopyTok = document.getElementById("btn-mcp-copy-tok");
+  if (btnMcpCopyTok) btnMcpCopyTok.onclick = async () => {
+    const ok = await copyTextSafe(state.mcpNewToken || "");
+    toast(ok ? "Token copied" : "Copy failed");
+  };
+  const btnMcpCopyJson = document.getElementById("btn-mcp-copy-json");
+  if (btnMcpCopyJson) btnMcpCopyJson.onclick = async () => {
+    const cfg = JSON.stringify({
+      mcpServers: {
+        finora: {
+          url: state.mcpStatus?.url || `http://127.0.0.1:${state.mcpStatus?.port || 17422}/mcp`,
+          headers: { Authorization: `Bearer ${state.mcpNewToken || "<your-mcp-token>"}` },
+        },
+      },
+    }, null, 2);
+    const ok = await copyTextSafe(cfg);
+    toast(ok ? "Client JSON copied" : "Copy failed");
+  };
+  const mcpPortForm = document.getElementById("mcp-port-form");
+  if (mcpPortForm) mcpPortForm.onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/mcp/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: Boolean(state.mcpStatus?.enabled),
+          port: Number(e.target.port.value),
+          allow_raw_transactions: Boolean(state.mcpStatus?.allow_raw_transactions),
+          allow_write: Boolean(state.mcpStatus?.allow_write),
+        }),
+      });
+      state.mcpStatus = res;
+      toast(`MCP listening on 127.0.0.1:${res.port}`);
+      render();
+    } catch (err) { toast(err.message); }
+  };
 
   /* Add-on-demand Device Pairing modal */
   const btnPairModal = document.getElementById("btn-pair-device-modal");
@@ -3689,22 +3780,6 @@ function bindEvents() {
   document.querySelectorAll("[data-del-mrule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/merchant/${b.dataset.delMrule}`, { method: "DELETE" }); toast("Rule deleted"); await loadAll(); }; });
   document.querySelectorAll("[data-del-prule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/pattern/${b.dataset.delPrule}`, { method: "DELETE" }); toast("Rule deleted"); await loadAll(); }; });
 
-  /* AI Settings & Workspace */
-  document.querySelectorAll(".ai-prov-form").forEach(form => {
-    form.onsubmit = async e => {
-      e.preventDefault();
-      await api(`/api/ai/providers/${form.dataset.prov}`, {
-        method: "POST",
-        body: JSON.stringify({
-          model: form.elements.model.value,
-          endpoint: form.elements.endpoint.value,
-          is_enabled: form.elements.enabled.checked,
-          api_key: form.elements.api_key?.value || null,
-        }),
-      });
-      toast("AI provider saved (encrypted)"); await loadAll();
-    };
-  });
   const wsForm = document.getElementById("ws-settings-form");
   if (wsForm) wsForm.onsubmit = async e => {
     e.preventDefault();
@@ -4113,7 +4188,6 @@ function bindEvents() {
 document.getElementById("scrim").onclick = closeDrawers;
 document.getElementById("tx-drawer-close").onclick = closeDrawers;
 document.getElementById("tx-drawer-cancel").onclick = closeDrawers;
-document.getElementById("ai-drawer-close").onclick = closeDrawers;
 document.getElementById("ad-close").onclick = closeActionDialog;
 document.getElementById("features-close").onclick = () => document.getElementById("features-dialog").close();
 

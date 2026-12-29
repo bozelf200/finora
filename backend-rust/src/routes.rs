@@ -1,4 +1,3 @@
-use crate::ai::{aggregated_summary, list_ai_providers, save_ai_provider};
 use crate::auth::{
     build_otpauth_uri, check_lockout, clear_failed_attempts, consume_challenge_user,
     create_mfa_challenge, create_session, delete_challenge, generate_totp_secret, hash_password,
@@ -27,6 +26,7 @@ use crate::integrations::{
     store_eb_session_pending, store_eb_transactions,
 };
 use crate::lan::{LanSettings, LanSyncManager};
+use crate::mcp::McpServerManager;
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
 use crate::trip_report::generate_trip_pdf;
@@ -64,6 +64,7 @@ pub struct AppState {
     pub keyring: Keyring,
     pub vault_cache: VaultKeyCache,
     pub lan_manager: Arc<LanSyncManager>,
+    pub mcp_manager: Arc<McpServerManager>,
     pub is_lan_listener: bool,
     pub is_tls_listener: bool,
 }
@@ -151,10 +152,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/wealth/fx-rates/sync-ecb", post(sync_ecb))
         .route("/wealth/investment-events", post(create_investment_event))
         .route("/wealth/tax-summary", get(get_tax_summary))
-        // AI (encrypted keys + strictly aggregated summary)
-        .route("/ai/status", get(get_ai_status))
-        .route("/ai/summary", get(get_ai_summary))
-        .route("/ai/providers/:provider", post(update_ai_provider))
+        // Local MCP Server (opt-in, loopback-only, Bearer token auth)
+        .route("/mcp/status", get(get_mcp_status))
+        .route("/mcp/settings", put(update_mcp_settings))
+        .route("/mcp/rotate-token", post(rotate_mcp_token))
         // Settings & Encrypted Integration Credentials
         .route("/settings", get(get_settings).put(update_settings))
         .route("/credentials", get(list_credentials))
@@ -1371,11 +1372,6 @@ async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<V
         [],
         |r| r.get(0),
     )?;
-    let enc_ai: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM ai_provider_settings WHERE api_key LIKE 'enc:v1:%'",
-        [],
-        |r| r.get(0),
-    )?;
     let active_kr = state.active_keyring();
     Ok(Json(json!({
         "cipher": "AES-256-GCM (AAD-bound)",
@@ -1383,7 +1379,6 @@ async fn security_status(State(state): State<Arc<AppState>>) -> AppResult<Json<V
         "key_source": active_kr.key_source,
         "key_fingerprint": active_kr.key_fingerprint,
         "encrypted_credential_rows": enc_creds,
-        "encrypted_ai_key_rows": enc_ai,
         "api_token_lock": state.config.api_token.is_some(),
         "bind_host": state.config.bind_host,
         "special_rules_enabled": false,
@@ -3241,47 +3236,90 @@ async fn get_tax_summary(
     Ok(Json(serde_json::to_value(summary)?))
 }
 
-/* ================= AI & Encrypted Credentials ================= */
+/* ================= MCP Server Control & Encrypted Credentials ================= */
 
-async fn get_ai_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let conn = state.conn()?;
-    let providers = list_ai_providers(&conn, &state.active_keyring())?;
-    Ok(Json(json!({ "privacy_mode": "aggregated_only", "providers": providers })))
-}
-
-async fn get_ai_summary(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let conn = state.conn()?;
-    Ok(Json(aggregated_summary(&conn)?))
+async fn get_mcp_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    if state.is_lan_listener {
+        return Err(AppError::forbidden(
+            "MCP server settings can only be viewed and changed locally on the host computer",
+        ));
+    }
+    let status = state.mcp_manager.status(false);
+    Ok(Json(serde_json::to_value(status)?))
 }
 
 #[derive(Deserialize)]
-struct AiProviderInput {
-    model: String,
-    endpoint: String,
-    is_enabled: bool,
-    advisor_enabled: Option<bool>,
-    category_enabled: Option<bool>,
-    api_key: Option<String>,
+struct McpSettingsInput {
+    enabled: bool,
+    port: Option<u16>,
+    allow_raw_transactions: Option<bool>,
+    allow_write: Option<bool>,
 }
 
-async fn update_ai_provider(
+async fn update_mcp_settings(
     State(state): State<Arc<AppState>>,
-    Path(provider): Path<String>,
-    Json(p): Json<AiProviderInput>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<McpSettingsInput>,
 ) -> AppResult<Json<Value>> {
-    let conn = state.conn()?;
-    save_ai_provider(
-        &conn,
-        &state.active_keyring(),
-        &provider,
-        &p.model,
-        &p.endpoint,
-        p.is_enabled,
-        p.advisor_enabled.unwrap_or(true),
-        p.category_enabled.unwrap_or(true),
-        p.api_key.as_deref(),
-    )?;
-    Ok(Json(json!({ "saved": true, "provider": provider, "encrypted": true })))
+    if state.is_lan_listener {
+        return Err(AppError::forbidden(
+            "MCP server settings can only be changed locally on the host computer",
+        ));
+    }
+    let active_user_id = current_session_token_from_headers(&headers)
+        .and_then(|tok| {
+            let conn = state.auth_conn().ok()?;
+            validate_session(&conn, &tok).map(|s| s.id)
+        });
+    let current = state.mcp_manager.saved_settings();
+    let lan_port = state.lan_manager.saved_settings().port;
+    let (status, new_token) = state
+        .mcp_manager
+        .apply(
+            p.enabled,
+            p.port.unwrap_or(current.port),
+            p.allow_raw_transactions.unwrap_or(current.allow_raw_transactions),
+            p.allow_write.unwrap_or(current.allow_write),
+            active_user_id,
+            lan_port,
+        )
+        .await?;
+    let mut val = serde_json::to_value(status)?;
+    if let Some(tok) = new_token {
+        val["new_token"] = json!(tok);
+    }
+    Ok(Json(val))
+}
+
+async fn rotate_mcp_token(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    if state.is_lan_listener {
+        return Err(AppError::forbidden(
+            "MCP access tokens can only be rotated locally on the host computer",
+        ));
+    }
+    let (status, new_token) = state.mcp_manager.rotate_token()?;
+    let mut val = serde_json::to_value(status)?;
+    val["new_token"] = json!(new_token);
+    Ok(Json(val))
+}
+
+fn current_session_token_from_headers(headers: &axum::http::HeaderMap) -> Option<String> {
+    if let Some(tok) = headers.get("x-session-token").and_then(|v| v.to_str().ok()) {
+        if !tok.trim().is_empty() {
+            return Some(tok.trim().to_string());
+        }
+    }
+    let cookie_hdr = headers.get(header::COOKIE)?.to_str().ok()?;
+    for part in cookie_hdr.split(';') {
+        let mut kv = part.trim().splitn(2, '=');
+        if kv.next()? == SESSION_COOKIE_NAME {
+            let v = kv.next()?.trim();
+            if !v.is_empty() {
+                return Some(v.to_string());
+            }
+        }
+    }
+    None
 }
 
 async fn get_settings(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {

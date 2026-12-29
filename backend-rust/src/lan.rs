@@ -192,6 +192,7 @@ impl LanSyncManager {
                 keyring: base_state.keyring.clone(),
                 vault_cache: base_state.vault_cache.clone(),
                 lan_manager: base_state.lan_manager.clone(),
+                mcp_manager: base_state.mcp_manager.clone(),
                 is_lan_listener: true,
                 is_tls_listener: new_settings.tls_enabled,
             });

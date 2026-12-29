@@ -112,17 +112,17 @@ fn credentials_encrypted_at_rest_and_backup_roundtrip() {
     let conn = db::open_connection(&db_path).unwrap();
 
     let secret = "sk-live-very-secret-token-9876";
-    let enc = kr.encrypt(secret, "ai_provider_settings:api_key:openai").unwrap();
+    let enc = kr.encrypt(secret, "integration_credentials:secret_key:etoro").unwrap();
     assert!(enc.starts_with(ENC_PREFIX));
     conn.execute(
-        "UPDATE ai_provider_settings SET api_key = ?1 WHERE provider = 'openai'",
+        "INSERT INTO integration_credentials(provider, secret_key) VALUES ('etoro', ?1)",
         params![enc],
     )
     .unwrap();
 
     // Ensure raw SQLite file never contains plaintext secret
     let raw: String = conn
-        .query_row("SELECT api_key FROM ai_provider_settings WHERE provider = 'openai'", [], |r| r.get(0))
+        .query_row("SELECT secret_key FROM integration_credentials WHERE provider = 'etoro'", [], |r| r.get(0))
         .unwrap();
     assert!(!raw.contains(secret));
     assert!(raw.starts_with(ENC_PREFIX));
@@ -394,11 +394,13 @@ async fn lan_sync_defaults_auth_gate_and_tls_cert() {
     cfg.master_key_file = key_path;
     cfg.bind_host = "127.0.0.1".into();
     cfg.port = 17420;
+    let mcp_mgr = Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420));
     let state = Arc::new(AppState {
         config: cfg,
         keyring: kr,
         vault_cache: VaultKeyCache::default(),
         lan_manager: mgr.clone(),
+        mcp_manager: mcp_mgr,
         is_lan_listener: false,
         is_tls_listener: false,
     });
@@ -443,4 +445,154 @@ async fn lan_sync_defaults_auth_gate_and_tls_cert() {
     // Calling again for same IP reuses exact same cert fingerprint
     let tls_id2 = ensure_lan_tls_cert(dir.path(), "192.168.1.42").await.unwrap();
     assert_eq!(tls_id.fingerprint_sha256, tls_id2.fingerprint_sha256);
+}
+
+#[tokio::test]
+async fn mcp_server_auth_privacy_toggles_and_tools() {
+    use finance_os_server::mcp::McpServerManager;
+    use std::sync::Arc;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("mcp.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    // Seed sample account, transaction, and savings goal
+    conn.execute(
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('a1', 'manual', 'a1', 'Main', 'EUR')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id)
+         VALUES ('a1', 't1', '2026-12-05', 'Local Grocery', 'Weekly food', -82.5, 'EUR', 'other')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO savings_goals(name, target_amount, current_amount, target_date) VALUES ('Emergency Fund', 10000.0, 2500.0, '2027-12-31')",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let mgr = Arc::new(McpServerManager::new(&db_path, 17420));
+    let init_status = mgr.status(false);
+    assert!(!init_status.enabled);
+    assert!(!init_status.running);
+    assert!(!init_status.allow_raw_transactions);
+    assert!(!init_status.allow_write);
+
+    // Pick a high test port unlikely to collide
+    let port = 18422;
+    let (st, tok_opt) = mgr.apply(true, port, false, false, None, 17421).await.unwrap();
+    assert!(st.running);
+    let token = tok_opt.expect("first enable should emit one-time token");
+    assert!(token.starts_with("fnm_"));
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}/mcp");
+
+    // 1. Unauthorized without Bearer token
+    let r_unauth = client
+        .post(&url)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_unauth.status(), 401);
+
+    // 2. Initialize & tools/list (only aggregated tools active)
+    let r_init = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }))
+        .send()
+        .await
+        .unwrap();
+    let init_json: serde_json::Value = r_init.json().await.unwrap();
+    assert_eq!(init_json["result"]["serverInfo"]["name"], "finora-mcp");
+
+    let r_list = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }))
+        .send()
+        .await
+        .unwrap();
+    let list_json: serde_json::Value = r_list.json().await.unwrap();
+    let names: Vec<&str> = list_json["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"get_financial_summary"));
+    assert!(names.contains(&"get_savings_goals"));
+    assert!(!names.contains(&"list_transactions"));
+    assert!(!names.contains(&"categorize_transaction"));
+
+    // 3. Raw & write calls blocked when toggles are OFF
+    let r_raw_denied = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "list_transactions", "arguments": {} } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_raw_denied.json::<serde_json::Value>().await.unwrap()["result"]["isError"], true);
+
+    // 4. Enable raw + write tools and verify end-to-end
+    let (st2, no_new_tok) = mgr.apply(true, port, true, true, None, 17421).await.unwrap();
+    assert!(st2.allow_raw_transactions && st2.allow_write);
+    assert!(no_new_tok.is_none());
+
+    let r_tx = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": { "name": "list_uncategorized_transactions", "arguments": {} } }))
+        .send()
+        .await
+        .unwrap();
+    let tx_res: serde_json::Value = r_tx.json().await.unwrap();
+    assert_eq!(tx_res["result"]["isError"], false);
+    let tx_payload: serde_json::Value =
+        serde_json::from_str(tx_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let tx_id = tx_payload["transactions"][0]["id"].as_i64().unwrap();
+
+    let r_cat = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": { "name": "categorize_transaction", "arguments": { "transaction_id": tx_id, "category_id": "groceries" } } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_cat.json::<serde_json::Value>().await.unwrap()["result"]["isError"], false);
+
+    // 5. Rotate token -> old token rejected, new token accepted
+    let (_st3, rotated) = mgr.rotate_token().unwrap();
+    let r_old = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 6, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_old.status(), 401);
+    let r_new = client
+        .post(&url)
+        .bearer_auth(&rotated)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 7, "method": "ping" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_new.status(), 200);
+
+    // 6. Clean stop closes listener
+    mgr.apply(false, port, true, true, None, 17421).await.unwrap();
+    assert!(!mgr.status(false).running);
+    // Token hash persisted, never plaintext
+    let cfg_raw = std::fs::read_to_string(dir.path().join("mcp.json")).unwrap();
+    assert!(!cfg_raw.contains(&rotated));
 }

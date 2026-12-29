@@ -22,7 +22,7 @@ Your ledger stays on your machine. Sensitive credentials and API keys are encryp
 - **Direct connectors & background scheduler:** pure-Rust Enable Banking RS256 OAuth + initial 90-day sync + custom backfill `date_from`, eToro read-only portfolio sync, per-integration auto-sync scheduler (`ecb_fx`, `enablebanking`, `etoro`), unified **Sync all**, and account rename / archive / single-account sync.
 - **Trip PDF reports:** dependency-free Cobalt-styled `GET /api/events/:id/report.pdf` summary export.
 - **Refund & reimbursement linking:** automatic candidate matching plus manual purchase lookup and unlink from the transaction drawer.
-- **Privacy-aware AI:** encrypted provider keys (OpenAI, Gemini, OpenRouter, DeepSeek, local OpenAI-compatible) and strictly aggregated summaries.
+- **Local MCP server (opt-in AI interface):** built-in AI provider integrations have been removed. Instead, `Settings → MCP` lets you toggle a private loopback-only **Model Context Protocol (MCP)** HTTP/JSON-RPC 2.0 endpoint (`127.0.0.1:17422/mcp`, **OFF by default**, SHA-256-hashed Bearer token, `mcp.json` `0600`) with separate opt-in toggles for reading individual transactions (default OFF) and categorizing transactions (default OFF). Management endpoints are blocked from the LAN listener (`403 Forbidden`).
 
 ## Quick Start
 
@@ -86,7 +86,6 @@ data/             Local runtime database & master key (ignored by Git)
 
 Planned and remaining unmigrated items:
 
-- **AI Copilot live integration:** live chat Q&A (`POST /api/ai/ask`), AI merchant category suggestions & batch apply (`POST /api/ai/category-suggestions`, `POST /api/review/category-suggestions/apply`), AI recurring charge review (`POST /api/ai/recurring-review`), and provider model list refresh (`GET /api/ai/providers/:id/models`).
 - **Broker yearly tax statement importers:** dedicated parsers for eToro XLSX/CSV account statements, Interactive Brokers (IBKR) Activity Flex Query XML/CSV, and DEGIRO / Trade Republic CSV exports feeding `investment_events`.
 - **Merchant-grouped review queue:** group uncategorized transactions by merchant for faster one-click categorization and rule creation.
 - **Monthly-scoped historical budgets:** store budget caps per month (`budget_month`) and add historical average budget suggestions.

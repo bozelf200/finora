@@ -141,17 +141,6 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
-        CREATE TABLE IF NOT EXISTS ai_provider_settings (
-            provider TEXT PRIMARY KEY,
-            model TEXT NOT NULL DEFAULT '',
-            api_key TEXT,
-            endpoint TEXT NOT NULL DEFAULT '',
-            is_enabled INTEGER NOT NULL DEFAULT 0,
-            advisor_enabled INTEGER NOT NULL DEFAULT 1,
-            category_enabled INTEGER NOT NULL DEFAULT 1,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-
         CREATE TABLE IF NOT EXISTS fx_rates (
             rate_date TEXT NOT NULL,
             from_currency TEXT NOT NULL,
@@ -418,19 +407,8 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         )?;
     }
 
-    // Seed default AI provider entries (disabled until configured)
-    for (provider, model, endpoint) in [
-        ("openai", "gpt-5.6-luna", "https://api.openai.com/v1"),
-        ("gemini", "gemini-3.5-flash", "https://generativelanguage.googleapis.com/v1beta"),
-        ("openrouter", "openai/gpt-5.2", "https://openrouter.ai/api/v1"),
-        ("deepseek", "deepseek-chat", "https://api.deepseek.com"),
-        ("local", "mlx-community/Qwen3.5-9B-MLX-4bit", "http://host.docker.internal:8080/v1"),
-    ] {
-        conn.execute(
-            "INSERT OR IGNORE INTO ai_provider_settings(provider, model, endpoint, is_enabled) VALUES (?, ?, ?, 0)",
-            params![provider, model, endpoint],
-        )?;
-    }
+    // Remove deprecated built-in AI provider table on existing installations.
+    let _ = conn.execute("DROP TABLE IF EXISTS ai_provider_settings", []);
 
     Ok(())
 }
