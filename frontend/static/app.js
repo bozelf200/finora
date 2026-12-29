@@ -3386,8 +3386,12 @@ function bindEvents() {
           <small class="tx-sub">Production Enable Banking requires an HTTPS URL. Leave the default GitHub Pages relay or enter your own.</small>
         </label>
         <details class="auth-adv">
-          <summary>Public URLs for Enable Banking Control Panel</summary>
+          <summary>Setup guide &amp; public URLs for Enable Banking</summary>
           <div class="stack" style="gap:8px;margin-top:8px">
+            <div class="tx-sub">1. Create a <strong>Production</strong> app in Enable Banking and keep <em>Generate in the browser</em> selected.<br>2. Copy these 3 URLs into the form (plus your own email).<br>3. Click <strong>Register</strong>, save the downloaded <code>&lt;UUID&gt;.pem</code> file (shown once), and click <strong>Activate by linking accounts</strong>.</div>
+            <a href="/enable-banking-guide.png" target="_blank" rel="noopener" title="Open full-size guide">
+              <img src="/enable-banking-guide.png" alt="Enable Banking setup guide" style="width:100%;height:auto;border-radius:8px;border:1px solid var(--line);display:block">
+            </a>
             <div class="list-row" style="padding:4px 0;gap:8px;flex-wrap:wrap">
               <div style="min-width:0;flex:1"><div class="tx-sub">Allowed Redirect URL</div><code style="font-size:11.5px;word-break:break-all">${esc(DEFAULT_EB_REDIRECT_URL)}</code></div>
               <button class="ctl sm" type="button" data-eb-copy="${esc(DEFAULT_EB_REDIRECT_URL)}">Copy</button>

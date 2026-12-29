@@ -73,6 +73,20 @@ make docker-ui
 
 Docker publishes to `127.0.0.1:3000` by default and runs as non-root user `financeos` (`uid 10001`).
 
+## Enable Banking Setup
+
+See the visual annotated guide at [`pages/enable-banking-guide.png`](pages/enable-banking-guide.png) (and inside **Finora → Settings → Connections → Enable Banking → Edit → Setup guide**).
+
+1. Open Enable Banking Control Panel → **API Applications** → **Add a new application**.
+2. Select **Production** (for real banks / free personal Restricted Mode).
+3. Keep **Generate in the browser (using SubtleCrypto) and export private key** selected.
+4. Fill in:
+   - **Allowed redirect URLs:** `https://bozelf200.github.io/personal-finance-os/callback.html`
+   - **Email for data protection matters:** your own email address
+   - **Privacy URL:** `https://bozelf200.github.io/personal-finance-os/privacy.html`
+   - **Terms URL:** `https://bozelf200.github.io/personal-finance-os/terms.html`
+5. Click **Register**, save the downloaded `<UUID>.pem` private key (shown only once), copy the **Application ID (UUID)** into Finora, and click **Activate by linking accounts** in Enable Banking.
+
 ## Repository Layout
 
 ```text
