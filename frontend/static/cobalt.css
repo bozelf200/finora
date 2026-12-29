@@ -1287,6 +1287,31 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   transition: transform 150ms ease;
 }
 .settings-adv[open] > summary::before { transform: rotate(90deg); }
+.ext-acct-card {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  overflow: hidden;
+}
+.ext-acct-card > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  cursor: pointer;
+  flex-wrap: wrap;
+}
+.ext-acct-card > summary::-webkit-details-marker { display: none; }
+.ext-acct-left { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ext-acct-right { display: inline-flex; align-items: center; gap: 10px; margin-left: auto; flex: 0 0 auto; }
+.ext-acct-chev { width: 14px; height: 14px; color: var(--ink-3); flex: 0 0 auto; transition: transform 140ms ease; }
+.ext-acct-card[open] > summary .ext-acct-chev { transform: rotate(90deg); }
+.ext-acct-body { border-top: 1px solid var(--line-soft); padding: 6px 14px 10px 36px; background: var(--card); }
+@media (prefers-reduced-motion: reduce) {
+  .ext-acct-chev { transition: none; }
+}
 .settings-adv-body {
   padding: 0 18px 18px;
 }

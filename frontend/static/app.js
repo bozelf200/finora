@@ -2832,19 +2832,20 @@ function renderMcpSettings() {
               const extAccts = state.externalAssetsData?.accounts || [];
               if (!extAccts.length) return `<div class="tx-sub" style="padding:4px 0" data-no-i18n>${esc(t("mcp.ext_items_empty"))}</div>`;
               return `<div class="stack" style="gap:8px;margin-top:6px">
-                ${extAccts.map(acc => `<details class="settings-adv" style="margin:0">
-                  <summary style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-                    <span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap">
+                ${extAccts.map(acc => `<details class="ext-acct-card">
+                  <summary>
+                    <span class="ext-acct-left">
+                      <svg class="ext-acct-chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
                       <strong>${esc(acc.account_name)}</strong>
                       <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)">external</span>
                       <span class="tx-sub">${esc(acc.source_label)} · ${acc.item_count}</span>
                     </span>
-                    <span style="display:inline-flex;align-items:center;gap:10px">
+                    <span class="ext-acct-right">
                       <strong class="num">${fmt(acc.total_value_base, false, state.externalAssetsData?.base_currency || "EUR")}</strong>
                       <button type="button" class="ctl sm danger" data-del-ext-acct="${esc(acc.account_name)}" data-del-ext-lbl="${esc(acc.source_label)}" data-del-ext-n="${acc.item_count}" data-no-i18n>${esc(t("mcp.ext_del_acct"))}</button>
                     </span>
                   </summary>
-                  <div class="settings-adv-body" style="padding-top:8px">
+                  <div class="ext-acct-body">
                     ${(acc.items || []).map(it => `<div class="list-row" style="padding:6px 0">
                       <div>
                         <strong>${esc(it.symbol ? `${it.symbol} · ${it.name}` : it.name)}</strong>
