@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.13";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.14";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2134,14 +2134,16 @@ function renderDonutSvg(cats, total) {
   </div>`;
 }
 
-function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true, attrFn = null) {
-  const W = 440, H = 166, PL = 10, PR = 10, PT = 22, PB = 28;
+function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true, attrFn = null, opts = {}) {
+  const W = opts.width || 440, H = opts.height || 166, PL = 10, PR = 10, PT = 22, PB = 28;
+  const accent = opts.color || "var(--accent-fill)";
+  const muted = opts.mutedColor || "#9db8e2";
   const pw = W - PL - PR, ph = H - PT - PB;
   const vals = items.map(valFn);
   const maxVal = Math.max(1, ...vals);
   const n = Math.max(1, items.length);
   const slot = pw / n;
-  const bw = Math.min(28, Math.max(4, slot * 0.66));
+  const bw = Math.min(opts.maxBarW || 28, Math.max(4, slot * 0.66));
   const peakIdx = vals.indexOf(Math.max(...vals));
   return `<svg class="analytics-svg" viewBox="0 0 ${W} ${H}" role="img">
     <line x1="${PL}" y1="${PT + ph}" x2="${W - PR}" y2="${PT + ph}" stroke="var(--line)" stroke-width="1"/>
@@ -2153,10 +2155,10 @@ function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true, attrFn = n
       const isPeak = highlightMax && v > 0 && i === peakIdx;
       const lbl = labelFn(it, i);
       const attrs = attrFn ? attrFn(it, i, v) : "";
-      const tipText = it.date ? `${it.date}: ${fmt(v)}` : `${lbl}: ${fmt(v)}`;
+      const tipText = it.date ? `${it.date}: ${fmt(v)}` : `${it.label || lbl}: ${fmt(v)}`;
       return `<g class="${attrs ? "chart-bar-hit" : ""}" ${attrs}>
         ${attrs ? `<rect class="bar-bg-hit" x="${(PL + slot * i).toFixed(1)}" y="${PT}" width="${slot.toFixed(1)}" height="${ph}" fill="transparent" rx="3"/>` : ""}
-        <rect class="bar-fill" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(v > 0 ? 2 : 0, h).toFixed(1)}" rx="3" fill="${isPeak ? "var(--accent-fill)" : "#9db8e2"}">
+        <rect class="bar-fill" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(v > 0 ? 2 : 0, h).toFixed(1)}" rx="3" fill="${isPeak ? accent : muted}">
           <title>${esc(tipText)}</title>
         </rect>
         ${isPeak ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--accent-text)" class="num">${fmt(v)}</text>` : ""}
@@ -2227,7 +2229,7 @@ function renderAnalytics() {
         <button class="ctl" type="button" data-nav="accounts">Connect bank</button>
       </div>
     </div>` : `
-      <div class="card" style="margin-bottom:16px">
+      ${trend.length > 1 ? `<div class="card" style="margin-bottom:16px">
         <h3 style="margin-bottom:10px">
           <span>Income vs. Spend &amp; Net Cashflow</span>
           <span class="chart-legend">
@@ -2241,7 +2243,7 @@ function renderAnalytics() {
           <div class="chart-tooltip" id="an-trend-tip"></div>
         </div>
         <div class="tx-sub" style="margin-top:4px">${esc(t("analytics.current_period") === "当前周期" ? "点击任意月份柱查看交易明细。" : "Click any month bar to view transactions.")}</div>
-      </div>
+      </div>` : ""}
 
       <div class="analytics-grid-mid">
         <div class="card">
@@ -2274,20 +2276,11 @@ function renderAnalytics() {
         </div>
       </div>
 
-      <div class="grid-2">
-        <div class="card">
-          <h3><span>Daily spend rhythm</span><span class="sub">Last 30 days</span></h3>
-          <div class="chart-wrap">
-            <div class="chart-tooltip" id="an-daily-tip"></div>
-            ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend, true, (d, _i, v) => `data-an-day="${esc(d.date)}" data-an-amt="${v}"`)}
-          </div>
-        </div>
-        <div class="card">
-          <h3><span>Spending by day of week</span><span class="sub">Peak day highlighted</span></h3>
-          <div class="chart-wrap">
-            <div class="chart-tooltip" id="an-weekday-tip"></div>
-            ${renderMiniBarSvg(weekdays, d => d.day, d => d.spend, true, (d, i, v) => `data-an-weekday="${i}" data-an-daylabel="${esc(d.day)}" data-an-amt="${v}"`)}
-          </div>
+      <div class="card">
+        <h3><span>Daily spend rhythm</span><span class="sub">Last 30 days</span></h3>
+        <div class="chart-wrap">
+          <div class="chart-tooltip" id="an-daily-tip"></div>
+          ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend, true, (d, _i, v) => `data-an-day="${esc(d.date)}" data-an-amt="${v}"`, { width: 820, height: 170, maxBarW: 20 })}
         </div>
       </div>
     `}
@@ -3438,7 +3431,27 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
     }
     const subEl = document.getElementById("ad-sub");
     if (subEl) subEl.textContent = `${subtitleExtra ? `${subtitleExtra} · ` : ""}${t("analytics.tx_summary", { n: matched.length, period: periodLabel })}`;
-    body.innerHTML = `<div style="max-height:52vh;overflow-y:auto;margin:0 -4px;padding:0 4px">
+
+    // Multi-month category trend chart inside drilldown popup when window > 1 month
+    let catTrendHtml = "";
+    const trendMonths = (state.analytics?.monthly_trend || []).map(x => x.month);
+    if (categoryId && trendMonths.length > 1) {
+      const mTotals = new Map(trendMonths.map(m => [m, 0]));
+      for (const { tx, dispAmt } of matched) {
+        const ym = String(tx.booked_at || "").slice(0, 7);
+        if (mTotals.has(ym)) mTotals.set(ym, mTotals.get(ym) + Math.abs(Number(dispAmt || 0)));
+      }
+      const series = trendMonths.map(m => ({ label: m, monthShort: trendMonths.length > 8 ? m.slice(5) : m.slice(2), spend: Math.round(mTotals.get(m) * 100) / 100 }));
+      const catColor = (state.analytics?.category_breakdown || []).find(c => c.id === categoryId)?.color || catById(categoryId)?.color || "var(--accent-fill)";
+      catTrendHtml = `<div style="margin:0 0 12px;padding:10px 12px;border:1px solid var(--line-soft);border-radius:10px;background:var(--bg)">
+        <div class="chart-wrap">
+          <div class="chart-tooltip" id="an-dd-tip"></div>
+          ${renderMiniBarSvg(series, s => s.monthShort, s => s.spend, true, (s, _i, v) => `data-dd-month="${esc(s.label)}" data-dd-amt="${v}"`, { width: 460, height: 140, maxBarW: 32, color: catColor, mutedColor: "color-mix(in srgb, " + catColor + " 40%, var(--surface-2))" })}
+        </div>
+      </div>`;
+    }
+
+    body.innerHTML = `${catTrendHtml}<div style="max-height:${catTrendHtml ? "40vh" : "52vh"};overflow-y:auto;margin:0 -4px;padding:0 4px">
       ${matched.map(({ tx, dispAmt, isSplit, excludedLoanAmt }) => {
         const tm = extractTxTime(tx);
         const loanNote = excludedLoanAmt > 0
@@ -3453,6 +3466,17 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
         </div>`;
       }).join("")}
     </div>`;
+    const ddTip = document.getElementById("an-dd-tip");
+    body.querySelectorAll("[data-dd-month]").forEach(g => {
+      g.onmouseenter = () => {
+        if (!ddTip) return;
+        const amt = Number(g.dataset.ddAmt || 0);
+        ddTip.innerHTML = `<div class="tt-title">${esc(g.dataset.ddMonth)}</div>
+          <div class="tt-row"><span>${esc(t("analytics.current_period") === "当前周期" ? "支出" : "Spend")}</span><strong class="num">${fmt(amt)}</strong></div>`;
+        ddTip.classList.add("show");
+      };
+      g.onmouseleave = () => ddTip?.classList.remove("show");
+    });
     body.querySelectorAll("[data-dd-open-tx]").forEach(row => {
       row.onclick = async () => {
         const txId = Number(row.dataset.ddOpenTx);
