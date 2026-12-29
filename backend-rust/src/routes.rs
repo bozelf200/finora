@@ -156,6 +156,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/mcp/status", get(get_mcp_status))
         .route("/mcp/settings", put(update_mcp_settings))
         .route("/mcp/rotate-token", post(rotate_mcp_token))
+        .route("/mcp/external-assets", get(list_mcp_external_assets).delete(clear_mcp_external_assets))
         // Settings & Encrypted Integration Credentials
         .route("/settings", get(get_settings).put(update_settings))
         .route("/credentials", get(list_credentials))
@@ -3256,6 +3257,7 @@ struct McpSettingsInput {
     port: Option<u16>,
     allow_raw_transactions: Option<bool>,
     allow_write: Option<bool>,
+    allow_external_assets: Option<bool>,
 }
 
 async fn update_mcp_settings(
@@ -3282,6 +3284,7 @@ async fn update_mcp_settings(
             p.port.unwrap_or(current.port),
             p.allow_raw_transactions.unwrap_or(current.allow_raw_transactions),
             p.allow_write.unwrap_or(current.allow_write),
+            p.allow_external_assets.unwrap_or(current.allow_external_assets),
             active_user_id,
             lan_port,
         )
@@ -3291,6 +3294,40 @@ async fn update_mcp_settings(
         val["new_token"] = json!(tok);
     }
     Ok(Json(val))
+}
+
+async fn list_mcp_external_assets(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    if state.is_lan_listener {
+        return Err(AppError::forbidden(
+            "External assets management is only available locally on the host computer",
+        ));
+    }
+    let conn = state.conn()?;
+    let label = q.get("source_label").map(|s| s.as_str()).unwrap_or("");
+    let res = crate::mcp::query_external_assets_json(&conn, if label.trim().is_empty() { None } else { Some(label.trim()) })?;
+    Ok(Json(res))
+}
+
+async fn clear_mcp_external_assets(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    if state.is_lan_listener {
+        return Err(AppError::forbidden(
+            "External assets management is only available locally on the host computer",
+        ));
+    }
+    let conn = state.conn()?;
+    let label = q.get("source_label").map(|s| s.as_str()).filter(|s| !s.trim().is_empty());
+    let deleted = match label {
+        Some(lbl) => conn.execute("DELETE FROM external_assets WHERE source_label = ?1", params![lbl.trim()])?,
+        None => conn.execute("DELETE FROM external_assets", [])?,
+    };
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(Json(json!({ "cleared": deleted, "source_label": label })))
 }
 
 async fn rotate_mcp_token(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {

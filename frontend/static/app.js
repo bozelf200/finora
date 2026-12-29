@@ -62,7 +62,7 @@ const state = {
   analyticsHoverCat: null,
   wealth: null,
   tax: null,
-  mcpStatus: { enabled: false, running: false, port: 17422, url: "http://127.0.0.1:17422/mcp", token_configured: false, token_prefix: "", allow_raw_transactions: false, allow_write: false, is_lan_listener: false, tools: [] },
+  mcpStatus: { enabled: false, running: false, port: 17422, url: "http://127.0.0.1:17422/mcp", token_configured: false, token_prefix: "", allow_raw_transactions: false, allow_write: false, allow_external_assets: false, external_asset_count: 0, is_lan_listener: false, tools: [] },
   mcpNewToken: "",
   mcpBlockedRemote: false,
   settings: { base_currency: "EUR", month_start_day: 1, recurring_tolerance_pct: 10 },
@@ -1996,7 +1996,7 @@ function renderWealth() {
       <div class="card">
         <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
         ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
-          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span><div class="tx-sub">${p.quantity} sh · ${esc(p.account_name)}</div></div>
+          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${p.quantity} sh · ${esc(p.account_name)}</div></div>
           <div style="text-align:right"><strong class="num">${fmt(p.value_base)}</strong><div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
         </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
       </div>
@@ -2035,13 +2035,13 @@ function renderHoldings() {
         <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (EUR)</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
         <tbody>${list.map(p => `<tr>
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
-          <td class="col-cls"><span class="tag">${esc(p.asset_class)}</span><div class="tx-sub">${esc(p.account_name)}</div></td>
+          <td class="col-cls"><span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${p.quantity}</td>
           <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
           <td class="r num col-val"><strong>${fmt(p.value_base)}</strong></td>
           <td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
           <td class="r num col-wt" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
-          <td class="r col-del"><button class="icon-btn" data-del-pos="${p.id}" type="button" aria-label="Remove ${esc(p.symbol)}" style="font-size:16px">×</button></td>
+          <td class="r col-del">${p.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-pos="${p.id}" type="button" aria-label="Remove ${esc(p.symbol)}" style="font-size:16px">×</button>`}</td>
         </tr>`).join("")}</tbody>
       </table></div>` : `<p class="tx-sub" style="padding:20px 0">No holdings yet. Click "+ Add position" to track ETFs, stocks, or crypto.</p>`}
     </div>
@@ -2054,13 +2054,13 @@ function renderWealthAccounts() {
     <div class="grid-2" style="margin-bottom:18px">
       <div class="card">
         <h3>Cash accounts <button class="ctl sm primary" id="add-cash-btn" type="button">+ Add cash snapshot</button></h3>
-        ${w.cash_accounts.map(c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong><div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`).join("") || `<p class="tx-sub">No cash snapshots yet.</p>`}
+        ${w.cash_accounts.map(c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong>${c.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(c.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}${c.source === "external" && c.source_label ? ` · ${esc(c.source_label)}` : ""}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`).join("") || `<p class="tx-sub">No cash snapshots yet.</p>`}
       </div>
       <div class="card">
         <h3>Liabilities &amp; debt <button class="ctl sm danger" id="add-debt-btn" type="button">+ Add liability</button></h3>
         ${w.liabilities.map(l => `<div class="list-row">
-          <div><strong>${esc(l.name)}</strong><div class="tx-sub">${esc(l.liability_type)} · ${l.apr}% APR · ${fmt(l.monthly_payment)}/mo</div></div>
-          <div style="display:flex;align-items:center;gap:8px"><strong class="num" style="color:var(--danger)">−${fmt(l.balance_base)}</strong><button class="icon-btn" data-del-debt="${l.id}" type="button" style="font-size:16px">×</button></div>
+          <div><strong>${esc(l.name)}</strong>${l.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(l.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(l.liability_type)}${l.source === "external" && l.source_label ? ` · ${esc(l.source_label)}` : ` · ${l.apr}% APR · ${fmt(l.monthly_payment)}/mo`}</div></div>
+          <div style="display:flex;align-items:center;gap:8px"><strong class="num" style="color:var(--danger)">−${fmt(l.balance_base)}</strong>${l.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-debt="${l.id}" type="button" style="font-size:16px">×</button>`}</div>
         </div>`).join("") || `<p class="tx-sub">No liabilities tracked.</p>`}
       </div>
     </div>
@@ -2344,6 +2344,15 @@ function renderMcpSettings() {
           <div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:12px" class="stack">
             <label class="switch"><input type="checkbox" id="mcp-raw-toggle" ${m.allow_raw_transactions ? "checked" : ""}> Allow reading individual transactions <span class="tx-sub" style="margin-left:6px">(off by default)</span></label>
             <label class="switch"><input type="checkbox" id="mcp-write-toggle" ${m.allow_write ? "checked" : ""}> Allow categorizing transactions &amp; creating rules <span class="tx-sub" style="margin-left:6px">(read-only by default)</span></label>
+            <label class="switch"><input type="checkbox" id="mcp-external-toggle" ${m.allow_external_assets ? "checked" : ""}> <span data-no-i18n>${esc(t("mcp.ext_toggle"))}</span> <span class="tx-sub" style="margin-left:6px" data-no-i18n>${esc(t("mcp.ext_hint"))}</span></label>
+          </div>
+
+          <div class="list-row" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft);gap:10px;flex-wrap:wrap;border-bottom:0">
+            <div style="flex:1;min-width:200px">
+              <strong data-no-i18n>${esc(t("mcp.ext_title"))} <span class="tag" style="margin-left:6px;${Number(m.external_asset_count || 0) > 0 ? "background:rgba(29,78,216,0.1);color:var(--cobalt)" : ""}">${esc(t("mcp.ext_count", { n: Number(m.external_asset_count || 0) }))}</span></strong>
+              <div class="tx-sub" data-no-i18n>${t("mcp.ext_desc")}</div>
+            </div>
+            <button class="ctl sm danger" type="button" id="btn-mcp-clear-ext" data-no-i18n ${Number(m.external_asset_count || 0) === 0 ? "disabled" : ""}>${esc(t("mcp.ext_clear"))}</button>
           </div>
 
           <details class="auth-adv" style="margin-top:14px">
@@ -2369,13 +2378,13 @@ function renderMcpSettings() {
           <h2 data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
           <p class="tx-sub">Bank credentials, passwords, backup keys, and IBANs are never exposed by any tool.</p>
         </div>
-        ${tools.map(t => `
+        ${tools.map(t_item => `
           <div class="list-row" style="gap:10px;align-items:flex-start;flex-wrap:wrap">
             <div style="flex:1;min-width:220px">
-              <strong><code>${esc(t.name)}</code></strong>
-              <div class="tx-sub">${esc(t.description)}</div>
+              <strong><code>${esc(t_item.name)}</code></strong>
+              <div class="tx-sub">${esc(t_item.description)}</div>
             </div>
-            <span class="tag ${m.running && t.active ? "ok" : ""}">${t.active ? (m.running ? "Active" : "When on") : (t.requires_write ? "Needs write" : "Needs raw")}</span>
+            <span class="tag ${m.running && t_item.active ? "ok" : ""}">${t_item.active ? (m.running ? "Active" : "When on") : (t_item.requires_external_assets ? esc(t("mcp.badge_ext")) : (t_item.requires_write ? "Needs write" : "Needs raw"))}</span>
           </div>
         `).join("")}
       </div>
@@ -3592,6 +3601,7 @@ function bindEvents() {
           port: Number(state.mcpStatus?.port || 17422),
           allow_raw_transactions: Boolean(state.mcpStatus?.allow_raw_transactions),
           allow_write: Boolean(state.mcpStatus?.allow_write),
+          allow_external_assets: Boolean(state.mcpStatus?.allow_external_assets),
         }),
       });
       if (res.new_token) state.mcpNewToken = res.new_token;
@@ -3603,6 +3613,7 @@ function bindEvents() {
   };
   const mcpRaw = document.getElementById("mcp-raw-toggle");
   const mcpWrite = document.getElementById("mcp-write-toggle");
+  const mcpExternal = document.getElementById("mcp-external-toggle");
   const saveMcpPerms = async () => {
     try {
       const res = await api("/api/mcp/settings", {
@@ -3612,6 +3623,7 @@ function bindEvents() {
           port: Number(state.mcpStatus?.port || 17422),
           allow_raw_transactions: Boolean(mcpRaw?.checked),
           allow_write: Boolean(mcpWrite?.checked),
+          allow_external_assets: Boolean(mcpExternal?.checked),
         }),
       });
       state.mcpStatus = res;
@@ -3621,6 +3633,19 @@ function bindEvents() {
   };
   if (mcpRaw) mcpRaw.onchange = saveMcpPerms;
   if (mcpWrite) mcpWrite.onchange = saveMcpPerms;
+  if (mcpExternal) mcpExternal.onchange = saveMcpPerms;
+
+  const btnMcpClearExt = document.getElementById("btn-mcp-clear-ext");
+  if (btnMcpClearExt) btnMcpClearExt.onclick = async () => {
+    const n = Number(state.mcpStatus?.external_asset_count || 0);
+    if (!n) return;
+    if (!confirm(t("mcp.ext_clear_confirm", { n }))) return;
+    try {
+      const res = await api("/api/mcp/external-assets", { method: "DELETE" });
+      toast(t("mcp.ext_cleared", { n: res.cleared ?? n }));
+      await loadAll();
+    } catch (err) { toast(err.message); }
+  };
 
   const btnMcpRotate = document.getElementById("btn-mcp-rotate");
   if (btnMcpRotate) btnMcpRotate.onclick = async () => {
@@ -3667,6 +3692,7 @@ function bindEvents() {
           port: Number(e.target.port.value),
           allow_raw_transactions: Boolean(state.mcpStatus?.allow_raw_transactions),
           allow_write: Boolean(state.mcpStatus?.allow_write),
+          allow_external_assets: Boolean(state.mcpStatus?.allow_external_assets),
         }),
       });
       state.mcpStatus = res;

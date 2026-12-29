@@ -457,9 +457,33 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
     db::initialize(&db_path).unwrap();
     let conn = db::open_connection(&db_path).unwrap();
 
-    // Seed sample account, transaction, and savings goal
+    // Seed sample account, transaction, native portfolio position, sensitive provider session, and savings goal
     conn.execute(
-        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('a1', 'manual', 'a1', 'Main', 'EUR')",
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('a1', 'enablebanking', 'SECRET_EXT_UID_NL91ABNA0417164300', 'Main Checking', 'EUR')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO provider_sessions(session_id, provider, status, aspsp_name, aspsp_country, accounts_json)
+         VALUES ('SECRET_SESSION_999', 'enablebanking', 'active', 'ABN AMRO', 'NL', '[{\"iban\":\"NL91ABNA0417164300\"}]')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider)
+         VALUES ('a1', 'Main Checking', '2026-12-01', 1200.0, 'EUR', 'enablebanking')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO portfolio_positions(symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency)
+         VALUES ('VWCE', 'Vanguard FTSE All-World', 'ETF', 'eToro', 10.0, 100.0, 120.0, 'EUR')",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO liabilities(name, liability_type, balance, apr, monthly_payment, currency)
+         VALUES ('Bike Loan', 'Loan', 500.0, 2.5, 50.0, 'EUR')",
         [],
     )
     .unwrap();
@@ -482,10 +506,11 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
     assert!(!init_status.running);
     assert!(!init_status.allow_raw_transactions);
     assert!(!init_status.allow_write);
+    assert!(!init_status.allow_external_assets);
 
     // Pick a high test port unlikely to collide
     let port = 18422;
-    let (st, tok_opt) = mgr.apply(true, port, false, false, None, 17421).await.unwrap();
+    let (st, tok_opt) = mgr.apply(true, port, false, false, false, None, 17421).await.unwrap();
     assert!(st.running);
     let token = tok_opt.expect("first enable should emit one-time token");
     assert!(token.starts_with("fnm_"));
@@ -530,8 +555,41 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
         .collect();
     assert!(names.contains(&"get_financial_summary"));
     assert!(names.contains(&"get_savings_goals"));
+    assert!(names.contains(&"list_accounts"));
+    assert!(names.contains(&"list_external_assets"));
     assert!(!names.contains(&"list_transactions"));
     assert!(!names.contains(&"categorize_transaction"));
+    assert!(!names.contains(&"import_external_assets"));
+    assert!(!names.contains(&"clear_external_assets"));
+
+    // 2b. list_accounts exposes safe metadata only (zero IBANs / external_id / session_id)
+    let r_accts = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": { "name": "list_accounts", "arguments": {} } }))
+        .send()
+        .await
+        .unwrap();
+    let accts_res: serde_json::Value = r_accts.json().await.unwrap();
+    assert_eq!(accts_res["result"]["isError"], false);
+    let accts_text = accts_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(!accts_text.contains("NL91ABNA0417164300"));
+    assert!(!accts_text.contains("SECRET_EXT_UID"));
+    assert!(!accts_text.contains("SECRET_SESSION_999"));
+    let accts_payload: serde_json::Value = serde_json::from_str(accts_text).unwrap();
+    assert_eq!(accts_payload["configured_accounts"][0]["name"], "Main Checking");
+    assert_eq!(accts_payload["portfolio_accounts"][0]["account_name"], "eToro");
+    assert_eq!(accts_payload["connected_providers"][0]["institution"], "ABN AMRO");
+
+    // 2c. import_external_assets blocked when allow_external_assets is OFF
+    let r_ext_denied = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": { "name": "import_external_assets", "arguments": { "source_label": "IBKR", "items": [{ "external_key": "k1", "kind": "cash", "name": "Cash", "value": 100.0 }] } } }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_ext_denied.json::<serde_json::Value>().await.unwrap()["result"]["isError"], true);
 
     // 3. Raw & write calls blocked when toggles are OFF
     let r_raw_denied = client
@@ -543,9 +601,9 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
         .unwrap();
     assert_eq!(r_raw_denied.json::<serde_json::Value>().await.unwrap()["result"]["isError"], true);
 
-    // 4. Enable raw + write tools and verify end-to-end
-    let (st2, no_new_tok) = mgr.apply(true, port, true, true, None, 17421).await.unwrap();
-    assert!(st2.allow_raw_transactions && st2.allow_write);
+    // 4. Enable raw + write + external_assets tools and verify end-to-end
+    let (st2, no_new_tok) = mgr.apply(true, port, true, true, true, None, 17421).await.unwrap();
+    assert!(st2.allow_raw_transactions && st2.allow_write && st2.allow_external_assets);
     assert!(no_new_tok.is_none());
 
     let r_tx = client
@@ -663,6 +721,110 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
         .unwrap();
     assert_eq!(rec_flag, 1);
 
+    // 4d. External assets: dry_run -> upsert -> idempotent re-import -> wealth rollup -> scoped clear -> full clear
+    let ext_items = serde_json::json!([
+        { "external_key": "ibkr-cash", "kind": "cash", "name": "IBKR EUR Cash", "value": 1500.0, "currency": "EUR", "as_of_date": "2026-12-28" },
+        { "external_key": "ibkr-cspx", "kind": "position", "asset_class": "ETF", "symbol": "CSPX", "name": "iShares Core S&P 500", "quantity": 5.0, "avg_cost": 400.0, "current_price": 500.0, "currency": "EUR", "as_of_date": "2026-12-28" },
+        { "external_key": "ibkr-margin", "kind": "liability", "asset_class": "Margin", "name": "IBKR Margin", "value": 300.0, "currency": "EUR", "as_of_date": "2026-12-28" }
+    ]);
+
+    let r_dry = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 54, "method": "tools/call", "params": { "name": "import_external_assets", "arguments": { "source_label": "IBKR", "dry_run": true, "items": ext_items } } }))
+        .send()
+        .await
+        .unwrap();
+    let dry_payload: serde_json::Value = serde_json::from_str(r_dry.json::<serde_json::Value>().await.unwrap()["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(dry_payload["dry_run"], true);
+    assert_eq!(dry_payload["created_count"], 3);
+    let ext_count_after_dry: i64 = db::open_connection(&db_path)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM external_assets", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ext_count_after_dry, 0);
+
+    let r_imp1 = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 55, "method": "tools/call", "params": { "name": "import_external_assets", "arguments": { "source_label": "IBKR", "items": ext_items } } }))
+        .send()
+        .await
+        .unwrap();
+    let imp1_payload: serde_json::Value = serde_json::from_str(r_imp1.json::<serde_json::Value>().await.unwrap()["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(imp1_payload["created_count"], 3);
+    assert_eq!(imp1_payload["updated_count"], 0);
+
+    // Second run is idempotent (all updates, zero duplicates)
+    let r_imp2 = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 56, "method": "tools/call", "params": { "name": "import_external_assets", "arguments": { "source_label": "IBKR", "items": ext_items } } }))
+        .send()
+        .await
+        .unwrap();
+    let imp2_payload: serde_json::Value = serde_json::from_str(r_imp2.json::<serde_json::Value>().await.unwrap()["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(imp2_payload["created_count"], 0);
+    assert_eq!(imp2_payload["updated_count"], 3);
+
+    // Add a second external source so we can test scoped clearing
+    client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 57, "method": "tools/call", "params": { "name": "import_external_assets", "arguments": { "source_label": "ColdWallet", "items": [{ "external_key": "btc-1", "kind": "position", "asset_class": "Crypto", "symbol": "BTC", "name": "Bitcoin", "quantity": 0.1, "current_price": 80000.0, "currency": "EUR" }] } } }))
+        .send()
+        .await
+        .unwrap();
+
+    // Check wealth rollup includes native + external and tags source='external'
+    let wd = finance_os_server::wealth::wealth_dashboard(&db::open_connection(&db_path).unwrap()).unwrap();
+    assert_eq!(wd.external_asset_count, 4);
+    assert_eq!(wd.cash_total, 1200.0 + 1500.0);
+    assert_eq!(wd.investment_total, 1200.0 + 2500.0 + 8000.0);
+    assert_eq!(wd.liability_total, 500.0 + 300.0);
+    assert!(wd.positions.iter().any(|p| p.symbol == "CSPX" && p.source == "external" && p.source_label == "IBKR"));
+    assert!(wd.positions.iter().any(|p| p.symbol == "VWCE" && p.source == "local"));
+
+    // Clear dry_run deletes nothing
+    let r_clr_dry = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 58, "method": "tools/call", "params": { "name": "clear_external_assets", "arguments": { "dry_run": true } } }))
+        .send()
+        .await
+        .unwrap();
+    let clr_dry: serde_json::Value = serde_json::from_str(r_clr_dry.json::<serde_json::Value>().await.unwrap()["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(clr_dry["matched_count"], 4);
+    assert_eq!(clr_dry["cleared_count"], 0);
+
+    // Clear only ColdWallet
+    let r_clr_cw = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 59, "method": "tools/call", "params": { "name": "clear_external_assets", "arguments": { "source_label": "ColdWallet" } } }))
+        .send()
+        .await
+        .unwrap();
+    let clr_cw: serde_json::Value = serde_json::from_str(r_clr_cw.json::<serde_json::Value>().await.unwrap()["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(clr_cw["cleared_count"], 1);
+
+    // Clear remaining external assets -> native tables untouched!
+    let r_clr_all = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 60, "method": "tools/call", "params": { "name": "clear_external_assets", "arguments": {} } }))
+        .send()
+        .await
+        .unwrap();
+    let clr_all: serde_json::Value = serde_json::from_str(r_clr_all.json::<serde_json::Value>().await.unwrap()["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(clr_all["cleared_count"], 3);
+
+    let wd_after = finance_os_server::wealth::wealth_dashboard(&db::open_connection(&db_path).unwrap()).unwrap();
+    assert_eq!(wd_after.external_asset_count, 0);
+    assert_eq!(wd_after.cash_total, 1200.0);
+    assert_eq!(wd_after.investment_total, 1200.0);
+    assert_eq!(wd_after.liability_total, 500.0);
+
     // 5. Rotate token -> old token rejected, new token accepted
     let (_st3, rotated) = mgr.rotate_token().unwrap();
     let r_old = client
@@ -683,7 +845,7 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
     assert_eq!(r_new.status(), 200);
 
     // 6. Clean stop closes listener
-    mgr.apply(false, port, true, true, None, 17421).await.unwrap();
+    mgr.apply(false, port, true, true, true, None, 17421).await.unwrap();
     assert!(!mgr.status(false).running);
     // Token hash persisted, never plaintext
     let cfg_raw = std::fs::read_to_string(dir.path().join("mcp.json")).unwrap();

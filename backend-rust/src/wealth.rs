@@ -20,6 +20,8 @@ pub struct Position {
     pub unrealized_pnl_base: f64,
     pub unrealized_pnl_pct: f64,
     pub weight_pct: f64,
+    pub source: String,
+    pub source_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,6 +34,8 @@ pub struct Liability {
     pub apr: f64,
     pub monthly_payment: f64,
     pub currency: String,
+    pub source: String,
+    pub source_label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -65,6 +69,8 @@ pub struct CashAccountRow {
     pub balance_base: f64,
     pub currency: String,
     pub provider: String,
+    pub source: String,
+    pub source_label: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -97,6 +103,7 @@ pub struct WealthDashboard {
     pub target_sum: f64,
     pub history: Vec<StackedPoint>,
     pub fx_rates: Vec<FxRateRow>,
+    pub external_asset_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -192,7 +199,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
          WHERE id IN (SELECT MAX(id) FROM cash_balance_snapshots GROUP BY account_name)
          ORDER BY account_name",
     )?;
-    let cash_accounts: Vec<CashAccountRow> = stmt
+    let mut cash_accounts: Vec<CashAccountRow> = stmt
         .query_map([], |r| {
             let bal: f64 = r.get(3)?;
             let cur: String = r.get(4)?;
@@ -204,10 +211,11 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                 balance_base: bal * latest_fx_rate(conn, &cur, &base),
                 currency: cur,
                 provider: r.get(5)?,
+                source: "local".into(),
+                source_label: String::new(),
             })
         })?
         .collect::<Result<_, _>>()?;
-    let cash_total: f64 = cash_accounts.iter().map(|c| c.balance_base).sum();
 
     // Positions
     let mut pstmt = conn.prepare(
@@ -242,28 +250,17 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                 unrealized_pnl_base: pnl,
                 unrealized_pnl_pct: pnl_pct,
                 weight_pct: 0.0,
+                source: "local".into(),
+                source_label: String::new(),
             })
         })?
         .collect::<Result<_, _>>()?;
-
-    let etf_total: f64 = positions.iter().filter(|p| p.asset_class == "ETF").map(|p| p.value_base).sum();
-    let stock_total: f64 = positions.iter().filter(|p| p.asset_class == "Stock").map(|p| p.value_base).sum();
-    let crypto_total: f64 = positions.iter().filter(|p| p.asset_class == "Crypto").map(|p| p.value_base).sum();
-    let other_total: f64 = positions
-        .iter()
-        .filter(|p| !matches!(p.asset_class.as_str(), "ETF" | "Stock" | "Crypto"))
-        .map(|p| p.value_base)
-        .sum();
-    let investment_total = etf_total + stock_total + crypto_total + other_total;
-    let total_cost: f64 = positions.iter().map(|p| p.cost_base).sum();
-    let unrealized_pnl = investment_total - total_cost;
-    let unrealized_pnl_pct = if total_cost > 0.0 { (unrealized_pnl / total_cost) * 100.0 } else { 0.0 };
 
     // Liabilities
     let mut lstmt = conn.prepare(
         "SELECT id, name, liability_type, balance, apr, monthly_payment, currency FROM liabilities ORDER BY balance DESC",
     )?;
-    let liabilities: Vec<Liability> = lstmt
+    let mut liabilities: Vec<Liability> = lstmt
         .query_map([], |r| {
             let bal: f64 = r.get(3)?;
             let cur: String = r.get(6)?;
@@ -276,9 +273,118 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                 apr: r.get(4)?,
                 monthly_payment: r.get(5)?,
                 currency: cur,
+                source: "local".into(),
+                source_label: String::new(),
             })
         })?
         .collect::<Result<_, _>>()?;
+
+    // Fold isolated `external_assets` rows (imported via MCP) into the wealth totals while keeping them clearly tagged.
+    let mut external_asset_count = 0usize;
+    if let Ok(mut estmt) = conn.prepare(
+        "SELECT id, source_label, kind, asset_class, account_name, symbol, name, quantity, avg_cost, current_price, value, currency, as_of_date
+         FROM external_assets ORDER BY source_label, kind, name",
+    ) {
+        let ext_rows = estmt.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, f64>(7)?,
+                r.get::<_, f64>(8)?,
+                r.get::<_, f64>(9)?,
+                r.get::<_, f64>(10)?,
+                r.get::<_, String>(11)?,
+                r.get::<_, String>(12)?,
+            ))
+        })?;
+        for item in ext_rows {
+            let (id, label, kind, asset_class, acct, symbol, name, qty, avg, price, val, cur, as_of) = item?;
+            external_asset_count += 1;
+            let fx = latest_fx_rate(conn, &cur, &base);
+            let acct_disp = if acct.is_empty() { label.clone() } else { acct };
+            match kind.as_str() {
+                "cash" => {
+                    let bal = if val != 0.0 { val } else { qty * price };
+                    cash_accounts.push(CashAccountRow {
+                        id: -id,
+                        account_name: if name.is_empty() { acct_disp.clone() } else { name },
+                        snapshot_date: if as_of.is_empty() {
+                            chrono::Utc::now().format("%Y-%m-%d").to_string()
+                        } else {
+                            as_of
+                        },
+                        balance: bal,
+                        balance_base: bal * fx,
+                        currency: cur,
+                        provider: "external".into(),
+                        source: "external".into(),
+                        source_label: label,
+                    });
+                }
+                "liability" => {
+                    let bal = if val != 0.0 { val.abs() } else { (qty * price).abs() };
+                    liabilities.push(Liability {
+                        id: -id,
+                        name,
+                        liability_type: if asset_class.is_empty() { "External".into() } else { asset_class },
+                        balance: bal,
+                        balance_base: bal * fx,
+                        apr: 0.0,
+                        monthly_payment: 0.0,
+                        currency: cur,
+                        source: "external".into(),
+                        source_label: label,
+                    });
+                }
+                _ => {
+                    let mkt = if price > 0.0 && qty > 0.0 { qty * price } else { val };
+                    let value_base = mkt * fx;
+                    let cost_base = if avg > 0.0 { qty * avg * fx } else { value_base };
+                    let pnl = value_base - cost_base;
+                    let pnl_pct = if cost_base > 0.0 { (pnl / cost_base) * 100.0 } else { 0.0 };
+                    positions.push(Position {
+                        id: -id,
+                        symbol: if symbol.is_empty() { "EXT".into() } else { symbol },
+                        name,
+                        asset_class: if asset_class.is_empty() { "Other".into() } else { asset_class },
+                        account_name: acct_disp,
+                        quantity: qty,
+                        avg_cost: avg,
+                        current_price: if price > 0.0 { price } else { mkt },
+                        currency: cur,
+                        market_value_orig: mkt,
+                        value_base,
+                        cost_base,
+                        unrealized_pnl_base: pnl,
+                        unrealized_pnl_pct: pnl_pct,
+                        weight_pct: 0.0,
+                        source: "external".into(),
+                        source_label: label,
+                    });
+                }
+            }
+        }
+    }
+
+    // Recompute totals including external_assets rows
+    let cash_total: f64 = cash_accounts.iter().map(|c| c.balance_base).sum();
+    let etf_total: f64 = positions.iter().filter(|p| p.asset_class == "ETF").map(|p| p.value_base).sum();
+    let stock_total: f64 = positions.iter().filter(|p| p.asset_class == "Stock").map(|p| p.value_base).sum();
+    let crypto_total: f64 = positions.iter().filter(|p| p.asset_class == "Crypto").map(|p| p.value_base).sum();
+    let other_total: f64 = positions
+        .iter()
+        .filter(|p| !matches!(p.asset_class.as_str(), "ETF" | "Stock" | "Crypto"))
+        .map(|p| p.value_base)
+        .sum();
+    let investment_total = etf_total + stock_total + crypto_total + other_total;
+    let total_cost: f64 = positions.iter().map(|p| p.cost_base).sum();
+    let unrealized_pnl = investment_total - total_cost;
+    let unrealized_pnl_pct = if total_cost > 0.0 { (unrealized_pnl / total_cost) * 100.0 } else { 0.0 };
     let liability_total: f64 = liabilities.iter().map(|l| l.balance_base).sum();
 
     let gross_assets = cash_total + investment_total;
@@ -391,6 +497,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         target_sum,
         history,
         fx_rates,
+        external_asset_count,
     })
 }
 

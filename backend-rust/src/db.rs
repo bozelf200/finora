@@ -372,6 +372,30 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             note TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+
+        -- Isolated table for assets/cash/liabilities imported by external AI tools via MCP.
+        -- Always tagged source = 'external' so they can be inspected and cleared without touching native bank/broker tables.
+        CREATE TABLE IF NOT EXISTS external_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            source TEXT NOT NULL DEFAULT 'external',
+            source_label TEXT NOT NULL DEFAULT 'External AI',
+            external_key TEXT NOT NULL,
+            kind TEXT NOT NULL DEFAULT 'position',
+            asset_class TEXT NOT NULL DEFAULT 'Other',
+            account_name TEXT NOT NULL DEFAULT '',
+            symbol TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL,
+            quantity REAL NOT NULL DEFAULT 1,
+            avg_cost REAL NOT NULL DEFAULT 0,
+            current_price REAL NOT NULL DEFAULT 0,
+            value REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            as_of_date TEXT NOT NULL DEFAULT '',
+            note TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE(source_label, external_key)
+        );
         "#,
     )?;
 

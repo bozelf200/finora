@@ -2,7 +2,7 @@ use crate::crypto::{constant_time_eq, sha256_hex};
 use crate::db::open_connection;
 use crate::error::{AppError, AppResult};
 use crate::vault::load_vault_meta;
-use crate::wealth::wealth_dashboard;
+use crate::wealth::{latest_fx_rate, record_net_worth_snapshot, wealth_dashboard};
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
@@ -34,6 +34,8 @@ pub struct McpSettings {
     #[serde(default)]
     pub allow_write: bool,
     #[serde(default)]
+    pub allow_external_assets: bool,
+    #[serde(default)]
     pub token_hash: String,
     #[serde(default)]
     pub token_prefix: String,
@@ -53,6 +55,7 @@ impl Default for McpSettings {
             port: DEFAULT_MCP_PORT,
             allow_raw_transactions: false,
             allow_write: false,
+            allow_external_assets: false,
             token_hash: String::new(),
             token_prefix: String::new(),
             user_id: None,
@@ -67,6 +70,7 @@ pub struct McpToolInfo {
     pub category: String,
     pub requires_raw: bool,
     pub requires_write: bool,
+    pub requires_external_assets: bool,
     pub active: bool,
 }
 
@@ -80,6 +84,8 @@ pub struct McpStatus {
     pub token_prefix: String,
     pub allow_raw_transactions: bool,
     pub allow_write: bool,
+    pub allow_external_assets: bool,
+    pub external_asset_count: i64,
     pub is_lan_listener: bool,
     pub tools: Vec<McpToolInfo>,
 }
@@ -113,7 +119,7 @@ fn generate_mcp_token() -> (String, String, String) {
     (token, hash, prefix)
 }
 
-pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo> {
+pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_assets: bool) -> Vec<McpToolInfo> {
     vec![
         McpToolInfo {
             name: "get_financial_summary".into(),
@@ -121,6 +127,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Summary".into(),
             requires_raw: false,
             requires_write: false,
+            requires_external_assets: false,
             active: true,
         },
         McpToolInfo {
@@ -129,6 +136,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Budget".into(),
             requires_raw: false,
             requires_write: false,
+            requires_external_assets: false,
             active: true,
         },
         McpToolInfo {
@@ -137,14 +145,16 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Plan".into(),
             requires_raw: false,
             requires_write: false,
+            requires_external_assets: false,
             active: true,
         },
         McpToolInfo {
             name: "get_wealth_overview".into(),
-            description: "Holdings, liabilities, gross assets, net worth, cash total, and allocation drift.".into(),
+            description: "Holdings, liabilities, gross assets, net worth, cash total, and allocation drift (includes external_assets tagged source='external').".into(),
             category: "Wealth".into(),
             requires_raw: false,
             requires_write: false,
+            requires_external_assets: false,
             active: true,
         },
         McpToolInfo {
@@ -153,6 +163,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Analytics".into(),
             requires_raw: false,
             requires_write: false,
+            requires_external_assets: false,
             active: true,
         },
         McpToolInfo {
@@ -161,6 +172,25 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Categories".into(),
             requires_raw: false,
             requires_write: false,
+            requires_external_assets: false,
+            active: true,
+        },
+        McpToolInfo {
+            name: "list_accounts".into(),
+            description: "Configured bank, broker, and external sources (names, providers, currencies, counts — zero IBANs or credentials) so AI can avoid duplicate accounts.".into(),
+            category: "Accounts".into(),
+            requires_raw: false,
+            requires_write: false,
+            requires_external_assets: false,
+            active: true,
+        },
+        McpToolInfo {
+            name: "list_external_assets".into(),
+            description: "List all assets currently stored in the isolated external_assets table (tagged source='external').".into(),
+            category: "External".into(),
+            requires_raw: false,
+            requires_write: false,
+            requires_external_assets: false,
             active: true,
         },
         McpToolInfo {
@@ -169,6 +199,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Transactions".into(),
             requires_raw: true,
             requires_write: false,
+            requires_external_assets: false,
             active: allow_raw,
         },
         McpToolInfo {
@@ -177,6 +208,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Transactions".into(),
             requires_raw: true,
             requires_write: false,
+            requires_external_assets: false,
             active: allow_raw,
         },
         McpToolInfo {
@@ -185,6 +217,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Write".into(),
             requires_raw: false,
             requires_write: true,
+            requires_external_assets: false,
             active: allow_write,
         },
         McpToolInfo {
@@ -193,6 +226,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Write".into(),
             requires_raw: false,
             requires_write: true,
+            requires_external_assets: false,
             active: allow_write,
         },
         McpToolInfo {
@@ -201,6 +235,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Write".into(),
             requires_raw: false,
             requires_write: true,
+            requires_external_assets: false,
             active: allow_write,
         },
         McpToolInfo {
@@ -209,12 +244,31 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             category: "Write".into(),
             requires_raw: false,
             requires_write: true,
+            requires_external_assets: false,
             active: allow_write,
+        },
+        McpToolInfo {
+            name: "import_external_assets".into(),
+            description: "Upsert cash, holdings, or liabilities into the isolated external_assets table (source='external'). Supports dry_run preview (max 100 items).".into(),
+            category: "External".into(),
+            requires_raw: false,
+            requires_write: false,
+            requires_external_assets: true,
+            active: allow_external_assets,
+        },
+        McpToolInfo {
+            name: "clear_external_assets".into(),
+            description: "Clear rows from external_assets (optionally filtered by source_label, supports dry_run). Never touches native bank or broker tables.".into(),
+            category: "External".into(),
+            requires_raw: false,
+            requires_write: false,
+            requires_external_assets: true,
+            active: allow_external_assets,
         },
     ]
 }
 
-fn tool_definitions_json(allow_raw: bool, allow_write: bool) -> Vec<Value> {
+fn tool_definitions_json(allow_raw: bool, allow_write: bool, allow_external_assets: bool) -> Vec<Value> {
     let mut defs = vec![
         json!({
             "name": "get_financial_summary",
@@ -263,6 +317,22 @@ fn tool_definitions_json(allow_raw: bool, allow_write: bool) -> Vec<Value> {
             "name": "list_categories",
             "description": "Lists all active user-defined categories and monthly budget caps.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "list_accounts",
+            "description": "Lists configured bank accounts, broker accounts, and external AI asset sources (safe metadata only: name, provider, currency, balances, counts — never IBANs or credentials) so you can avoid duplicating accounts when importing external assets.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "list_external_assets",
+            "description": "Lists rows stored in the isolated external_assets table (source='external').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_label": { "type": "string", "description": "Optional filter by source_label (e.g. 'IBKR')." }
+                },
+                "additionalProperties": false
+            }
         }),
     ];
 
@@ -373,6 +443,59 @@ fn tool_definitions_json(allow_raw: bool, allow_write: bool) -> Vec<Value> {
         }));
     }
 
+    if allow_external_assets {
+        defs.push(json!({
+            "name": "import_external_assets",
+            "description": "Upserts cash balances, holdings, or liabilities into the isolated external_assets table (always tagged source='external'). Call list_accounts first to avoid duplicating existing bank/broker accounts. Supports dry_run=true to preview changes before writing.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["source_label", "items"],
+                "properties": {
+                    "source_label": { "type": "string", "description": "Source label for grouping & easy clearing (e.g. 'IBKR', 'Cold Wallet', 'Real Estate')." },
+                    "dry_run": { "type": "boolean", "description": "If true, previews creates/updates without writing to the database." },
+                    "items": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "items": {
+                            "type": "object",
+                            "required": ["external_key", "kind", "name"],
+                            "properties": {
+                                "external_key": { "type": "string", "description": "Stable unique key within source_label for idempotent upserts." },
+                                "kind": { "type": "string", "enum": ["cash", "position", "liability"] },
+                                "asset_class": { "type": "string", "description": "Cash, ETF, Stock, Crypto, Other, or Liability." },
+                                "account_name": { "type": "string" },
+                                "symbol": { "type": "string" },
+                                "name": { "type": "string" },
+                                "quantity": { "type": "number" },
+                                "avg_cost": { "type": "number" },
+                                "current_price": { "type": "number" },
+                                "value": { "type": "number", "description": "Total value/balance in currency (used for cash/liability or fallback for position)." },
+                                "currency": { "type": "string", "description": "3-letter ISO code (default EUR)." },
+                                "as_of_date": { "type": "string", "description": "Optional YYYY-MM-DD valuation date." },
+                                "note": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }));
+        defs.push(json!({
+            "name": "clear_external_assets",
+            "description": "Clears rows from the isolated external_assets table only (never modifies native bank, eToro, or transaction tables). Supports dry_run=true and optional source_label filter.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "source_label": { "type": "string", "description": "Optional source_label to clear; omit to clear all external assets." },
+                    "dry_run": { "type": "boolean" }
+                },
+                "additionalProperties": false
+            }
+        }));
+    }
+
     defs
 }
 
@@ -408,6 +531,12 @@ impl McpServerManager {
         let running = active_ref.is_some();
         let port = active_ref.map(|a| a.port).unwrap_or(settings.port);
         let url = format!("http://127.0.0.1:{port}/mcp");
+        let external_asset_count = self
+            .resolve_target_db(&settings)
+            .ok()
+            .and_then(|p| open_connection(&p).ok())
+            .and_then(|c| c.query_row("SELECT COUNT(*) FROM external_assets", [], |r| r.get::<_, i64>(0)).ok())
+            .unwrap_or(0);
         McpStatus {
             enabled: settings.enabled,
             running,
@@ -417,8 +546,14 @@ impl McpServerManager {
             token_prefix: settings.token_prefix.clone(),
             allow_raw_transactions: settings.allow_raw_transactions,
             allow_write: settings.allow_write,
+            allow_external_assets: settings.allow_external_assets,
+            external_asset_count,
             is_lan_listener,
-            tools: build_tool_catalog(settings.allow_raw_transactions, settings.allow_write),
+            tools: build_tool_catalog(
+                settings.allow_raw_transactions,
+                settings.allow_write,
+                settings.allow_external_assets,
+            ),
         }
     }
 
@@ -473,6 +608,7 @@ impl McpServerManager {
         port: u16,
         allow_raw_transactions: bool,
         allow_write: bool,
+        allow_external_assets: bool,
         user_id: Option<i64>,
         lan_port: u16,
     ) -> AppResult<(McpStatus, Option<String>)> {
@@ -491,6 +627,7 @@ impl McpServerManager {
         next.port = port;
         next.allow_raw_transactions = allow_raw_transactions;
         next.allow_write = allow_write;
+        next.allow_external_assets = allow_external_assets;
         if user_id.is_some() {
             next.user_id = user_id;
         }
@@ -631,6 +768,7 @@ async fn handle_mcp_get(
             "method": "POST",
             "allow_raw_transactions": settings.allow_raw_transactions,
             "allow_write": settings.allow_write,
+            "allow_external_assets": settings.allow_external_assets,
         })),
     )
         .into_response()
@@ -725,7 +863,7 @@ async fn handle_mcp_post(
         "ping" => rpc_ok(id, json!({})),
         "tools/list" => rpc_ok(
             id,
-            json!({ "tools": tool_definitions_json(settings.allow_raw_transactions, settings.allow_write) }),
+            json!({ "tools": tool_definitions_json(settings.allow_raw_transactions, settings.allow_write, settings.allow_external_assets) }),
         ),
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -790,6 +928,24 @@ fn execute_tool(conn: &Connection, name: &str, args: &Value, settings: &McpSetti
         "get_wealth_overview" => tool_wealth_overview(conn),
         "get_monthly_trends" => tool_monthly_trends(conn, args),
         "list_categories" => tool_list_categories(conn),
+        "list_accounts" => tool_list_accounts(conn),
+        "list_external_assets" => tool_list_external_assets(conn, args),
+        "import_external_assets" => {
+            if !settings.allow_external_assets {
+                return Err(AppError::forbidden(
+                    "Importing external assets via MCP is disabled. Enable 'Allow importing external assets' in Finora Settings → MCP.",
+                ));
+            }
+            tool_import_external_assets(conn, args)
+        }
+        "clear_external_assets" => {
+            if !settings.allow_external_assets {
+                return Err(AppError::forbidden(
+                    "Clearing external assets via MCP is disabled. Enable 'Allow importing external assets' in Finora Settings → MCP.",
+                ));
+            }
+            tool_clear_external_assets(conn, args)
+        }
         "list_transactions" => {
             if !settings.allow_raw_transactions {
                 return Err(AppError::forbidden(
@@ -1410,5 +1566,580 @@ fn tool_update_transaction_flags(conn: &Connection, args: &Value) -> AppResult<V
         "updated_count": updated_ids.len(),
         "updated_ids": updated_ids,
         "missing_ids": missing_ids,
+    }))
+}
+
+fn tool_list_accounts(conn: &Connection) -> AppResult<Value> {
+    let base: String = conn
+        .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "EUR".into());
+
+    // Configured accounts (safe metadata only — never external_id, IBANs, or credentials)
+    let mut astmt = conn.prepare(
+        "SELECT a.id, a.name, a.provider, a.currency, a.account_type, a.is_active,
+                (SELECT COUNT(*) FROM transactions t WHERE t.account_id = a.id) AS tx_count,
+                (SELECT s.balance FROM cash_balance_snapshots s WHERE s.account_id = a.id ORDER BY s.id DESC LIMIT 1) AS latest_balance,
+                (SELECT s.snapshot_date FROM cash_balance_snapshots s WHERE s.account_id = a.id ORDER BY s.id DESC LIMIT 1) AS latest_date
+         FROM accounts a
+         ORDER BY a.is_active DESC, a.provider ASC, a.name ASC",
+    )?;
+    let configured_accounts: Vec<Value> = astmt
+        .query_map([], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "provider": r.get::<_, String>(2)?,
+                "currency": r.get::<_, String>(3)?,
+                "account_type": r.get::<_, String>(4)?,
+                "is_active": r.get::<_, i64>(5)? != 0,
+                "transaction_count": r.get::<_, i64>(6)?,
+                "latest_cash_balance": r.get::<_, Option<f64>>(7)?,
+                "latest_cash_date": r.get::<_, Option<String>>(8)?,
+                "source": "local",
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    // Connected bank/broker providers (never expose session_id or raw accounts_json)
+    let mut sstmt = conn.prepare(
+        "SELECT provider, status, aspsp_name, aspsp_country, updated_at
+         FROM provider_sessions
+         ORDER BY updated_at DESC",
+    )?;
+    let connected_providers: Vec<Value> = sstmt
+        .query_map([], |r| {
+            Ok(json!({
+                "provider": r.get::<_, String>(0)?,
+                "status": r.get::<_, String>(1)?,
+                "institution": r.get::<_, String>(2)?,
+                "country": r.get::<_, String>(3)?,
+                "updated_at": r.get::<_, String>(4)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    // Native broker/portfolio accounts from portfolio_positions
+    let mut pstmt = conn.prepare(
+        "SELECT account_name, currency, asset_class, quantity, current_price
+         FROM portfolio_positions
+         ORDER BY account_name ASC",
+    )?;
+    let mut broker_map: std::collections::BTreeMap<String, (usize, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, f64)> =
+        std::collections::BTreeMap::new();
+    let pos_rows = pstmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, f64>(4)?,
+        ))
+    })?;
+    for row in pos_rows {
+        let (acct, cur, cls, qty, price) = row?;
+        let fx = latest_fx_rate(conn, &cur, &base);
+        let entry = broker_map.entry(acct).or_default();
+        entry.0 += 1;
+        entry.1.insert(cur);
+        entry.2.insert(cls);
+        entry.3 += qty * price * fx;
+    }
+    let portfolio_accounts: Vec<Value> = broker_map
+        .into_iter()
+        .map(|(name, (count, currencies, classes, total_base))| {
+            json!({
+                "account_name": name,
+                "holding_count": count,
+                "currencies": currencies.into_iter().collect::<Vec<_>>(),
+                "asset_classes": classes.into_iter().collect::<Vec<_>>(),
+                "value_base": (total_base * 100.0).round() / 100.0,
+                "source": "local",
+            })
+        })
+        .collect();
+
+    // Isolated external AI asset sources
+    let mut estmt = conn.prepare(
+        "SELECT source_label, kind, currency, quantity, current_price, value, as_of_date
+         FROM external_assets
+         ORDER BY source_label ASC",
+    )?;
+    let mut ext_map: std::collections::BTreeMap<String, (usize, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, f64, f64, String)> =
+        std::collections::BTreeMap::new();
+    let ext_rows = estmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, f64>(3)?,
+            r.get::<_, f64>(4)?,
+            r.get::<_, f64>(5)?,
+            r.get::<_, String>(6)?,
+        ))
+    })?;
+    for row in ext_rows {
+        let (label, kind, cur, qty, price, val, as_of) = row?;
+        let fx = latest_fx_rate(conn, &cur, &base);
+        let amt = match kind.as_str() {
+            "cash" | "liability" => {
+                if val != 0.0 {
+                    val.abs()
+                } else {
+                    (qty * price).abs()
+                }
+            }
+            _ => {
+                if price > 0.0 && qty > 0.0 {
+                    qty * price
+                } else {
+                    val
+                }
+            }
+        } * fx;
+        let entry = ext_map.entry(label).or_default();
+        entry.0 += 1;
+        entry.1.insert(kind.clone());
+        entry.2.insert(cur);
+        if kind == "liability" {
+            entry.4 += amt;
+        } else {
+            entry.3 += amt;
+        }
+        if as_of > entry.5 {
+            entry.5 = as_of;
+        }
+    }
+    let external_sources: Vec<Value> = ext_map
+        .into_iter()
+        .map(|(label, (count, kinds, currencies, assets_base, liab_base, latest_date))| {
+            json!({
+                "source": "external",
+                "source_label": label,
+                "item_count": count,
+                "kinds": kinds.into_iter().collect::<Vec<_>>(),
+                "currencies": currencies.into_iter().collect::<Vec<_>>(),
+                "gross_assets_base": (assets_base * 100.0).round() / 100.0,
+                "liabilities_base": (liab_base * 100.0).round() / 100.0,
+                "latest_as_of_date": if latest_date.is_empty() { Value::Null } else { Value::String(latest_date) },
+            })
+        })
+        .collect();
+
+    Ok(json!({
+        "base_currency": base,
+        "privacy_mode": "safe_metadata_only",
+        "configured_accounts": configured_accounts,
+        "connected_providers": connected_providers,
+        "portfolio_accounts": portfolio_accounts,
+        "external_sources": external_sources,
+        "note": "IBANs, external account UIDs, session IDs, and credentials are never returned. Avoid importing accounts already listed under configured_accounts or portfolio_accounts."
+    }))
+}
+
+pub fn query_external_assets_json(conn: &Connection, source_label: Option<&str>) -> AppResult<Value> {
+    let base: String = conn
+        .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "EUR".into());
+
+    let mut stmt = if source_label.is_some() {
+        conn.prepare(
+            "SELECT id, source, source_label, external_key, kind, asset_class, account_name, symbol, name,
+                    quantity, avg_cost, current_price, value, currency, as_of_date, note, updated_at
+             FROM external_assets
+             WHERE source_label = ?1
+             ORDER BY source_label ASC, kind ASC, name ASC",
+        )?
+    } else {
+        conn.prepare(
+            "SELECT id, source, source_label, external_key, kind, asset_class, account_name, symbol, name,
+                    quantity, avg_cost, current_price, value, currency, as_of_date, note, updated_at
+             FROM external_assets
+             ORDER BY source_label ASC, kind ASC, name ASC",
+        )?
+    };
+
+    let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Value> {
+        let kind: String = r.get(4)?;
+        let qty: f64 = r.get(9)?;
+        let price: f64 = r.get(11)?;
+        let val: f64 = r.get(12)?;
+        let cur: String = r.get(13)?;
+        let fx = latest_fx_rate(conn, &cur, &base);
+        let eff_orig = match kind.as_str() {
+            "cash" => {
+                if val != 0.0 {
+                    val
+                } else {
+                    qty * price
+                }
+            }
+            "liability" => {
+                if val != 0.0 {
+                    val.abs()
+                } else {
+                    (qty * price).abs()
+                }
+            }
+            _ => {
+                if price > 0.0 && qty > 0.0 {
+                    qty * price
+                } else {
+                    val
+                }
+            }
+        };
+        Ok(json!({
+            "id": r.get::<_, i64>(0)?,
+            "source": r.get::<_, String>(1)?,
+            "source_label": r.get::<_, String>(2)?,
+            "external_key": r.get::<_, String>(3)?,
+            "kind": kind,
+            "asset_class": r.get::<_, String>(5)?,
+            "account_name": r.get::<_, String>(6)?,
+            "symbol": r.get::<_, String>(7)?,
+            "name": r.get::<_, String>(8)?,
+            "quantity": qty,
+            "avg_cost": r.get::<_, f64>(10)?,
+            "current_price": price,
+            "value": val,
+            "value_base": (eff_orig * fx * 100.0).round() / 100.0,
+            "fx_rate_to_base": fx,
+            "currency": cur,
+            "as_of_date": r.get::<_, String>(14)?,
+            "note": r.get::<_, String>(15)?,
+            "updated_at": r.get::<_, String>(16)?,
+        }))
+    };
+
+    let items: Vec<Value> = if let Some(lbl) = source_label {
+        stmt.query_map(params![lbl], map_row)?
+            .collect::<Result<_, _>>()?
+    } else {
+        stmt.query_map([], map_row)?.collect::<Result<_, _>>()?
+    };
+
+    let mut label_set = std::collections::BTreeSet::new();
+    for item in &items {
+        if let Some(lbl) = item.get("source_label").and_then(|v| v.as_str()) {
+            label_set.insert(lbl.to_string());
+        }
+    }
+
+    Ok(json!({
+        "base_currency": base,
+        "count": items.len(),
+        "source_labels": label_set.into_iter().collect::<Vec<_>>(),
+        "items": items,
+    }))
+}
+
+fn tool_list_external_assets(conn: &Connection, args: &Value) -> AppResult<Value> {
+    let label = args
+        .get("source_label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    query_external_assets_json(conn, label)
+}
+
+fn tool_import_external_assets(conn: &Connection, args: &Value) -> AppResult<Value> {
+    let source_label = args
+        .get("source_label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError::bad_request("Missing non-empty source_label"))?;
+    let source_label: String = source_label.chars().take(60).collect();
+
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let items = args
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| AppError::bad_request("Missing items array"))?;
+    if items.is_empty() {
+        return Err(AppError::bad_request("items array cannot be empty"));
+    }
+    if items.len() > 100 {
+        return Err(AppError::bad_request("Maximum 100 items per import call"));
+    }
+
+    let base: String = conn
+        .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
+        .unwrap_or_else(|_| "EUR".into());
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+
+    let mut created_count = 0usize;
+    let mut updated_count = 0usize;
+    let mut results = Vec::with_capacity(items.len());
+
+    // Pre-validate every item before writing any rows
+    struct ParsedExternalItem {
+        external_key: String,
+        kind: String,
+        asset_class: String,
+        account_name: String,
+        symbol: String,
+        name: String,
+        quantity: f64,
+        avg_cost: f64,
+        current_price: f64,
+        value: f64,
+        currency: String,
+        as_of_date: String,
+        note: String,
+    }
+
+    let finite_or = |obj: &Value, key: &str, default: f64| -> AppResult<f64> {
+        match obj.get(key) {
+            None | Some(Value::Null) => Ok(default),
+            Some(v) => {
+                let n = v
+                    .as_f64()
+                    .ok_or_else(|| AppError::bad_request(format!("Field '{key}' must be a number")))?;
+                if !n.is_finite() {
+                    return Err(AppError::bad_request(format!("Field '{key}' must be finite")));
+                }
+                Ok(n)
+            }
+        }
+    };
+
+    let mut parsed = Vec::with_capacity(items.len());
+    for (idx, raw) in items.iter().enumerate() {
+        let external_key: String = raw
+            .get("external_key")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::bad_request(format!("items[{idx}] missing external_key")))?
+            .chars()
+            .take(120)
+            .collect();
+        let kind = raw
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_lowercase())
+            .unwrap_or_default();
+        if !matches!(kind.as_str(), "cash" | "position" | "liability") {
+            return Err(AppError::bad_request(format!(
+                "items[{idx}].kind must be 'cash', 'position', or 'liability'"
+            )));
+        }
+        let name: String = raw
+            .get("name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| AppError::bad_request(format!("items[{idx}] missing name")))?
+            .chars()
+            .take(160)
+            .collect();
+
+        let default_class = match kind.as_str() {
+            "cash" => "Cash",
+            "liability" => "Liability",
+            _ => "Other",
+        };
+        let asset_class: String = raw
+            .get("asset_class")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(default_class)
+            .chars()
+            .take(40)
+            .collect();
+        let account_name: String = raw
+            .get("account_name")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&source_label)
+            .chars()
+            .take(80)
+            .collect();
+        let symbol: String = raw
+            .get("symbol")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_uppercase())
+            .unwrap_or_default()
+            .chars()
+            .take(32)
+            .collect();
+        let quantity = finite_or(raw, "quantity", 1.0)?;
+        let avg_cost = finite_or(raw, "avg_cost", 0.0)?;
+        let current_price = finite_or(raw, "current_price", 0.0)?;
+        let mut value = finite_or(raw, "value", 0.0)?;
+        if kind == "position" && value == 0.0 && quantity > 0.0 && current_price > 0.0 {
+            value = quantity * current_price;
+        }
+        let currency = raw
+            .get("currency")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_uppercase())
+            .filter(|s| s.len() == 3 && s.chars().all(|c| c.is_ascii_alphabetic()))
+            .unwrap_or_else(|| base.clone());
+        let as_of_date: String = raw
+            .get("as_of_date")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&today)
+            .chars()
+            .take(20)
+            .collect();
+        let note: String = raw
+            .get("note")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .unwrap_or("")
+            .chars()
+            .take(240)
+            .collect();
+
+        parsed.push(ParsedExternalItem {
+            external_key,
+            kind,
+            asset_class,
+            account_name,
+            symbol,
+            name,
+            quantity,
+            avg_cost,
+            current_price,
+            value,
+            currency,
+            as_of_date,
+            note,
+        });
+    }
+
+    for item in parsed {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM external_assets WHERE source_label = ?1 AND external_key = ?2",
+            params![source_label, item.external_key],
+            |r| r.get(0),
+        )?;
+        let action = if exists > 0 {
+            updated_count += 1;
+            "update"
+        } else {
+            created_count += 1;
+            "create"
+        };
+
+        if !dry_run {
+            conn.execute(
+                "INSERT INTO external_assets(
+                    source, source_label, external_key, kind, asset_class, account_name,
+                    symbol, name, quantity, avg_cost, current_price, value, currency,
+                    as_of_date, note, updated_at
+                 ) VALUES (
+                    'external', ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+                    ?13, ?14, CURRENT_TIMESTAMP
+                 )
+                 ON CONFLICT(source_label, external_key) DO UPDATE SET
+                    source = 'external',
+                    kind = excluded.kind,
+                    asset_class = excluded.asset_class,
+                    account_name = excluded.account_name,
+                    symbol = excluded.symbol,
+                    name = excluded.name,
+                    quantity = excluded.quantity,
+                    avg_cost = excluded.avg_cost,
+                    current_price = excluded.current_price,
+                    value = excluded.value,
+                    currency = excluded.currency,
+                    as_of_date = excluded.as_of_date,
+                    note = excluded.note,
+                    updated_at = CURRENT_TIMESTAMP",
+                params![
+                    source_label,
+                    item.external_key,
+                    item.kind,
+                    item.asset_class,
+                    item.account_name,
+                    item.symbol,
+                    item.name,
+                    item.quantity,
+                    item.avg_cost,
+                    item.current_price,
+                    item.value,
+                    item.currency,
+                    item.as_of_date,
+                    item.note,
+                ],
+            )?;
+        }
+
+        results.push(json!({
+            "action": action,
+            "external_key": item.external_key,
+            "kind": item.kind,
+            "name": item.name,
+            "currency": item.currency,
+            "value": item.value,
+            "as_of_date": item.as_of_date,
+        }));
+    }
+
+    if !dry_run {
+        let _ = record_net_worth_snapshot(conn, &today);
+    }
+
+    Ok(json!({
+        "dry_run": dry_run,
+        "source": "external",
+        "source_label": source_label,
+        "created_count": created_count,
+        "updated_count": updated_count,
+        "total_processed": results.len(),
+        "items": results,
+    }))
+}
+
+fn tool_clear_external_assets(conn: &Connection, args: &Value) -> AppResult<Value> {
+    let source_label = args
+        .get("source_label")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let dry_run = args
+        .get("dry_run")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    let matched: i64 = match source_label {
+        Some(lbl) => conn.query_row(
+            "SELECT COUNT(*) FROM external_assets WHERE source_label = ?1",
+            params![lbl],
+            |r| r.get(0),
+        )?,
+        None => conn.query_row("SELECT COUNT(*) FROM external_assets", [], |r| r.get(0))?,
+    };
+
+    let cleared = if dry_run {
+        0
+    } else {
+        let n = match source_label {
+            Some(lbl) => conn.execute(
+                "DELETE FROM external_assets WHERE source_label = ?1",
+                params![lbl],
+            )?,
+            None => conn.execute("DELETE FROM external_assets", [])?,
+        };
+        let _ = record_net_worth_snapshot(conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+        n as i64
+    };
+
+    Ok(json!({
+        "dry_run": dry_run,
+        "source_label": source_label,
+        "matched_count": matched,
+        "cleared_count": cleared,
     }))
 }
