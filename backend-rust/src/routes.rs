@@ -152,6 +152,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/wealth/liabilities", post(create_liability))
         .route("/wealth/liabilities/:id", delete(delete_liability))
         .route("/wealth/targets", put(save_targets))
+        .route("/wealth/asset-classes", post(create_asset_class))
+        .route("/wealth/asset-classes/:name", delete(delete_asset_class))
+        .route("/wealth/positions/:id/class", put(update_position_class))
         .route("/wealth/cash-snapshots", post(create_cash_snapshot))
         .route("/wealth/snapshots", post(take_wealth_snapshot))
         .route("/wealth/fx-rates", put(upsert_fx_rate))
@@ -3537,6 +3540,84 @@ async fn save_targets(State(state): State<Arc<AppState>>, Json(targets): Json<Ha
         )?;
     }
     Ok(Json(json!({ "saved": true })))
+}
+
+#[derive(Deserialize)]
+struct AssetClassInput {
+    name: String,
+    color: Option<String>,
+}
+
+async fn create_asset_class(State(state): State<Arc<AppState>>, Json(p): Json<AssetClassInput>) -> AppResult<(StatusCode, Json<Value>)> {
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Asset class name is required"));
+    }
+    if name.len() > 32 {
+        return Err(AppError::bad_request("Asset class name must be 32 characters or fewer"));
+    }
+    let color = p.color.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("#0f766e");
+    let conn = state.conn()?;
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(1) FROM asset_classes WHERE lower(name) = lower(?1)", [name], |r| r.get(0))
+        .unwrap_or(0);
+    if exists > 0 {
+        return Err(AppError::bad_request("Asset class already exists"));
+    }
+    let max_order: i64 = conn
+        .query_row("SELECT COALESCE(MAX(sort_order), 20) FROM asset_classes", [], |r| r.get(0))
+        .unwrap_or(20);
+    conn.execute(
+        "INSERT INTO asset_classes(name, color, sort_order, is_system) VALUES (?1, ?2, ?3, 0)",
+        params![name, color, max_order + 10],
+    )?;
+    let _ = conn.execute(
+        "INSERT OR IGNORE INTO allocation_targets(asset_class, target_pct) VALUES (?1, 0.0)",
+        [name],
+    );
+    Ok((StatusCode::CREATED, Json(json!({ "name": name, "color": color, "is_system": false }))))
+}
+
+async fn delete_asset_class(State(state): State<Arc<AppState>>, Path(name): Path<String>) -> AppResult<Json<Value>> {
+    let trimmed = name.trim();
+    if trimmed.eq_ignore_ascii_case("cash") || trimmed.eq_ignore_ascii_case("stock") {
+        return Err(AppError::bad_request("Default asset classes (Cash, Stock) cannot be deleted"));
+    }
+    let conn = state.conn()?;
+    conn.execute("UPDATE portfolio_positions SET asset_class = 'Stock' WHERE lower(asset_class) = lower(?1)", [trimmed])?;
+    conn.execute("DELETE FROM asset_class_overrides WHERE lower(asset_class) = lower(?1)", [trimmed])?;
+    conn.execute("DELETE FROM allocation_targets WHERE lower(asset_class) = lower(?1)", [trimmed])?;
+    conn.execute("DELETE FROM asset_classes WHERE lower(name) = lower(?1) AND is_system = 0", [trimmed])?;
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(Json(json!({ "deleted": trimmed })))
+}
+
+#[derive(Deserialize)]
+struct PositionClassInput {
+    asset_class: String,
+}
+
+async fn update_position_class(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<PositionClassInput>,
+) -> AppResult<Json<Value>> {
+    let cls = p.asset_class.trim();
+    if cls.is_empty() || cls.eq_ignore_ascii_case("cash") {
+        return Err(AppError::bad_request("Choose a valid investment asset class"));
+    }
+    let conn = state.conn()?;
+    let symbol: String = conn.query_row("SELECT symbol FROM portfolio_positions WHERE id = ?1", [id], |r| r.get(0))?;
+    conn.execute(
+        "UPDATE portfolio_positions SET asset_class = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+        params![cls, id],
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO asset_class_overrides(symbol, asset_class) VALUES (?1, ?2)",
+        params![symbol.to_uppercase(), cls],
+    )?;
+    let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
+    Ok(Json(json!({ "id": id, "symbol": symbol, "asset_class": cls })))
 }
 
 #[derive(Deserialize)]

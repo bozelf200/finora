@@ -41,8 +41,18 @@ pub struct Liability {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssetClassRow {
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub is_system: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AllocationDrift {
     pub asset_class: String,
+    pub color: String,
+    pub is_system: bool,
     pub actual_value: f64,
     pub actual_pct: f64,
     pub target_pct: f64,
@@ -101,6 +111,7 @@ pub struct WealthDashboard {
     pub cash_accounts: Vec<CashAccountRow>,
     pub positions: Vec<Position>,
     pub liabilities: Vec<Liability>,
+    pub asset_classes: Vec<AssetClassRow>,
     pub allocation_drift: Vec<AllocationDrift>,
     pub target_sum: f64,
     pub history: Vec<StackedPoint>,
@@ -421,28 +432,77 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         }
     }
 
-    // Target allocation & rebalancing drift
+    // Asset classes (defaults: Cash, Stock + any user-defined classes)
+    let mut asset_classes: Vec<AssetClassRow> = Vec::new();
+    if let Ok(mut acstmt) = conn.prepare(
+        "SELECT name, color, sort_order, is_system FROM asset_classes ORDER BY sort_order ASC, name ASC",
+    ) {
+        if let Ok(iter) = acstmt.query_map([], |r| {
+            Ok(AssetClassRow {
+                name: r.get(0)?,
+                color: r.get(1)?,
+                sort_order: r.get(2)?,
+                is_system: r.get::<_, i64>(3)? != 0,
+            })
+        }) {
+            for item in iter.flatten() {
+                asset_classes.push(item);
+            }
+        }
+    }
+    if asset_classes.is_empty() {
+        asset_classes.push(AssetClassRow { name: "Cash".into(), color: "#132b52".into(), sort_order: 10, is_system: true });
+        asset_classes.push(AssetClassRow { name: "Stock".into(), color: "#2563eb".into(), sort_order: 20, is_system: true });
+    }
+
+    // Target allocation & rebalancing drift (dynamic over registered classes + any class actually held)
     let mut tstmt = conn.prepare("SELECT asset_class, target_pct FROM allocation_targets")?;
     let mut targets: HashMap<String, f64> = HashMap::new();
     for r in tstmt.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, f64>(1)?)))? {
         let (k, v) = r?;
         targets.insert(k, v);
     }
-    let classes = [
-        ("Cash", cash_total),
-        ("ETF", etf_total),
-        ("Stock", stock_total),
-        ("Crypto", crypto_total),
-    ];
-    let allocation_drift: Vec<AllocationDrift> = classes
+
+    let fallback_colors = ["#0f766e", "#6d28d9", "#d97706", "#be123c", "#0284c7", "#475569"];
+    let mut class_order: Vec<(String, String, bool)> = asset_classes
         .iter()
-        .map(|(cls, actual)| {
-            let target_pct = *targets.get(*cls).unwrap_or(&0.0);
+        .map(|c| (c.name.clone(), c.color.clone(), c.is_system))
+        .collect();
+    let mut seen_lower: std::collections::HashSet<String> = class_order.iter().map(|(n, _, _)| n.to_lowercase()).collect();
+    let mut extra_idx = 0usize;
+    for p in &positions {
+        let low = p.asset_class.trim().to_lowercase();
+        if !low.is_empty() && seen_lower.insert(low) {
+            let col = fallback_colors[extra_idx % fallback_colors.len()].to_string();
+            extra_idx += 1;
+            class_order.push((p.asset_class.trim().to_string(), col, false));
+        }
+    }
+
+    let allocation_drift: Vec<AllocationDrift> = class_order
+        .into_iter()
+        .map(|(cls, color, is_system)| {
+            let actual = if cls.eq_ignore_ascii_case("cash") {
+                cash_total
+            } else {
+                positions
+                    .iter()
+                    .filter(|p| p.asset_class.eq_ignore_ascii_case(&cls))
+                    .map(|p| p.value_base)
+                    .sum()
+            };
+            let target_pct = targets
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(&cls))
+                .map(|(_, v)| *v)
+                .unwrap_or(0.0);
             let actual_pct = if gross_assets > 0.0 { (actual / gross_assets) * 100.0 } else { 0.0 };
             let target_eur = (target_pct / 100.0) * gross_assets;
             AllocationDrift {
-                asset_class: (*cls).to_string(),
-                actual_value: *actual,
+                asset_class: cls,
+                color,
+                is_system,
+                actual_value: actual,
                 actual_pct,
                 target_pct,
                 drift_pct: actual_pct - target_pct,
@@ -519,6 +579,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         cash_accounts,
         positions,
         liabilities,
+        asset_classes,
         allocation_drift,
         target_sum,
         history,

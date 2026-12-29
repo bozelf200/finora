@@ -686,12 +686,37 @@ pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<Normaliz
 }
 
 pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPosition]) -> AppResult<usize> {
+    let mut overrides: HashMap<String, String> = HashMap::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT upper(symbol), asset_class FROM asset_class_overrides") {
+        if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
+            for (sym, cls) in iter.flatten() {
+                overrides.insert(sym, cls);
+            }
+        }
+    }
+    let mut registered_classes: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(mut stmt) = conn.prepare("SELECT lower(name) FROM asset_classes") {
+        if let Ok(iter) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            for n in iter.flatten() {
+                registered_classes.insert(n);
+            }
+        }
+    }
+
     conn.execute("DELETE FROM portfolio_positions WHERE account_name = 'eToro'", [])?;
     for p in positions {
+        let sym_up = p.symbol.to_uppercase();
+        let resolved_class = if let Some(ov) = overrides.get(&sym_up) {
+            ov.clone()
+        } else if registered_classes.is_empty() || registered_classes.contains(&p.asset_class.to_lowercase()) {
+            p.asset_class.clone()
+        } else {
+            "Stock".into()
+        };
         conn.execute(
             "INSERT INTO portfolio_positions(symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency)
              VALUES (?1, ?2, ?3, 'eToro', ?4, ?5, ?6, ?7)",
-            params![p.symbol, p.name, p.asset_class, p.quantity, p.avg_cost, p.current_price, p.currency],
+            params![p.symbol, p.name, resolved_class, p.quantity, p.avg_cost, p.current_price, p.currency],
         )?;
     }
     let today = Utc::now().format("%Y-%m-%d").to_string();

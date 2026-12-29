@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.25.9";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.0";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2296,15 +2296,20 @@ function renderWealth() {
     </div>
     <div class="grid-2">
       <div class="card">
-        <h3>Target allocation &amp; rebalancing <span class="sub">Sum: ${w.target_sum.toFixed(0)}%</span></h3>
-        <div class="alloc-bar">${w.allocation_drift.map(a => `<i style="width:${(a.actual_value / g) * 100}%;background:${colors[a.asset_class]}"></i>`).join("")}</div>
+        <h3>
+          <span data-no-i18n>${esc(t("alloc.title"))} <span class="sub" style="color:${Math.abs(w.target_sum - 100) > 0.1 ? "var(--warn)" : "var(--ink-3)"}">${esc(t("alloc.sum", { pct: Math.round(w.target_sum) }))}</span></span>
+          <button class="ctl sm" id="btn-add-asset-class" type="button" data-no-i18n>${esc(t("alloc.add_class"))}</button>
+        </h3>
+        <div class="alloc-bar">${w.allocation_drift.map(a => `<i style="width:${(a.actual_value / g) * 100}%;background:${esc(a.color || colors[a.asset_class] || "#2563eb")}"></i>`).join("")}</div>
         ${w.allocation_drift.map(a => {
           const over = a.drift_pct > 3, under = a.drift_pct < -3;
+          const col = a.color || colors[a.asset_class] || "#2563eb";
           return `<div class="list-row">
-            <div><strong><i class="sw" style="background:${colors[a.asset_class]};margin-right:6px"></i>${a.asset_class}</strong><div class="tx-sub num">${a.actual_pct.toFixed(1)}% · ${fmt(a.actual_value)}</div></div>
+            <div><strong><i class="sw" style="background:${esc(col)};margin-right:6px"></i>${esc(a.asset_class)}</strong><div class="tx-sub num">${a.actual_pct.toFixed(1)}% · ${fmt(a.actual_value)}</div></div>
             <div style="display:flex;align-items:center;gap:8px">
-              <label class="tx-sub">Target <input class="input num" style="width:58px;min-width:0;height:28px;padding:0 6px" type="number" min="0" max="100" value="${a.target_pct}" data-tgt="${a.asset_class}">%</label>
-              <span class="tag ${over ? "bad" : under ? "warn" : "ok"}" style="min-width:110px;justify-content:center">${Math.abs(a.drift_pct) < 1 ? "On target" : `${a.rebalance_amount > 0 ? "Buy " : "Trim "}${fmt(Math.abs(a.rebalance_amount))}`}</span>
+              <label class="tx-sub" data-no-i18n>${esc(t("alloc.target"))} <input class="input num" style="width:58px;min-width:0;height:28px;padding:0 6px" type="number" min="0" max="100" value="${a.target_pct}" data-tgt="${esc(a.asset_class)}">%</label>
+              <span class="tag ${over ? "bad" : under ? "warn" : "ok"}" style="min-width:110px;justify-content:center" data-no-i18n>${Math.abs(a.drift_pct) < 1 ? esc(t("alloc.on_target")) : esc(t(a.rebalance_amount > 0 ? "alloc.buy" : "alloc.trim", { amt: fmt(Math.abs(a.rebalance_amount)) }))}</span>
+              ${!a.is_system ? `<button type="button" class="icon-btn" data-del-aclass="${esc(a.asset_class)}" aria-label="Delete ${esc(a.asset_class)}" style="font-size:15px">×</button>` : ""}
             </div>
           </div>`;
         }).join("")}
@@ -2342,10 +2347,14 @@ function renderHoldings() {
         ? `<span style="color:var(--warn)">⚠ Missing ${esc(p.currency)}→${esc(baseCur)} FX rate (using 1:1)</span>`
         : `FX: 1 ${esc(p.currency)} = ${Number(p.fx_rate_used).toFixed(4)} ${esc(baseCur)}`).join(" · ")}</div>`
     : "";
+  const allClasses = [...new Set([
+    ...(state.wealth.asset_classes || []).filter(c => c.name.toLowerCase() !== "cash").map(c => c.name),
+    ...state.wealth.positions.map(p => p.asset_class).filter(Boolean),
+  ])];
   return `
     <div class="search-row">
       <div class="tabs" style="margin:0">
-        ${[["all", "All"], ["ETF", "ETFs"], ["Stock", "Stocks"], ["Crypto", "Crypto"]].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${id}">${lbl}</button>`).join("")}
+        ${[["all", "All"], ...allClasses.map(c => [c, c])].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${esc(id)}" data-no-i18n>${esc(lbl)}</button>`).join("")}
       </div>
       <div class="u-row-wrap">
         <input class="input" id="hold-search" placeholder="Search symbol or name..." value="${esc(state.holdSearch)}">
@@ -2363,7 +2372,7 @@ function renderHoldings() {
         <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (${esc(baseCur)})</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
         <tbody>${list.map(p => `<tr>
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
-          <td class="col-cls"><span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(p.account_name)}</div></td>
+          <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(p.asset_class)} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${p.quantity}</td>
           <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
           <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
@@ -4156,15 +4165,91 @@ function bindEvents() {
       toast("Targets saved"); await loadAll();
     };
   });
+  const addAcBtn = document.getElementById("btn-add-asset-class");
+  if (addAcBtn) addAcBtn.onclick = () => openActionDialog(
+    t("alloc.add_title"),
+    t("alloc.add_sub"),
+    `<form id="f-aclass" class="stack u-gap-12">
+      <label class="field">${esc(t("alloc.name"))}<input name="name" required maxlength="32" placeholder="${esc(t("alloc.name_ph"))}"></label>
+      <label class="field">${esc(t("alloc.color"))}<input name="color" type="color" value="#0f766e" style="height:36px;padding:2px;width:72px"></label>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("alloc.add_class").replace(/^\+\s*/, ""))}</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("f-aclass").onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          await api("/api/wealth/asset-classes", { method: "POST", body: JSON.stringify({ name: f.name.value, color: f.color.value }) });
+          closeActionDialog();
+          toast("Asset class added");
+          await loadAll();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+  document.querySelectorAll("[data-del-aclass]").forEach(btn => {
+    btn.onclick = () => {
+      const name = btn.dataset.delAclass;
+      openConfirmDialog({
+        title: t("alloc.del_title"),
+        message: t("alloc.del_msg", { name }),
+        confirmLabel: t("alloc.del_cta"),
+        danger: true,
+        onConfirm: async () => {
+          try {
+            await api(`/api/wealth/asset-classes/${encodeURIComponent(name)}`, { method: "DELETE" });
+            toast("Asset class removed");
+            await loadAll();
+          } catch (err) { toast(err.message); }
+        },
+      });
+    };
+  });
+  document.querySelectorAll("[data-edit-pos-cls]").forEach(btn => {
+    btn.onclick = () => {
+      const id = btn.dataset.editPosCls;
+      const sym = btn.dataset.posSym;
+      const cur = btn.dataset.posCur;
+      const opts = [...new Set([
+        ...(state.wealth?.asset_classes || []).filter(c => c.name.toLowerCase() !== "cash").map(c => c.name),
+        cur,
+      ])];
+      openActionDialog(
+        t("alloc.change_class"),
+        t("alloc.change_class_sub", { sym }),
+        `<form id="f-pos-cls" class="stack u-gap-12">
+          <label class="field">${esc(t("alloc.name"))}
+            <select name="cls">${opts.map(o => `<option value="${esc(o)}" ${o === cur ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
+          </label>
+          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button></div>
+        </form>`,
+        () => {
+          document.getElementById("ad-cancel").onclick = closeActionDialog;
+          document.getElementById("f-pos-cls").onsubmit = async e => {
+            e.preventDefault();
+            try {
+              await api(`/api/wealth/positions/${id}/class`, { method: "PUT", body: JSON.stringify({ asset_class: e.target.cls.value }) });
+              closeActionDialog();
+              toast("Updated");
+              await loadAll();
+            } catch (err) { toast(err.message); }
+          };
+        },
+      );
+    };
+  });
 
   document.querySelectorAll("[data-hf]").forEach(b => { b.onclick = () => { state.holdFilter = b.dataset.hf; render(); }; });
   const hs = document.getElementById("hold-search"); if (hs) hs.oninput = () => { state.holdSearch = hs.value; const p = hs.selectionStart; render(); const n = document.getElementById("hold-search"); if (n) { n.focus(); n.setSelectionRange(p, p); } };
   const hso = document.getElementById("hold-sort"); if (hso) hso.onchange = () => { state.holdSort = hso.value; render(); };
   document.querySelectorAll("[data-del-pos]").forEach(b => { b.onclick = async () => { await api(`/api/wealth/positions/${b.dataset.delPos}`, { method: "DELETE" }); toast("Position removed"); await loadAll(); }; });
   const ap = document.getElementById("add-pos-btn");
-  if (ap) ap.onclick = () => openActionDialog("Add position", "Supports ETF, Stock, and Crypto", `
+  if (ap) ap.onclick = () => {
+    const invClasses = (state.wealth?.asset_classes || [{ name: "Stock" }]).filter(c => c.name.toLowerCase() !== "cash").map(c => c.name);
+    openActionDialog("Add position", t("alloc.add_sub"), `
     <form id="f-pos" class="stack u-gap-10">
-      <div class="grid-2"><label class="field">Symbol<input name="symbol" required placeholder="VWCE.DE"></label><label class="field">Class<select name="cls"><option>ETF</option><option>Stock</option><option>Crypto</option></select></label></div>
+      <div class="grid-2"><label class="field">Symbol<input name="symbol" required placeholder="VWCE.DE"></label><label class="field">Class<select name="cls">${invClasses.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join("")}</select></label></div>
       <label class="field">Name<input name="name" required placeholder="Vanguard All-World"></label>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required></label><label class="field">Avg cost<input name="avg" type="number" step="0.01" required></label><label class="field">Price<input name="price" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option><option>CHF</option></select></label><label class="field">Broker<input name="acct" value="eToro" required></label></div>

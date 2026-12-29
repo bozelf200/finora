@@ -187,6 +187,20 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
 
+        -- User-defined Wealth Asset Classes (defaults: Cash, Stock)
+        CREATE TABLE IF NOT EXISTS asset_classes (
+            name TEXT PRIMARY KEY,
+            color TEXT NOT NULL DEFAULT '#2563eb',
+            sort_order INTEGER NOT NULL DEFAULT 50,
+            is_system INTEGER NOT NULL DEFAULT 0
+        );
+
+        -- Per-symbol asset class overrides (preserved across eToro re-syncs)
+        CREATE TABLE IF NOT EXISTS asset_class_overrides (
+            symbol TEXT PRIMARY KEY,
+            asset_class TEXT NOT NULL
+        );
+
         -- P0: Target Allocation & Rebalancing Drift
         CREATE TABLE IF NOT EXISTS allocation_targets (
             asset_class TEXT PRIMARY KEY,
@@ -515,12 +529,25 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         )?;
     }
 
-    // Seed default allocation targets
-    for (cls, pct) in [("Cash", 25.0), ("ETF", 45.0), ("Stock", 20.0), ("Crypto", 10.0)] {
+    // Seed minimal default asset classes: Cash & Stock only
+    for (name, color, order, is_sys) in [("Cash", "#132b52", 10_i64, 1_i64), ("Stock", "#2563eb", 20_i64, 1_i64)] {
         conn.execute(
-            "INSERT OR IGNORE INTO allocation_targets(asset_class, target_pct) VALUES (?, ?)",
-            params![cls, pct],
+            "INSERT OR IGNORE INTO asset_classes(name, color, sort_order, is_system) VALUES (?1, ?2, ?3, ?4)",
+            params![name, color, order, is_sys],
         )?;
+    }
+
+    // Seed default allocation targets ONLY on fresh installs (Cash + Stock)
+    let tgt_count: i64 = conn
+        .query_row("SELECT COUNT(1) FROM allocation_targets", [], |r| r.get(0))
+        .unwrap_or(0);
+    if tgt_count == 0 {
+        for (cls, pct) in [("Cash", 25.0), ("Stock", 75.0)] {
+            conn.execute(
+                "INSERT OR IGNORE INTO allocation_targets(asset_class, target_pct) VALUES (?, ?)",
+                params![cls, pct],
+            )?;
+        }
     }
 
     // Remove deprecated built-in AI provider table on existing installations.
