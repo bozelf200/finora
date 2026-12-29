@@ -243,8 +243,7 @@ const fmt = (n, sign = false, cur = "EUR") => {
 const fmtQty = q => {
   const n = Number(q || 0);
   if (!Number.isFinite(n)) return "0";
-  if (Math.abs(n) >= 100) return n.toFixed(2).replace(/\.?0+$/, "");
-  return n.toFixed(4).replace(/\.?0+$/, "");
+  return n.toFixed(2).replace(/\.?0+$/, "");
 };
 const catById = id => state.categories.find(c => c.id === id) || { id, name: id, color: "#64748b", monthly_budget: 0, is_system: false };
 
@@ -2384,7 +2383,7 @@ function renderHoldings() {
   const fxHintHtml = fxPairsUsed.length
     ? `<div class="tx-sub num" style="margin:0 0 10px">${fxPairsUsed.map(p => p.fx_missing
         ? `<span style="color:var(--warn)">⚠ Missing ${esc(p.currency)}→${esc(baseCur)} FX rate (using 1:1)</span>`
-        : `FX: 1 ${esc(p.currency)} = ${Number(p.fx_rate_used).toFixed(4)} ${esc(baseCur)}`).join(" · ")}</div>`
+        : `FX: 1 ${esc(p.currency)} = ${Number(p.fx_rate_used).toFixed(2)} ${esc(baseCur)}`).join(" · ")}</div>`
     : "";
   const allClasses = [...new Set([
     ...(state.wealth.asset_classes || []).filter(c => c.name.toLowerCase() !== "cash").map(c => c.name),
@@ -2448,7 +2447,7 @@ function renderWealthAccounts() {
         <button class="ctl sm primary" type="submit">Save rate</button>
       </form>
       <div class="grid-3">
-        ${w.fx_rates.map(r => `<div class="list-row" style="border-bottom:0"><strong>${esc(r.from_currency)} / ${esc(r.to_currency)}</strong><span class="num">${r.rate.toFixed(4)} <span class="tx-sub">${esc(r.source)}</span></span></div>`).join("") || `<p class="tx-sub">No FX rates stored yet. Click "Sync ECB daily rates" or add manually.</p>`}
+        ${w.fx_rates.map(r => `<div class="list-row" style="border-bottom:0"><strong>${esc(r.from_currency)} / ${esc(r.to_currency)}</strong><span class="num">${r.rate.toFixed(2)} <span class="tx-sub">${esc(r.source)}</span></span></div>`).join("") || `<p class="tx-sub">No FX rates stored yet. Click "Sync ECB daily rates" or add manually.</p>`}
       </div>
     </div>
   `;
@@ -2530,7 +2529,7 @@ function renderTaxStatements() {
     <div class="card">
       <h3>Investment Events &amp; Realized Sales <span style="display:flex;gap:8px"><input id="tax-year-input" class="input num" type="number" value="${t.year}" style="width:92px;min-width:0;height:30px"><button class="ctl sm primary" id="add-inv-ev-btn" type="button">+ Log trade / dividend</button></span></h3>
       ${t.realized_sales.length ? `<div class="table-wrap"><table><thead><tr><th>Date</th><th>Broker</th><th>Symbol</th><th class="r">Qty</th><th class="r">Proceeds</th><th class="r">Gain / Loss</th></tr></thead><tbody>
-        ${t.realized_sales.map(s => `<tr><td class="num tx-sub">${esc(s.sale_date)}</td><td>${esc(s.broker)}</td><td><strong>${esc(s.symbol)}</strong></td><td class="r num">${s.quantity}</td><td class="r num">${fmt(s.proceeds_base)}</td><td class="r num" style="color:${s.gain_loss_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(s.gain_loss_base, true)}</td></tr>`).join("")}
+        ${t.realized_sales.map(s => `<tr><td class="num tx-sub">${esc(s.sale_date)}</td><td>${esc(s.broker)}</td><td><strong>${esc(s.symbol)}</strong></td><td class="r num">${fmtQty(s.quantity)}</td><td class="r num">${fmt(s.proceeds_base)}</td><td class="r num" style="color:${s.gain_loss_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(s.gain_loss_base, true)}</td></tr>`).join("")}
       </tbody></table></div>` : `<p class="tx-sub">No realized sales logged for ${t.year}. Log buy/sell/dividend events to compute FIFO gains on trade-date FX.</p>`}
     </div>
   `;
