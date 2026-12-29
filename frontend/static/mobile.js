@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.39";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.40";
 
 const mState = {
   tab: "overview",
@@ -1023,44 +1023,46 @@ async function runDesktopSync() {
       });
       if (pushRes.status === 401) {
         needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
-        return;
-      }
-      if (!pushRes.ok) throw new Error(pushRes.json?.error || `Push failed (HTTP ${pushRes.status})`);
-      pushed = outbox.length;
-      if (Number(pushRes.json?.conflict_count || 0) === 0) {
-        await invoke("mobile_mark_synced", {
-          syncIds: outbox.map(r => r.sync_id),
-          conflictSyncIds: [],
-        });
+      } else {
+        if (!pushRes.ok) throw new Error(pushRes.json?.error || `Push failed (HTTP ${pushRes.status})`);
+        pushed = outbox.length;
+        if (Number(pushRes.json?.conflict_count || 0) === 0) {
+          await invoke("mobile_mark_synced", {
+            syncIds: outbox.map(r => r.sync_id),
+            conflictSyncIds: [],
+          });
+        }
       }
     }
 
-    // 3. Pull updates since cursor
-    const cursor = mState.summary.last_cursor || "";
-    const pullRes = await pinnedFetch(
-      "GET",
-      `${base}/api/sync/pull?since=${encodeURIComponent(cursor)}&limit=200`,
-      { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }
-    );
-    if (pullRes.status === 401) {
-      needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
-      return;
+    // 3. Pull updates since cursor (only if push didn't require login)
+    if (!needsLogin) {
+      const cursor = mState.summary.last_cursor || "";
+      const pullRes = await pinnedFetch(
+        "GET",
+        `${base}/api/sync/pull?since=${encodeURIComponent(cursor)}&limit=200`,
+        { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }
+      );
+      if (pullRes.status === 401) {
+        needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
+      } else {
+        if (!pullRes.ok) throw new Error(pullRes.json?.error || `Pull failed (HTTP ${pullRes.status})`);
+        const pullData = pullRes.json || {};
+        const applied = await invoke("mobile_apply_pull", {
+          peerDeviceId: pullData.server_device_id || "desktop",
+          peerName: mState.summary.paired_host || "Desktop",
+          transactions: pullData.transactions || [],
+        });
+        if (pullData.next_cursor) {
+          await invoke("mobile_set_cursor", { cursor: pullData.next_cursor });
+        }
+        await invoke("mobile_set_config", { key: "last_sync_at", value: new Date().toISOString() });
+        await refreshMobileData();
+        const pulled = Number(applied?.inserted || 0) + Number(applied?.merged || 0);
+        const conflicts = Number(applied?.conflicts || 0);
+        mToast(conflicts > 0 ? t("mob.sync_done_conf", { pushed, pulled, conflicts }) : t("mob.sync_done", { pushed, pulled }));
+      }
     }
-    if (!pullRes.ok) throw new Error(pullRes.json?.error || `Pull failed (HTTP ${pullRes.status})`);
-    const pullData = pullRes.json || {};
-    const applied = await invoke("mobile_apply_pull", {
-      peerDeviceId: pullData.server_device_id || "desktop",
-      peerName: mState.summary.paired_host || "Desktop",
-      transactions: pullData.transactions || [],
-    });
-    if (pullData.next_cursor) {
-      await invoke("mobile_set_cursor", { cursor: pullData.next_cursor });
-    }
-    await invoke("mobile_set_config", { key: "last_sync_at", value: new Date().toISOString() });
-    await refreshMobileData();
-    const pulled = Number(applied?.inserted || 0) + Number(applied?.merged || 0);
-    const conflicts = Number(applied?.conflicts || 0);
-    mToast(conflicts > 0 ? t("mob.sync_done_conf", { pushed, pulled, conflicts }) : t("mob.sync_done", { pushed, pulled }));
   } catch (err) {
     mToast(err?.message || String(err));
   } finally {
