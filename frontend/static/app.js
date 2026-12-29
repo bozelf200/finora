@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.7";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.10";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -3335,6 +3335,94 @@ function goToConnectionsAdd() {
   setTimeout(() => document.getElementById("btn-add-connection")?.click(), 0);
 }
 
+async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dateTo, categoryId, onJump }) {
+  const periodLabel = dateFrom && dateTo ? `${dateFrom} → ${dateTo}` : state.month;
+  openActionDialog(
+    title,
+    subtitleExtra ? `${subtitleExtra} · ${periodLabel}` : periodLabel,
+    `<div id="an-dd-body" class="tx-sub" style="padding:12px 0">${esc(t("analytics.loading_tx"))}</div>
+     <div class="u-row-end" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line-soft);justify-content:space-between;align-items:center">
+       <button type="button" class="text-link" id="an-dd-jump" data-no-i18n>${esc(t("analytics.open_in_activity"))}</button>
+       <button type="button" class="ctl" id="an-dd-close" data-no-i18n>${esc(t("drawer.cancel") === "取消" ? "关闭" : (t("drawer.cancel") === "Annuleren" ? "Sluiten" : "Close"))}</button>
+     </div>`,
+    dlg => {
+      dlg.querySelector("#an-dd-close").onclick = closeActionDialog;
+      dlg.querySelector("#an-dd-jump").onclick = async () => {
+        closeActionDialog();
+        if (onJump) await onJump();
+      };
+    },
+  );
+  try {
+    const q = new URLSearchParams();
+    if (dateFrom && dateTo) {
+      q.set("date_from", dateFrom);
+      q.set("date_to", dateTo);
+    } else {
+      q.set("month", state.month);
+    }
+    if (state.account !== "all") q.set("account_id", state.account);
+    const resp = await api(`/api/transactions?${q}`);
+    const allRows = resp?.transactions || [];
+    const matched = [];
+    for (const tx of allRows) {
+      if (tx.is_transfer) continue;
+      if (tx.amount > 0 && tx.repaid_receivables?.length) continue;
+      if (!categoryId) {
+        if (!state.analyticsIncludeTrips && tx.event_id) continue;
+        matched.push({ tx, dispAmt: tx.amount, isSplit: false });
+        continue;
+      }
+      if (tx.splits?.length) {
+        const hitSplits = tx.splits.filter(s => {
+          if (s.is_loan && s.amount < 0) return false;
+          if (!state.analyticsIncludeTrips && (s.event_id || tx.event_id)) return false;
+          return (s.category_id || "other") === categoryId && s.amount < 0;
+        });
+        if (hitSplits.length) {
+          const splitSum = hitSplits.reduce((acc, s) => acc + Number(s.amount || 0), 0);
+          matched.push({ tx, dispAmt: splitSum, isSplit: true });
+        }
+      } else if (tx.amount < 0) {
+        if (!state.analyticsIncludeTrips && tx.event_id) continue;
+        if ((tx.category_id || "other") === categoryId) {
+          matched.push({ tx, dispAmt: tx.amount, isSplit: false });
+        }
+      }
+    }
+    const body = document.getElementById("an-dd-body");
+    if (!body) return;
+    if (!matched.length) {
+      body.innerHTML = `<div class="tx-sub" style="padding:18px 0;text-align:center">${esc(t("analytics.no_matching_tx"))}</div>`;
+      return;
+    }
+    const subEl = document.getElementById("ad-sub");
+    if (subEl) subEl.textContent = `${subtitleExtra ? `${subtitleExtra} · ` : ""}${t("analytics.tx_summary", { n: matched.length, period: periodLabel })}`;
+    body.innerHTML = `<div style="max-height:52vh;overflow-y:auto;margin:0 -4px;padding:0 4px">
+      ${matched.map(({ tx, dispAmt, isSplit }) => {
+        const tm = extractTxTime(tx);
+        return `<div class="list-row" style="cursor:pointer;padding:9px 4px;border-radius:6px" data-dd-open-tx="${tx.id}">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(tx.note || tx.merchant_name)}${isSplit ? ` <span class="tag" style="margin-left:4px;font-size:11px">split</span>` : ""}</div>
+            <div class="tx-sub num">${esc(String(tx.booked_at || "").slice(0, 10))}${tm ? ` ${esc(tm)}` : ""} · ${esc(tx.account_name)}</div>
+          </div>
+          <strong class="num" style="color:${dispAmt >= 0 ? "var(--good)" : "var(--ink)"};margin-left:10px;white-space:nowrap">${fmt(dispAmt, true, tx.currency)}</strong>
+        </div>`;
+      }).join("")}
+    </div>`;
+    body.querySelectorAll("[data-dd-open-tx]").forEach(row => {
+      row.onclick = async () => {
+        const txId = Number(row.dataset.ddOpenTx);
+        closeActionDialog();
+        await jumpToTransaction(txId);
+      };
+    });
+  } catch (err) {
+    const body = document.getElementById("an-dd-body");
+    if (body) body.innerHTML = `<div class="tx-sub" style="color:var(--danger);padding:12px 0">${esc(err.message)}</div>`;
+  }
+}
+
 function openAddTxModal() {
   const allActive = (state.accountsList?.length ? state.accountsList : (state.dashboard?.accounts || []))
     .filter(a => a.is_active !== false);
@@ -4149,11 +4237,27 @@ function bindEvents() {
       tip.classList.add("show");
     };
     g.onmouseleave = () => tip?.classList.remove("show");
-    g.onclick = async () => {
-      state.month = g.dataset.anMonth;
-      state.dateMode = "cycle";
-      state.page = "transactions";
-      await loadAll();
+    g.onclick = () => {
+      const m = g.dataset.anMonth;
+      const useCurCycle = state.analyticsRange === "period" && state.dateMode === "cycle" && state.analytics?.period_from && state.analytics?.period_to;
+      const df = useCurCycle ? state.analytics.period_from : `${m}-01`;
+      const dt = useCurCycle ? state.analytics.period_to : (() => {
+        const [y, mm] = m.split("-").map(Number);
+        const last = new Date(y, mm, 0);
+        return `${last.getFullYear()}-${String(last.getMonth() + 1).padStart(2, "0")}-${String(last.getDate()).padStart(2, "0")}`;
+      })();
+      openAnalyticsDrilldown({
+        title: m,
+        dateFrom: df,
+        dateTo: dt,
+        categoryId: null,
+        onJump: async () => {
+          state.month = m;
+          state.dateMode = "cycle";
+          state.page = "transactions";
+          await loadAll();
+        },
+      });
     };
   });
   const donutCenterStrong = document.querySelector(".donut-center strong");
@@ -4178,18 +4282,30 @@ function bindEvents() {
   document.querySelectorAll("[data-an-cat]").forEach(el => {
     el.onmouseenter = () => applyDonutHover(el.dataset.anCat);
     el.onmouseleave = () => applyDonutHover(null);
-    el.onclick = async () => {
+    el.onclick = () => {
       const cid = el.dataset.anCat;
-      state.txFilter = "all";
-      state.txCategoryFilter = cid === "other" ? "other" : cid;
-      state.txSearch = "";
-      if (state.analytics?.period_from && state.analytics?.period_to) {
-        state.dateMode = "custom";
-        state.dateFrom = state.analytics.period_from;
-        state.dateTo = state.analytics.period_to;
-      }
-      state.page = "transactions";
-      await loadAll();
+      const catMeta = donutCats.find(x => x.id === cid) || catById(cid);
+      const df = state.analytics?.period_from || "";
+      const dt = state.analytics?.period_to || "";
+      openAnalyticsDrilldown({
+        title: catMeta?.name || cid,
+        subtitleExtra: catMeta?.amount ? fmt(catMeta.amount) : "",
+        dateFrom: df,
+        dateTo: dt,
+        categoryId: cid,
+        onJump: async () => {
+          state.txFilter = "all";
+          state.txCategoryFilter = cid === "other" ? "other" : cid;
+          state.txSearch = "";
+          if (df && dt) {
+            state.dateMode = "custom";
+            state.dateFrom = df;
+            state.dateTo = dt;
+          }
+          state.page = "transactions";
+          await loadAll();
+        },
+      });
     };
   });
   document.querySelectorAll("[data-an-merchant]").forEach(el => {
