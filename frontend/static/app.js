@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.24";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.25";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2736,10 +2736,6 @@ function renderAccounts() {
             <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Add connection</strong> to connect your bank with Enable Banking or link your eToro portfolio.</p>
           </div>
         `}
-        ${state.aspsps.length ? `<div class="inline-form" style="margin-top:12px;margin-bottom:0">
-          <select id="eb-bank-select" style="flex:1">${state.aspsps.map(b => `<option value="${esc(b.name)}|${esc(b.country)}">${esc(b.name)} (${esc(b.country)})</option>`).join("")}</select>
-          <button class="ctl sm primary" id="eb-auth-btn" type="button">Continue to bank →</button>
-        </div>` : ""}
       </div>
 
       ${state.accountsList.length ? `<div class="settings-sheet">
@@ -5410,25 +5406,216 @@ function bindEvents() {
       toast("Enable Banking credentials encrypted & saved"); await loadAll();
     } catch (err) { toast(err.message); }
   };
-  const ebfind = document.getElementById("eb-find-btn");
-  if (ebfind) ebfind.onclick = async () => {
-    try {
-      state.aspsps = await api("/api/integrations/enable-banking/aspsps?country=NL&psu_type=personal");
-      toast(`Found ${state.aspsps.length} banks`); render();
-    } catch (err) { toast(err.message); }
+  const EB_COUNTRIES = [
+    ["NL", "Netherlands / 荷兰"], ["BE", "Belgium / 比利时"], ["DE", "Germany / 德国"],
+    ["FR", "France / 法国"], ["ES", "Spain / 西班牙"], ["IT", "Italy / 意大利"],
+    ["AT", "Austria / 奥地利"], ["IE", "Ireland / 爱尔兰"], ["PT", "Portugal / 葡萄牙"],
+    ["PL", "Poland / 波兰"], ["LU", "Luxembourg / 卢森堡"], ["SE", "Sweden / 瑞典"],
+    ["NO", "Norway / 挪威"], ["DK", "Denmark / 丹麦"], ["FI", "Finland / 芬兰"],
+    ["GB", "United Kingdom / 英国"], ["CZ", "Czechia / 捷克"], ["SK", "Slovakia / 斯洛伐克"],
+    ["HU", "Hungary / 匈牙利"], ["RO", "Romania / 罗马尼亚"], ["BG", "Bulgaria / 保加利亚"],
+    ["HR", "Croatia / 克罗地亚"], ["SI", "Slovenia / 斯洛文尼亚"], ["EE", "Estonia / 爱沙尼亚"],
+    ["LV", "Latvia / 拉脱维亚"], ["LT", "Lithuania / 立陶宛"], ["GR", "Greece / 希腊"],
+    ["CY", "Cyprus / 塞浦路斯"], ["MT", "Malta / 马耳他"], ["IS", "Iceland / 冰岛"],
+    ["LI", "Liechtenstein / 列支敦士登"],
+  ];
+  const openEbLinkWizard = () => {
+    const wiz = {
+      step: 1,
+      country: localStorage.getItem("finora_eb_last_country") || "NL",
+      psuType: "personal",
+      banks: [],
+      search: "",
+      selectedBank: null,
+      redirectUrl: getEbRedirectUrl(),
+      validDays: 89,
+      err: "",
+      loading: false,
+    };
+    const renderWiz = () => {
+      const sub = wiz.step === 1
+        ? t("ebw.sub1")
+        : (wiz.step === 2 ? t("ebw.sub2", { n: wiz.banks.length, c: wiz.country }) : t("ebw.sub3"));
+      const stepsBar = `<div style="display:flex;gap:6px;margin-bottom:14px" data-no-i18n>
+        ${[t("ebw.step1"), t("ebw.step2"), t("ebw.step3")].map((lbl, idx) => {
+          const n = idx + 1;
+          const active = wiz.step === n;
+          const done = wiz.step > n;
+          return `<span class="tag ${active ? "" : (done ? "ok" : "")}" style="flex:1;justify-content:center;padding:5px 8px;${active ? "background:var(--accent-fill);color:#fff" : ""}">${esc(lbl)}</span>`;
+        }).join("")}
+      </div>`;
+      let body = "";
+      if (wiz.step === 1) {
+        body = `
+          <div class="stack u-gap-12" data-no-i18n>
+            ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
+            <label class="field">${esc(t("ebw.country"))}
+              <select id="ebw-country">
+                ${EB_COUNTRIES.map(([code, name]) => `<option value="${code}" ${wiz.country === code ? "selected" : ""}>${code} — ${esc(name)}</option>`).join("")}
+              </select>
+            </label>
+            <label class="field">${esc(t("ebw.acct_type"))}
+              <select id="ebw-psu">
+                <option value="personal" ${wiz.psuType === "personal" ? "selected" : ""}>${esc(t("ebw.personal"))}</option>
+                <option value="business" ${wiz.psuType === "business" ? "selected" : ""}>${esc(t("ebw.business"))}</option>
+              </select>
+            </label>
+            <div class="u-row-end">
+              <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+              <button class="ctl primary" type="button" id="ebw-next-1" ${wiz.loading ? "disabled" : ""}>${wiz.loading ? esc(t("ebw.loading")) : esc(t("ebw.next"))}</button>
+            </div>
+          </div>`;
+      } else if (wiz.step === 2) {
+        const q = wiz.search.trim().toLowerCase();
+        const filtered = q ? wiz.banks.filter(b => `${b.name} ${b.country}`.toLowerCase().includes(q)) : wiz.banks;
+        body = `
+          <div class="stack u-gap-10" data-no-i18n>
+            ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
+            <input class="input" id="ebw-search" placeholder="${esc(t("ebw.search_ph"))}" value="${esc(wiz.search)}" autocomplete="off">
+            <div id="ebw-bank-list" style="max-height:260px;overflow-y:auto;display:grid;gap:6px;padding-right:2px">
+              ${filtered.length ? filtered.map(b => {
+                const picked = wiz.selectedBank && wiz.selectedBank.name === b.name && wiz.selectedBank.country === b.country;
+                return `<button type="button" class="event-card" data-ebw-bank="${esc(b.name)}|${esc(b.country)}" style="text-align:left;padding:10px 12px;${picked ? "border-color:var(--cobalt);background:rgba(29,78,216,0.08)" : ""}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <strong>${esc(b.name)}</strong>
+                    <span class="tag ${picked ? "ok" : ""}">${picked ? "✓ " : ""}${esc(b.country)}</span>
+                  </div>
+                </button>`;
+              }).join("") : `<div class="tx-sub" style="padding:12px 4px">${esc(t("ebw.no_banks"))}</div>`}
+            </div>
+            <div class="u-row-end">
+              <button class="ctl ghost" type="button" id="ebw-back-2">${esc(t("ebw.back"))}</button>
+              <button class="ctl primary" type="button" id="ebw-next-2" ${wiz.selectedBank ? "" : "disabled"}>${esc(t("ebw.next"))}</button>
+            </div>
+          </div>`;
+      } else {
+        body = `
+          <form id="ebw-form-3" class="stack u-gap-12" data-no-i18n>
+            ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
+            <div class="guide-box" style="margin:0">
+              <strong>${esc(wiz.selectedBank?.name || "")}</strong>
+              <div class="tx-sub" style="margin-top:3px">${esc(wiz.country)} · ${wiz.psuType === "business" ? esc(t("ebw.business")) : esc(t("ebw.personal"))}</div>
+            </div>
+            <label class="field">${esc(t("ebw.redirect_url"))}
+              <input id="ebw-redirect" type="url" value="${esc(wiz.redirectUrl)}" required>
+            </label>
+            <label class="field">${esc(t("ebw.valid_days"))}
+              <select id="ebw-days">
+                ${[30, 60, 89, 90].map(d => `<option value="${d}" ${wiz.validDays === d ? "selected" : ""}>${esc(t("ebw.days_opt", { n: d }))}</option>`).join("")}
+              </select>
+            </label>
+            <div class="tx-sub">${esc(t("ebw.hint"))}</div>
+            <div class="u-row-end">
+              <button class="ctl ghost" type="button" id="ebw-back-3">${esc(t("ebw.back"))}</button>
+              <button class="ctl primary" type="submit" id="ebw-go" ${wiz.loading ? "disabled" : ""}>${esc(t("ebw.go"))}</button>
+            </div>
+          </form>`;
+      }
+      openActionDialog(t("ebw.title"), sub, stepsBar + body, () => {
+        const cancelBtn = document.getElementById("ad-cancel");
+        if (cancelBtn) cancelBtn.onclick = closeActionDialog;
+        if (wiz.step === 1) {
+          document.getElementById("ebw-country").onchange = e => { wiz.country = e.target.value; };
+          document.getElementById("ebw-psu").onchange = e => { wiz.psuType = e.target.value; };
+          document.getElementById("ebw-next-1").onclick = async () => {
+            wiz.err = "";
+            wiz.loading = true;
+            renderWiz();
+            try {
+              localStorage.setItem("finora_eb_last_country", wiz.country);
+              const list = await api(`/api/integrations/enable-banking/aspsps?country=${encodeURIComponent(wiz.country)}&psu_type=${encodeURIComponent(wiz.psuType)}`);
+              wiz.banks = Array.isArray(list) ? list : [];
+              wiz.selectedBank = wiz.banks.length === 1 ? wiz.banks[0] : null;
+              wiz.search = "";
+              wiz.step = 2;
+            } catch (err) {
+              wiz.err = err.message || "Failed loading banks";
+            } finally {
+              wiz.loading = false;
+              renderWiz();
+            }
+          };
+        } else if (wiz.step === 2) {
+          const bindBankBtns = () => {
+            document.querySelectorAll("[data-ebw-bank]").forEach(btn => {
+              btn.onclick = () => {
+                const [name, country] = btn.dataset.ebwBank.split("|");
+                wiz.selectedBank = wiz.banks.find(b => b.name === name && b.country === country) || { name, country };
+                const prevScroll = document.getElementById("ebw-bank-list")?.scrollTop || 0;
+                renderWiz();
+                const nl = document.getElementById("ebw-bank-list");
+                if (nl) nl.scrollTop = prevScroll;
+              };
+            });
+          };
+          const sInp = document.getElementById("ebw-search");
+          if (sInp) {
+            sInp.oninput = e => {
+              wiz.search = e.target.value;
+              const q = wiz.search.trim().toLowerCase();
+              const flt = q ? wiz.banks.filter(b => `${b.name} ${b.country}`.toLowerCase().includes(q)) : wiz.banks;
+              const listEl = document.getElementById("ebw-bank-list");
+              if (!listEl) return;
+              listEl.innerHTML = flt.length ? flt.map(b => {
+                const picked = wiz.selectedBank && wiz.selectedBank.name === b.name && wiz.selectedBank.country === b.country;
+                return `<button type="button" class="event-card" data-ebw-bank="${esc(b.name)}|${esc(b.country)}" style="text-align:left;padding:10px 12px;${picked ? "border-color:var(--cobalt);background:rgba(29,78,216,0.08)" : ""}">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                    <strong>${esc(b.name)}</strong>
+                    <span class="tag ${picked ? "ok" : ""}">${picked ? "✓ " : ""}${esc(b.country)}</span>
+                  </div>
+                </button>`;
+              }).join("") : `<div class="tx-sub" style="padding:12px 4px">${esc(t("ebw.no_banks"))}</div>`;
+              bindBankBtns();
+            };
+          }
+          bindBankBtns();
+          document.getElementById("ebw-back-2").onclick = () => { wiz.err = ""; wiz.step = 1; renderWiz(); };
+          document.getElementById("ebw-next-2").onclick = () => { if (wiz.selectedBank) { wiz.err = ""; wiz.step = 3; renderWiz(); } };
+        } else {
+          document.getElementById("ebw-back-3").onclick = () => { wiz.err = ""; wiz.step = 2; renderWiz(); };
+          document.getElementById("ebw-redirect").oninput = e => { wiz.redirectUrl = e.target.value; };
+          document.getElementById("ebw-days").onchange = e => { wiz.validDays = Number(e.target.value) || 89; };
+          document.getElementById("ebw-form-3").onsubmit = async e => {
+            e.preventDefault();
+            wiz.err = "";
+            wiz.loading = true;
+            renderWiz();
+            try {
+              const rUrl = wiz.redirectUrl.trim();
+              setEbRedirectUrl(rUrl);
+              const res = await api("/api/integrations/enable-banking/authorize", {
+                method: "POST",
+                body: JSON.stringify({
+                  aspsp_name: wiz.selectedBank.name,
+                  country: wiz.selectedBank.country,
+                  redirect_url: rUrl,
+                  psu_type: wiz.psuType,
+                  valid_days: wiz.validDays,
+                }),
+              });
+              if (res.url) {
+                closeActionDialog();
+                location.assign(res.url);
+              } else {
+                wiz.err = "No authorization URL returned";
+                wiz.loading = false;
+                renderWiz();
+              }
+            } catch (err) {
+              wiz.err = err.message || "Failed starting authorization";
+              wiz.loading = false;
+              renderWiz();
+            }
+          };
+        }
+      });
+    };
+    renderWiz();
   };
+  const ebfind = document.getElementById("eb-find-btn");
+  if (ebfind) ebfind.onclick = openEbLinkWizard;
   const ebPaste = document.getElementById("eb-paste-code-btn");
   if (ebPaste) ebPaste.onclick = openEbPasteModal;
-  const ebauth = document.getElementById("eb-auth-btn");
-  if (ebauth) ebauth.onclick = async () => {
-    try {
-      const [name, country] = document.getElementById("eb-bank-select").value.split("|");
-      const redirect_url = getEbRedirectUrl();
-      const res = await api("/api/integrations/enable-banking/authorize", { method: "POST", body: JSON.stringify({ aspsp_name: name, country, redirect_url }) });
-      if (res.url) location.assign(res.url);
-      else toast("No authorization URL returned");
-    } catch (err) { toast(err.message); }
-  };
   const ebdf = document.getElementById("eb-date-from");
   if (ebdf) ebdf.onchange = () => { state.ebBackfillDate = ebdf.value; };
   const ebsync = document.getElementById("eb-sync-btn");
