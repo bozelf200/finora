@@ -18,7 +18,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/cobalt.css?v=2.25.8">
+  <link rel="stylesheet" href="/cobalt.css?v=2.25.9">
 </head>
 <body>
   <div id="auth-root" hidden></div>
@@ -41,10 +41,10 @@
       <button class="icon-btn" id="tx-drawer-close" type="button" aria-label="Close">×</button>
     </div>
     <form class="drawer-body" id="tx-drawer-form">
-      <label class="field">Display name / note<input id="tx-note" type="text" maxlength="120" placeholder="Optional clearer label"></label>
-      <label class="field">Category<select id="tx-cat"></select></label>
-      <label class="field">Trip or event<select id="tx-trip"></select><small id="tx-trip-hint" class="tx-sub"></small></label>
-      <label class="switch"><input id="tx-rec" type="checkbox"> Track in monthly recurring floor</label>
+      <label class="field"><span id="lbl-tx-note">Display name / note</span><input id="tx-note" type="text" maxlength="120" placeholder="Optional clearer label"></label>
+      <label class="field"><span id="lbl-tx-cat">Category</span><select id="tx-cat"></select></label>
+      <label class="field"><span id="lbl-tx-trip">Trip or event</span><select id="tx-trip"></select><small id="tx-trip-hint" class="tx-sub"></small></label>
+      <label class="switch"><input id="tx-rec" type="checkbox"> <span id="lbl-tx-rec">Track in monthly recurring floor</span></label>
       <div id="tx-refund-container" class="split-panel" style="display:none"></div>
       <div id="tx-split-container" class="split-panel"></div>
     </form>
@@ -74,6 +74,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status"></div>
-  <script type="module" src="/app.js?v=2.25.8"></script>
+  <script type="module" src="/app.js?v=2.25.9"></script>
 </body>
 </html>

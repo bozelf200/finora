@@ -230,6 +230,17 @@ const DICT = {
     "drawer.action": "Action",
     "drawer.capabilities": "Finora Capabilities",
     "drawer.cap_sub": "Rust + AES-256-GCM + X25519 · Local-first",
+    "drawer.note_ph": "Optional clearer label",
+    "drawer.no_trip": "No trip",
+    "drawer.split_toggle": "Split across categories",
+    "drawer.remaining": "Remaining",
+    "drawer.add_line": "+ Add line",
+    "drawer.remove_line": "Remove line",
+    "drawer.refund_title": "Linked purchase (refund / reimbursement)",
+    "drawer.refund_none": "Not linked to a purchase",
+    "drawer.refund_unlink": "Unlink",
+    "drawer.refund_loading": "Loading purchase candidates…",
+    "drawer.refund_error": "Could not load purchase candidates.",
   },
   zh: {
     "nav.overview": "总览",
@@ -418,6 +429,17 @@ const DICT = {
     "drawer.action": "操作",
     "drawer.capabilities": "财序 · Finora 功能一览",
     "drawer.cap_sub": "Rust + AES-256-GCM + X25519 · 本地优先",
+    "drawer.note_ph": "可选的更清晰名称",
+    "drawer.no_trip": "无旅行",
+    "drawer.split_toggle": "按分类拆分",
+    "drawer.remaining": "剩余差额",
+    "drawer.add_line": "+ 添加分项",
+    "drawer.remove_line": "删除此行",
+    "drawer.refund_title": "关联原消费（退款 / 报销）",
+    "drawer.refund_none": "未关联原消费",
+    "drawer.refund_unlink": "取消关联",
+    "drawer.refund_loading": "正在加载可关联的消费…",
+    "drawer.refund_error": "无法加载可关联的消费。",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -606,6 +628,17 @@ const DICT = {
     "drawer.action": "Actie",
     "drawer.capabilities": "Finora Mogelijkheden",
     "drawer.cap_sub": "Rust + AES-256-GCM + X25519 · Lokaal-eerst",
+    "drawer.note_ph": "Optioneel duidelijker label",
+    "drawer.no_trip": "Geen reis",
+    "drawer.split_toggle": "Splitsen over categorieën",
+    "drawer.remaining": "Resterend",
+    "drawer.add_line": "+ Regel toevoegen",
+    "drawer.remove_line": "Regel verwijderen",
+    "drawer.refund_title": "Gekoppelde aankoop (terugbetaling)",
+    "drawer.refund_none": "Niet gekoppeld aan een aankoop",
+    "drawer.refund_unlink": "Ontkoppelen",
+    "drawer.refund_loading": "Aankopen laden…",
+    "drawer.refund_error": "Kon aankopen niet laden.",
   },
 };
 
@@ -632,6 +665,12 @@ export function applyStaticI18n() {
   const authBrand = document.querySelector(".auth-brand-row span:not(.brand-mark)");
   if (authBrand) authBrand.textContent = getBrandName();
   setText("#tx-drawer-title", "drawer.organize_tx");
+  setText("#lbl-tx-note", "drawer.display_name");
+  setText("#lbl-tx-cat", "drawer.category");
+  setText("#lbl-tx-trip", "drawer.trip");
+  setText("#lbl-tx-rec", "drawer.recurring");
+  const txNoteInput = document.getElementById("tx-note");
+  if (txNoteInput) txNoteInput.setAttribute("placeholder", t("drawer.note_ph"));
   setText("#tx-delete-btn", "drawer.delete");
   setText("#tx-drawer-cancel", "drawer.cancel");
   setText('#tx-drawer button[type="submit"]', "drawer.save_changes");

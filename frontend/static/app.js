@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.25.0";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.25.9";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -3429,13 +3429,13 @@ function openTxDrawer(id) {
   document.getElementById("tx-drawer-sub").textContent = `${tx.booked_at} · ${tx.account_name} · ${fmt(tx.amount, true, tx.currency)}`;
   document.getElementById("tx-note").value = tx.note || "";
   document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
-  document.getElementById("tx-trip").innerHTML = `<option value="">No trip</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
+  document.getElementById("tx-trip").innerHTML = `<option value="">${esc(t("drawer.no_trip"))}</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
   document.getElementById("tx-rec").checked = !!tx.is_recurring;
 
   const refundBox = document.getElementById("tx-refund-container");
   if (tx.amount > 0) {
     refundBox.style.display = "";
-    refundBox.innerHTML = `<div class="tx-sub">Loading purchase candidates…</div>`;
+    refundBox.innerHTML = `<div class="tx-sub">${esc(t("drawer.refund_loading"))}</div>`;
     api("/api/reimbursements/purchases").then(purchases => {
       state.reimbursementPurchases = purchases || [];
       if (state.activeTxId !== id) return;
@@ -3464,11 +3464,11 @@ function openTxDrawer(id) {
       ` : "");
       refundBox.innerHTML = `
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-          <strong style="font-size:12.5px">Linked purchase (refund / reimbursement)</strong>
-          ${tx.refund_of_transaction_id ? `<button type="button" class="ctl sm ghost" id="tx-refund-unlink">Unlink</button>` : ""}
+          <strong style="font-size:12.5px">${esc(t("drawer.refund_title"))}</strong>
+          ${tx.refund_of_transaction_id ? `<button type="button" class="ctl sm ghost" id="tx-refund-unlink">${esc(t("drawer.refund_unlink"))}</button>` : ""}
         </div>
         <select class="mini-select" id="tx-refund-select" style="width:100%">
-          <option value="">Not linked to a purchase</option>
+          <option value="">${esc(t("drawer.refund_none"))}</option>
           ${state.reimbursementPurchases.map(p => `<option value="${p.id}" ${tx.refund_of_transaction_id === p.id ? "selected" : ""}>${esc(p.booked_at)} · ${esc(p.note || p.merchant_name)} (${fmt(p.amount, true, p.currency)})</option>`).join("")}
         </select>
         ${loanHtml}
@@ -3510,7 +3510,7 @@ function openTxDrawer(id) {
         };
       }
     }).catch(() => {
-      if (state.activeTxId === id) refundBox.innerHTML = `<div class="tx-sub">Could not load purchase candidates.</div>`;
+      if (state.activeTxId === id) refundBox.innerHTML = `<div class="tx-sub">${esc(t("drawer.refund_error"))}</div>`;
     });
   } else {
     refundBox.style.display = "none";
@@ -3542,9 +3542,9 @@ function openTxDrawer(id) {
     const rem = round2(tx.amount - sum);
     const ok = Math.abs(rem) < 0.01;
     document.getElementById("tx-split-container").innerHTML = `
-      <label class="switch" style="color:var(--ink)"><input type="checkbox" id="sp-toggle" ${state.splitMode ? "checked" : ""}> <strong>Split across categories</strong></label>
+      <label class="switch" style="color:var(--ink)"><input type="checkbox" id="sp-toggle" ${state.splitMode ? "checked" : ""}> <strong>${esc(t("drawer.split_toggle"))}</strong></label>
       ${state.splitMode ? `
-        <div id="sp-rem" style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmtRaw(rem, true)} ${ok ? "✓" : ""}</div>
+        <div id="sp-rem" style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">${esc(t("drawer.remaining"))}: ${fmtRaw(rem, true)} ${ok ? "✓" : ""}</div>
         <div style="margin-top:6px;display:grid;gap:8px">
           ${state.splitDraft.map((r, i) => `<div style="padding:8px;border-radius:8px;border:1px solid var(--line-soft);background:var(--bg)">
             <div style="display:grid;grid-template-columns:1fr 88px 24px;gap:6px;align-items:center">
@@ -3552,7 +3552,7 @@ function openTxDrawer(id) {
                 ? `<input class="mini-select" type="text" data-sp-borrower="${i}" placeholder="${esc(t("rec.borrower_ph"))}" value="${esc(r.borrower_name || "")}">`
                 : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`}
               <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
-              <button type="button" class="icon-btn" data-sp-del="${i}" aria-label="Remove line" style="font-size:16px">×</button>
+              <button type="button" class="icon-btn" data-sp-del="${i}" aria-label="${esc(t("drawer.remove_line"))}" style="font-size:16px">×</button>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap" data-no-i18n>
               ${tx.amount < 0 ? `<label class="switch" style="font-size:12px;color:var(--ink-2)"><input type="checkbox" data-sp-loan="${i}" ${r.is_loan ? "checked" : ""}> ${esc(t("rec.split_loan"))}</label>` : `<span></span>`}
@@ -3564,7 +3564,7 @@ function openTxDrawer(id) {
             </div>
           </div>`).join("")}
         </div>
-        <button class="ctl sm" type="button" id="sp-add" style="margin-top:8px">+ Add line</button>
+        <button class="ctl sm" type="button" id="sp-add" style="margin-top:8px">${esc(t("drawer.add_line"))}</button>
       ` : ""}`;
     document.getElementById("sp-toggle").onchange = e => { state.splitMode = e.target.checked; renderSplits(); };
     if (state.splitMode) {
@@ -3583,7 +3583,7 @@ function openTxDrawer(id) {
         const remEl = document.getElementById("sp-rem");
         if (remEl) {
           remEl.style.color = newOk ? "var(--good)" : "var(--danger)";
-          remEl.textContent = `Remaining: ${fmtRaw(newRem, true)} ${newOk ? "✓" : ""}`;
+          remEl.textContent = `${t("drawer.remaining")}: ${fmtRaw(newRem, true)} ${newOk ? "✓" : ""}`;
         }
       };
       document.querySelectorAll("[data-sp-cat]").forEach(s => { s.onchange = () => { state.splitDraft[Number(s.dataset.spCat)].category_id = s.value; }; });
