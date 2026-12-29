@@ -2168,7 +2168,9 @@ async fn list_transactions(
 
 #[derive(Deserialize)]
 struct CreateTxInput {
+    account_id: Option<String>,
     account_name: Option<String>,
+    account_type: Option<String>,
     booked_at: String,
     merchant_name: String,
     description: Option<String>,
@@ -2185,13 +2187,55 @@ async fn create_transaction(
     Json(p): Json<CreateTxInput>,
 ) -> AppResult<(StatusCode, Json<Value>)> {
     let conn = state.conn()?;
-    let acct_name = p.account_name.as_deref().unwrap_or("Main Account").trim();
-    let acct_id = format!("manual-{}", slugify(acct_name));
-    let currency = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
-    conn.execute(
-        "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency) VALUES (?1, 'manual', ?2, ?3, ?4)",
-        params![acct_id, acct_id, acct_name, currency],
-    )?;
+    let requested_acct_id = p.account_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let (acct_id, currency) = if let Some(eid) = requested_acct_id {
+        let existing: Option<String> = conn
+            .query_row(
+                "SELECT currency FROM accounts WHERE id = ?1",
+                params![eid],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(ex_cur) = existing {
+            let cur = p
+                .currency
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_uppercase())
+                .unwrap_or(ex_cur);
+            (eid.to_string(), cur)
+        } else {
+            return Err(AppError::not_found("Selected account not found"));
+        }
+    } else {
+        let acct_name = p
+            .account_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Cash Wallet");
+        let acct_type = p
+            .account_type
+            .as_deref()
+            .map(|s| s.trim().to_lowercase())
+            .filter(|s| matches!(s.as_str(), "cash" | "current" | "savings"))
+            .unwrap_or_else(|| "cash".into());
+        let id = format!("manual-{}", slugify(acct_name));
+        let cur = p
+            .currency
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_uppercase())
+            .unwrap_or_else(|| "EUR".into());
+        conn.execute(
+            "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency, account_type)
+             VALUES (?1, 'manual', ?2, ?3, ?4, ?5)",
+            params![id, id, acct_name, cur, acct_type],
+        )?;
+        (id, cur)
+    };
 
     let desc = p.description.unwrap_or_default();
     let tol_pct: f64 = conn

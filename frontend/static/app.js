@@ -2865,35 +2865,83 @@ function render() {
 }
 
 function openAddTxModal() {
-  openActionDialog("Add transaction", "Saved directly to SQLite (matches your user-defined rules)", `
-    <form id="f-add-tx" class="stack" style="gap:10px">
-      <label class="field">Merchant<input name="merchant" required placeholder="e.g. Local Market"></label>
+  const activeAccts = (state.accountsList?.length ? state.accountsList : (state.dashboard?.accounts || []))
+    .filter(a => a.is_active !== false);
+  const defaultAcctId = (state.account && state.account !== "all" && activeAccts.some(a => a.id === state.account))
+    ? state.account
+    : (activeAccts[0]?.id || "__new__");
+  const baseCur = state.settings?.base_currency || "EUR";
+  const showNewInitially = defaultAcctId === "__new__";
+
+  openActionDialog(t("tx.add_title"), t("tx.add_sub"), `
+    <form id="f-add-tx" class="stack" style="gap:10px" data-no-i18n>
+      <label class="field">${esc(t("tx.merchant"))}<input name="merchant" required placeholder="${esc(t("tx.merchant_ph"))}"></label>
       <div class="grid-2">
-        <label class="field">Amount (negative = spend)<input name="amount" type="number" step="0.01" required value="-25.00"></label>
-        <label class="field">Date<input name="date" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
+        <label class="field">${esc(t("tx.amount_hint"))}<input name="amount" type="number" step="0.01" required value="-25.00"></label>
+        <label class="field">${esc(t("tx.date"))}<input name="date" type="date" required value="${new Date().toISOString().slice(0, 10)}"></label>
       </div>
       <div class="grid-2">
-        <label class="field">Account<input name="acct" value="Main Checking" required></label>
-        <label class="field">Category (blank = auto-rule)<select name="cat"><option value="">Auto-match rules</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
+        <label class="field">${esc(t("tx.account"))}
+          <select name="acct_id" id="tx-acct-select">
+            ${activeAccts.map(a => `<option value="${esc(a.id)}" ${a.id === defaultAcctId ? "selected" : ""}>${esc(a.name)} (${esc(a.currency || baseCur)})</option>`).join("")}
+            <option value="__new__" ${showNewInitially ? "selected" : ""}>${esc(t("tx.new_acct_opt"))}</option>
+          </select>
+        </label>
+        <label class="field">${esc(t("tx.category_auto"))}<select name="cat"><option value="">${esc(getLang() === "zh" ? "自动匹配规则" : (getLang() === "nl" ? "Automatische regels" : "Auto-match rules"))}</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div id="tx-new-acct-row" class="grid-3" style="${showNewInitially ? "" : "display:none;"}gap:8px;padding:10px;border-radius:9px;background:var(--bg);border:1px solid var(--line-soft)">
+        <label class="field" style="grid-column:span 1">${esc(t("tx.new_acct_name"))}<input name="new_acct_name" id="tx-new-acct-name" placeholder="${esc(t("tx.new_acct_ph"))}" ${showNewInitially ? "required" : ""}></label>
+        <label class="field">${esc(t("tx.acct_type"))}
+          <select name="new_acct_type">
+            <option value="cash" selected>${esc(t("tx.acct_cash"))}</option>
+            <option value="current">${esc(t("tx.acct_current"))}</option>
+            <option value="savings">${esc(t("tx.acct_savings"))}</option>
+          </select>
+        </label>
+        <label class="field">${esc(t("tx.currency"))}
+          <select name="new_acct_currency">
+            ${["EUR", "USD", "GBP", "CNY", "CHF", "JPY"].map(c => `<option value="${c}" ${c === baseCur ? "selected" : ""}>${c}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
+    const sel = document.getElementById("tx-acct-select");
+    const newRow = document.getElementById("tx-new-acct-row");
+    const newName = document.getElementById("tx-new-acct-name");
+    const syncNewVis = () => {
+      const isNew = sel.value === "__new__";
+      newRow.style.display = isNew ? "" : "none";
+      newName.required = isNew;
+      if (isNew) newName.focus();
+    };
+    sel.onchange = syncNewVis;
     document.getElementById("f-add-tx").onsubmit = async e => {
       e.preventDefault();
       const f = e.target;
+      const isNew = sel.value === "__new__";
+      const payload = {
+        booked_at: f.date.value,
+        merchant_name: f.merchant.value,
+        amount: Number(f.amount.value),
+        category_id: f.cat.value || null,
+      };
+      if (isNew) {
+        payload.account_name = f.new_acct_name.value.trim();
+        payload.account_type = f.new_acct_type.value;
+        payload.currency = f.new_acct_currency.value;
+      } else {
+        payload.account_id = sel.value;
+      }
       try {
         await api("/api/transactions", {
           method: "POST",
-          body: JSON.stringify({
-            account_name: f.acct.value, booked_at: f.date.value,
-            merchant_name: f.merchant.value, amount: Number(f.amount.value),
-            category_id: f.cat.value || null,
-          }),
+          body: JSON.stringify(payload),
         });
         closeActionDialog();
         state.month = f.date.value.slice(0, 7);
-        toast("Transaction saved");
+        toast(t("tx.saved"));
         await loadAll();
       } catch (err) { toast(err.message); }
     };
