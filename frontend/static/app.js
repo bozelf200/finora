@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.23";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.24";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -4873,21 +4873,60 @@ function bindEvents() {
   });
 
   /* Add-on-demand Connections modals (CSV / Enable Banking / eToro) */
+  const SAMPLE_CSV = [
+    "date,merchant,description,amount,currency,transaction_id",
+    "2026-12-28,Albert Heijn,Groceries weekly shop,-42.50,EUR,demo-001",
+    "2026-12-27,Employer BV,Monthly salary,3200.00,EUR,demo-002",
+    "2026-12-26,NS Groep,Train ticket Utrecht-Amsterdam,-12.80,EUR,",
+  ].join("\n");
   const openCsvModal = () => openActionDialog(
-    "Import CSV statement",
-    "Duplicates are skipped automatically using SHA-256 fingerprints",
-    `<form id="m-csv-form" class="stack u-gap-12">
-      <label class="field">Account name<input id="m-csv-acct" value="Main Checking" required></label>
-      <label class="field">CSV file<input id="m-csv-file" type="file" accept=".csv,text/csv" required></label>
+    t("csv.title"),
+    t("csv.sub"),
+    `<form id="m-csv-form" class="stack u-gap-12" data-no-i18n>
+      <label class="field">${esc(t("csv.acct_label"))}<input id="m-csv-acct" value="Main Checking" required></label>
+      <label class="field">${esc(t("csv.file_label"))}<input id="m-csv-file" type="file" accept=".csv,text/csv" required></label>
+      <details class="auth-adv" open>
+        <summary>${esc(t("csv.guide_toggle"))}</summary>
+        <div class="stack" style="gap:8px;margin-top:8px;font-size:12px;color:var(--ink-2)">
+          <div>
+            <strong style="color:var(--ink)">${esc(t("csv.req_title"))}</strong>
+            <div><code>date</code> (<code>booked_at</code> / <code>booking_date</code> / <code>completed_date</code> / <code>started_date</code> / <code>transaction_date</code>) — ${esc(t("csv.req_date"))}</div>
+            <div><code>amount</code> (<code>signed_amount</code> / <code>value</code>) — ${esc(t("csv.req_amount"))}</div>
+          </div>
+          <div>
+            <strong style="color:var(--ink)">${esc(t("csv.opt_title"))}</strong>
+            <div><code>merchant</code> (<code>merchant_name</code> / <code>payee</code> / <code>counterparty</code> / <code>name</code>) — ${esc(t("csv.opt_merchant"))}</div>
+            <div><code>description</code> (<code>details</code> / <code>memo</code> / <code>reference</code> / <code>note</code>) — ${esc(t("csv.opt_desc"))}</div>
+            <div><code>currency</code> (<code>ccy</code>) — ${esc(t("csv.opt_cur"))}</div>
+            <div><code>external_id</code> (<code>transaction_id</code> / <code>id</code>) — ${esc(t("csv.opt_id"))}</div>
+          </div>
+          <div>
+            <strong style="color:var(--ink)">${esc(t("csv.rules_title"))}</strong>
+            <div>${esc(t("csv.rules_body"))}</div>
+          </div>
+          <pre class="json-box" style="margin:0;font-size:11px;overflow-x:auto">${esc(SAMPLE_CSV)}</pre>
+          <div>
+            <button class="ctl sm" type="button" id="m-csv-sample-dl">${esc(t("csv.dl_sample"))}</button>
+          </div>
+        </div>
+      </details>
       <div id="m-csv-preview"></div>
       <div class="u-row-end">
-        <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
-        <button class="ctl" type="button" id="m-csv-prev-btn">Preview</button>
-        <button class="ctl primary" type="submit" id="m-csv-commit-btn" disabled>Import rows</button>
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+        <button class="ctl" type="button" id="m-csv-prev-btn">${esc(t("csv.preview_btn"))}</button>
+        <button class="ctl primary" type="submit" id="m-csv-commit-btn" disabled>${esc(t("csv.import_btn"))}</button>
       </div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("m-csv-sample-dl").onclick = () => {
+        const blob = new Blob([SAMPLE_CSV + "\n"], { type: "text/csv;charset=utf-8" });
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "finora-sample.csv";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      };
       let csvText = "", csvName = "";
       const fileEl = document.getElementById("m-csv-file");
       const prevBtn = document.getElementById("m-csv-prev-btn");
@@ -4901,7 +4940,7 @@ function bindEvents() {
       prevBtn.onclick = async () => {
         try {
           if (!csvText) { const f = fileEl.files[0]; if (!f) return toast("Choose a CSV file first"); csvName = f.name; csvText = await f.text(); }
-          const r = await api("/api/imports/csv/preview", { method: "POST", body: JSON.stringify({ csv_content: csvText, account_name: document.getElementById("m-csv-acct").value }) });
+          const r = await api("/api/imports/csv/preview", { method: "POST", body: JSON.stringify({ content: csvText, filename: csvName }) });
           prevBox.innerHTML = `<div class="banner" style="margin:0"><strong>${r.transaction_count} rows</strong> (${esc(r.date_from)} → ${esc(r.date_to)}) · In ${fmt(r.total_inflow)} / Out ${fmt(r.total_outflow)}</div>`;
           commitBtn.disabled = false;
         } catch (err) { toast(err.message); }
@@ -4909,8 +4948,8 @@ function bindEvents() {
       document.getElementById("m-csv-form").onsubmit = async e => {
         e.preventDefault();
         try {
-          const r = await api("/api/imports/csv/commit", { method: "POST", body: JSON.stringify({ csv_content: csvText, account_name: document.getElementById("m-csv-acct").value, filename: csvName }) });
-          closeActionDialog(); toast(`Imported ${r.inserted} rows (${r.skipped_duplicates} skipped)`); await loadAll();
+          const r = await api("/api/imports/csv/commit", { method: "POST", body: JSON.stringify({ content: csvText, account_name: document.getElementById("m-csv-acct").value }) });
+          closeActionDialog(); toast(`Imported ${r.imported} rows (${r.skipped_duplicates} skipped)`); await loadAll();
         } catch (err) { toast(err.message); }
       };
     },
