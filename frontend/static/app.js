@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.11";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.12";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2277,11 +2277,17 @@ function renderAnalytics() {
       <div class="grid-2">
         <div class="card">
           <h3><span>Daily spend rhythm</span><span class="sub">Last 30 days</span></h3>
-          ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend, true, (d, _i, v) => `data-an-day="${esc(d.date)}" data-an-amt="${v}"`)}
+          <div class="chart-wrap">
+            <div class="chart-tooltip" id="an-daily-tip"></div>
+            ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend, true, (d, _i, v) => `data-an-day="${esc(d.date)}" data-an-amt="${v}"`)}
+          </div>
         </div>
         <div class="card">
           <h3><span>Spending by day of week</span><span class="sub">Peak day highlighted</span></h3>
-          ${renderMiniBarSvg(weekdays, d => d.day, d => d.spend, true, (d, i, v) => `data-an-weekday="${i}" data-an-daylabel="${esc(d.day)}" data-an-amt="${v}"`)}
+          <div class="chart-wrap">
+            <div class="chart-tooltip" id="an-weekday-tip"></div>
+            ${renderMiniBarSvg(weekdays, d => d.day, d => d.spend, true, (d, i, v) => `data-an-weekday="${i}" data-an-daylabel="${esc(d.day)}" data-an-amt="${v}"`)}
+          </div>
         </div>
       </div>
     `}
@@ -4324,7 +4330,16 @@ function bindEvents() {
       });
     };
   });
+  const dailyTip = document.getElementById("an-daily-tip");
   document.querySelectorAll("[data-an-day]").forEach(g => {
+    g.onmouseenter = () => {
+      if (!dailyTip) return;
+      const amt = Number(g.dataset.anAmt || 0);
+      dailyTip.innerHTML = `<div class="tt-title">${esc(g.dataset.anDay)}</div>
+        <div class="tt-row"><span>${esc(t("analytics.current_period") === "当前周期" ? "支出" : "Spend")}</span><strong class="num">${fmt(amt)}</strong></div>`;
+      dailyTip.classList.add("show");
+    };
+    g.onmouseleave = () => dailyTip?.classList.remove("show");
     g.onclick = () => {
       const d = g.dataset.anDay;
       const amt = Number(g.dataset.anAmt || 0);
@@ -4346,7 +4361,16 @@ function bindEvents() {
       });
     };
   });
+  const weekdayTip = document.getElementById("an-weekday-tip");
   document.querySelectorAll("[data-an-weekday]").forEach(g => {
+    g.onmouseenter = () => {
+      if (!weekdayTip) return;
+      const amt = Number(g.dataset.anAmt || 0);
+      weekdayTip.innerHTML = `<div class="tt-title">${esc(g.dataset.anDaylabel)}</div>
+        <div class="tt-row"><span>${esc(t("analytics.current_period") === "当前周期" ? "支出" : "Spend")}</span><strong class="num">${fmt(amt)}</strong></div>`;
+      weekdayTip.classList.add("show");
+    };
+    g.onmouseleave = () => weekdayTip?.classList.remove("show");
     g.onclick = () => {
       const idx = Number(g.dataset.anWeekday);
       const lbl = g.dataset.anDaylabel;
