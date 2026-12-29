@@ -187,6 +187,22 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             requires_write: true,
             active: allow_write,
         },
+        McpToolInfo {
+            name: "categorize_transactions_batch".into(),
+            description: "Categorize up to 100 transactions in one call with per-item status.".into(),
+            category: "Write".into(),
+            requires_raw: false,
+            requires_write: true,
+            active: allow_write,
+        },
+        McpToolInfo {
+            name: "create_category_rule".into(),
+            description: "Create an auto-categorize rule (exact merchant, contains keyword, or regex) and optionally apply it to currently uncategorized matches.".into(),
+            category: "Write".into(),
+            requires_raw: false,
+            requires_write: true,
+            active: allow_write,
+        },
     ]
 }
 
@@ -281,6 +297,46 @@ fn tool_definitions_json(allow_raw: bool, allow_write: bool) -> Vec<Value> {
                 "properties": {
                     "transaction_id": { "type": "integer", "description": "Transaction ID to categorize." },
                     "category_id": { "type": "string", "description": "Target active category ID (see list_categories)." }
+                },
+                "additionalProperties": false
+            }
+        }));
+        defs.push(json!({
+            "name": "categorize_transactions_batch",
+            "description": "Categorizes up to 100 transactions in one request and reports per-item success/failure. Requires 'Allow categorizing transactions' in Settings.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "items": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "items": {
+                            "type": "object",
+                            "required": ["transaction_id", "category_id"],
+                            "properties": {
+                                "transaction_id": { "type": "integer" },
+                                "category_id": { "type": "string" }
+                            },
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }));
+        defs.push(json!({
+            "name": "create_category_rule",
+            "description": "Creates a user-defined auto-categorization rule (exact merchant, contains keyword, or regex) and optionally applies it to currently uncategorized matching transactions (never overwrites already-categorized ones).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["match_type", "value", "category_id"],
+                "properties": {
+                    "match_type": { "type": "string", "enum": ["exact", "contains", "regex"], "description": "How to match future transactions." },
+                    "value": { "type": "string", "description": "Merchant name (exact), keyword (contains), or regex pattern." },
+                    "category_id": { "type": "string", "description": "Target active category ID (see list_categories)." },
+                    "apply_existing": { "type": "boolean", "description": "If true, also updates currently uncategorized matching transactions (default false)." }
                 },
                 "additionalProperties": false
             }
@@ -723,10 +779,26 @@ fn execute_tool(conn: &Connection, name: &str, args: &Value, settings: &McpSetti
         "categorize_transaction" => {
             if !settings.allow_write {
                 return Err(AppError::forbidden(
-                    "Categorizing transactions via MCP is disabled. Enable it in Finora Settings → AI access (MCP).",
+                    "Categorizing transactions via MCP is disabled. Enable it in Finora Settings → MCP.",
                 ));
             }
             tool_categorize_transaction(conn, args)
+        }
+        "categorize_transactions_batch" => {
+            if !settings.allow_write {
+                return Err(AppError::forbidden(
+                    "Categorizing transactions via MCP is disabled. Enable it in Finora Settings → MCP.",
+                ));
+            }
+            tool_categorize_transactions_batch(conn, args)
+        }
+        "create_category_rule" => {
+            if !settings.allow_write {
+                return Err(AppError::forbidden(
+                    "Creating category rules via MCP is disabled. Enable it in Finora Settings → MCP.",
+                ));
+            }
+            tool_create_category_rule(conn, args)
         }
         _ => Err(AppError::bad_request(format!("Unknown tool: {name}"))),
     }
@@ -1069,4 +1141,146 @@ fn tool_categorize_transaction(conn: &Connection, args: &Value) -> AppResult<Val
         return Err(AppError::not_found(format!("Transaction {tx_id} not found")));
     }
     Ok(json!({ "updated": true, "transaction_id": tx_id, "category_id": cat_id }))
+}
+
+fn tool_categorize_transactions_batch(conn: &Connection, args: &Value) -> AppResult<Value> {
+    let items = args
+        .get("items")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| AppError::bad_request("Missing items array"))?;
+    if items.is_empty() {
+        return Err(AppError::bad_request("items array cannot be empty"));
+    }
+    if items.len() > 100 {
+        return Err(AppError::bad_request("Maximum 100 items per batch"));
+    }
+
+    let mut updated_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut results = Vec::with_capacity(items.len());
+
+    for item in items {
+        match tool_categorize_transaction(conn, item) {
+            Ok(v) => {
+                updated_count += 1;
+                results.push(v);
+            }
+            Err(e) => {
+                failed_count += 1;
+                results.push(json!({
+                    "updated": false,
+                    "transaction_id": item.get("transaction_id"),
+                    "category_id": item.get("category_id"),
+                    "error": e.message,
+                }));
+            }
+        }
+    }
+    Ok(json!({
+        "updated_count": updated_count,
+        "failed_count": failed_count,
+        "results": results,
+    }))
+}
+
+fn tool_create_category_rule(conn: &Connection, args: &Value) -> AppResult<Value> {
+    let match_type = args
+        .get("match_type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_lowercase();
+    let value = args
+        .get("value")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let cat_id = args
+        .get("category_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let apply_existing = args
+        .get("apply_existing")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    if value.is_empty() {
+        return Err(AppError::bad_request("Rule value cannot be empty"));
+    }
+    if cat_id.is_empty() {
+        return Err(AppError::bad_request("Missing category_id"));
+    }
+    let cat_exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM categories WHERE id = ?1 AND is_active = 1",
+        params![cat_id],
+        |r| r.get(0),
+    )?;
+    if cat_exists == 0 {
+        return Err(AppError::bad_request(format!("Unknown or inactive category_id: {cat_id}")));
+    }
+
+    let key = crate::db::normalize_key(value);
+    let rule_ref = match match_type.as_str() {
+        "exact" => {
+            conn.execute(
+                "INSERT OR REPLACE INTO merchant_category_rules(merchant_key, merchant_name, category_id, is_enabled)
+                 VALUES (?1, ?2, ?3, 1)",
+                params![key, value, cat_id],
+            )?;
+            json!({ "table": "merchant_category_rules", "merchant_key": key })
+        }
+        "contains" | "regex" => {
+            let is_regex = match_type == "regex";
+            if is_regex {
+                // Validate regex syntax before saving
+                let _ = crate::rules::count_pattern_hits(conn, value, true)?;
+            }
+            conn.execute(
+                "INSERT INTO category_pattern_rules(pattern, pattern_key, is_regex, category_id, is_enabled)
+                 VALUES (?1, ?2, ?3, ?4, 1)
+                 ON CONFLICT(pattern_key) DO UPDATE SET
+                   pattern = excluded.pattern,
+                   is_regex = excluded.is_regex,
+                   category_id = excluded.category_id,
+                   is_enabled = 1",
+                params![value, key, if is_regex { 1 } else { 0 }, cat_id],
+            )?;
+            json!({ "table": "category_pattern_rules", "pattern_key": key, "is_regex": is_regex })
+        }
+        _ => {
+            return Err(AppError::bad_request(
+                "match_type must be 'exact', 'contains', or 'regex'",
+            ));
+        }
+    };
+
+    let mut applied_existing = 0usize;
+    if apply_existing {
+        let mut stmt = conn.prepare(
+            "SELECT id, merchant_name, description FROM transactions WHERE coalesce(category_id, 'other') = 'other'",
+        )?;
+        let rows: Vec<(i64, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        drop(stmt);
+        for (tx_id, merchant, desc) in rows {
+            if crate::rules::match_category(conn, &merchant, &desc)?.as_deref() == Some(cat_id) {
+                conn.execute(
+                    "UPDATE transactions SET category_id = ?1 WHERE id = ?2",
+                    params![cat_id, tx_id],
+                )?;
+                applied_existing += 1;
+            }
+        }
+    }
+
+    Ok(json!({
+        "created": true,
+        "match_type": match_type,
+        "value": value,
+        "category_id": cat_id,
+        "rule": rule_ref,
+        "applied_existing_count": applied_existing,
+    }))
 }

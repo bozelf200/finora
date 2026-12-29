@@ -570,6 +570,68 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
         .unwrap();
     assert_eq!(r_cat.json::<serde_json::Value>().await.unwrap()["result"]["isError"], false);
 
+    // 4b. Test batch categorization + rule creation (including apply_existing on uncategorized row)
+    {
+        let c = db::open_connection(&db_path).unwrap();
+        c.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id)
+             VALUES ('a1', 't2', '2026-12-06', 'FreshMart Express', 'Milk & bread', -18.0, 'EUR', 'other')",
+            [],
+        ).unwrap();
+        c.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id)
+             VALUES ('a1', 't3', '2026-12-07', 'City Coffee', 'Latte', -4.5, 'EUR', 'other')",
+            [],
+        ).unwrap();
+    }
+    let r_rule = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 51,
+            "method": "tools/call",
+            "params": {
+                "name": "create_category_rule",
+                "arguments": { "match_type": "contains", "value": "FreshMart", "category_id": "groceries", "apply_existing": true }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let rule_res: serde_json::Value = r_rule.json().await.unwrap();
+    assert_eq!(rule_res["result"]["isError"], false);
+    let rule_payload: serde_json::Value =
+        serde_json::from_str(rule_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(rule_payload["applied_existing_count"], 1);
+
+    let r_batch = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 52,
+            "method": "tools/call",
+            "params": {
+                "name": "categorize_transactions_batch",
+                "arguments": {
+                    "items": [
+                        { "transaction_id": tx_id + 2, "category_id": "dining" },
+                        { "transaction_id": 99999, "category_id": "dining" }
+                    ]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let batch_res: serde_json::Value = r_batch.json().await.unwrap();
+    assert_eq!(batch_res["result"]["isError"], false);
+    let batch_payload: serde_json::Value =
+        serde_json::from_str(batch_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(batch_payload["updated_count"], 1);
+    assert_eq!(batch_payload["failed_count"], 1);
+
     // 5. Rotate token -> old token rejected, new token accepted
     let (_st3, rotated) = mgr.rotate_token().unwrap();
     let r_old = client

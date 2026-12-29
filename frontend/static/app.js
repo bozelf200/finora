@@ -2303,7 +2303,7 @@ function renderMcpSettings() {
 
           <div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:12px" class="stack">
             <label class="switch"><input type="checkbox" id="mcp-raw-toggle" ${m.allow_raw_transactions ? "checked" : ""}> Allow reading individual transactions <span class="tx-sub" style="margin-left:6px">(off by default)</span></label>
-            <label class="switch"><input type="checkbox" id="mcp-write-toggle" ${m.allow_write ? "checked" : ""}> Allow categorizing transactions <span class="tx-sub" style="margin-left:6px">(read-only by default)</span></label>
+            <label class="switch"><input type="checkbox" id="mcp-write-toggle" ${m.allow_write ? "checked" : ""}> Allow categorizing transactions &amp; creating rules <span class="tx-sub" style="margin-left:6px">(read-only by default)</span></label>
           </div>
 
           <details class="auth-adv" style="margin-top:14px">
