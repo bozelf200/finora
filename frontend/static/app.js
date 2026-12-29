@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.20";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.21";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2760,31 +2760,6 @@ function renderAccounts() {
         </div>`).join("")}
       </div>` : ""}
 
-      <div class="card" data-no-i18n>
-        <div class="card-head">
-          <div>
-            <h2>${esc(t("enc.card_title"))}</h2>
-            <p class="tx-sub" style="margin:4px 0 0">${esc(state.vaultStatus?.db_encrypted ? t("enc.card_desc_on") : t("enc.card_desc_off"))}</p>
-          </div>
-          <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
-        </div>
-        <div class="tx-sub" style="margin-bottom:12px">
-          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
-          <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
-        </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-          ${!state.vaultStatus?.db_encrypted && auth.auth_configured
-            ? `<button class="ctl primary sm" id="btn-encrypt-db" type="button">${esc(t("enc.btn_encrypt"))}</button>`
-            : ""}
-          ${auth.auth_configured
-            ? `<button class="ctl sm" id="btn-rotate-rk" type="button">${esc(t("enc.btn_rotate_rk"))}</button>`
-            : ""}
-          ${state.vaultStatus?.has_recovery_key
-            ? `<button class="ctl sm" id="btn-verify-rk" type="button">${esc(t("enc.btn_verify_rk"))}</button>`
-            : ""}
-        </div>
-      </div>
-
       <details class="settings-adv">
         <summary>Automatic updates &amp; sync history <span class="tx-sub">(${runs.length} recent)</span></summary>
         <div class="settings-adv-body stack" style="gap:14px">
@@ -3150,31 +3125,6 @@ function renderDevicesSettings() {
             <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Pair device</strong> when you want to connect the Finora mobile app over your home Wi-Fi or Tailscale.</p>
           </div>
         ` : "")}
-      </div>
-
-      <div class="card" data-no-i18n>
-        <div class="card-head">
-          <div>
-            <h2>${esc(t("enc.card_title"))}</h2>
-            <p class="tx-sub" style="margin:4px 0 0">${esc(state.vaultStatus?.db_encrypted ? t("enc.card_desc_on") : t("enc.card_desc_off"))}</p>
-          </div>
-          <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
-        </div>
-        <div class="tx-sub" style="margin-bottom:12px">
-          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
-          <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
-        </div>
-        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
-          ${!state.vaultStatus?.db_encrypted && auth.auth_configured
-            ? `<button class="ctl primary sm" id="btn-encrypt-db" type="button">${esc(t("enc.btn_encrypt"))}</button>`
-            : ""}
-          ${auth.auth_configured
-            ? `<button class="ctl sm" id="btn-rotate-rk" type="button">${esc(t("enc.btn_rotate_rk"))}</button>`
-            : ""}
-          ${state.vaultStatus?.has_recovery_key
-            ? `<button class="ctl sm" id="btn-verify-rk" type="button">${esc(t("enc.btn_verify_rk"))}</button>`
-            : ""}
-        </div>
       </div>
 
       <details class="settings-adv">
