@@ -1359,3 +1359,33 @@ fn investments_daily_snapshots_include_native_and_external_positions_only() {
     assert_eq!(res2["dates"].as_array().unwrap().len(), 2);
     assert_eq!(res2["dates"][0].as_str().unwrap(), "2026-12-20");
 }
+
+#[test]
+fn renamed_account_does_not_duplicate_cash_snapshots_in_wealth() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("rename_cash.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    conn.execute(
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('acc-1', 'enablebanking', 'u1', 'Old Name', 'EUR')",
+        [],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider)
+         VALUES ('acc-1', 'Old Name', '2026-12-28', 1000.0, 'EUR', 'enablebanking')",
+        [],
+    ).unwrap();
+    // Rename account and record a newer snapshot with the new name
+    conn.execute("UPDATE accounts SET name = 'New Name' WHERE id = 'acc-1'", []).unwrap();
+    conn.execute(
+        "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider)
+         VALUES ('acc-1', 'New Name', '2026-12-29', 1200.0, 'EUR', 'enablebanking')",
+        [],
+    ).unwrap();
+
+    let dash = finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+    assert_eq!(dash.cash_accounts.len(), 1);
+    assert_eq!(dash.cash_accounts[0].account_name, "New Name");
+    assert!((dash.cash_total - 1200.0).abs() < 0.001);
+}

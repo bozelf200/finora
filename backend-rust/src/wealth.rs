@@ -215,12 +215,13 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
     let base = base_currency(conn);
     let mut missing_fx_set = std::collections::BTreeSet::new();
 
-    // Cash accounts (latest snapshot per account name)
+    // Cash accounts (latest snapshot per stable account_id — prevents duplicates after account rename)
     let mut stmt = conn.prepare(
-        "SELECT id, account_name, snapshot_date, balance, currency, provider
-         FROM cash_balance_snapshots
-         WHERE id IN (SELECT MAX(id) FROM cash_balance_snapshots GROUP BY account_name)
-         ORDER BY account_name",
+        "SELECT c.id, COALESCE(NULLIF(trim(a.name), ''), c.account_name), c.snapshot_date, c.balance, c.currency, c.provider
+         FROM cash_balance_snapshots c
+         LEFT JOIN accounts a ON a.id = c.account_id
+         WHERE c.id IN (SELECT MAX(id) FROM cash_balance_snapshots GROUP BY account_id)
+         ORDER BY COALESCE(NULLIF(trim(a.name), ''), c.account_name)",
     )?;
     let mut cash_accounts: Vec<CashAccountRow> = stmt
         .query_map([], |r| {

@@ -3453,6 +3453,12 @@ async fn rename_account(
     if updated == 0 {
         return Err(AppError::not_found("Account not found"));
     }
+    let _ = conn.execute(
+        "UPDATE cash_balance_snapshots SET account_name = ?1 WHERE account_id = ?2",
+        params![name, id],
+    );
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let _ = record_net_worth_snapshot(&conn, &today);
     Ok(Json(json!({ "id": id, "name": name })))
 }
 
