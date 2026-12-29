@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.21";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.22";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -5063,34 +5063,46 @@ function bindEvents() {
     });
   };
   const btnAddConn = document.getElementById("btn-add-connection");
-  if (btnAddConn) btnAddConn.onclick = () => openActionDialog(
-    "Add a connection",
-    "Choose how you want to bring transactions or holdings into Finora",
-    `<div class="stack u-gap-10">
-      <button type="button" class="event-card" id="pick-conn-eb" style="text-align:left;padding:12px 14px">
-        <strong>Bank sync (Enable Banking)</strong>
-        <div class="tx-sub">Recommended — automatic European bank sync</div>
-      </button>
-      <button type="button" class="event-card" id="pick-conn-et" style="text-align:left;padding:12px 14px">
-        <strong>eToro portfolio (read-only)</strong>
-        <div class="tx-sub">Sync stock, ETF, and crypto holdings</div>
-      </button>
-      <button type="button" class="event-card" id="pick-conn-cash" style="text-align:left;padding:12px 14px" data-no-i18n>
-        <strong>${esc(t("conn.cash_title"))}</strong>
-        <div class="tx-sub">${esc(t("conn.cash_sub"))}</div>
-      </button>
-      <button type="button" class="event-card" id="pick-conn-csv" style="text-align:left;padding:12px 14px">
-        <strong>Upload CSV file (manual)</strong>
-        <div class="tx-sub">Optional fallback if your bank isn't supported</div>
-      </button>
-    </div>`,
-    () => {
-      document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
-      document.getElementById("pick-conn-csv").onclick = openCsvModal;
-      document.getElementById("pick-conn-eb").onclick = openEbModal;
-      document.getElementById("pick-conn-et").onclick = openEtModal;
-    },
-  );
+  if (btnAddConn) btnAddConn.onclick = () => {
+    const ebDone = Boolean(state.integrations?.enable_banking?.configured);
+    const etDone = Boolean(state.integrations?.etoro?.configured);
+    const disabledStyle = "text-align:left;padding:12px 14px;opacity:0.55;cursor:not-allowed";
+    const activeStyle = "text-align:left;padding:12px 14px";
+    openActionDialog(
+      "Add a connection",
+      "Choose how you want to bring transactions or holdings into Finora",
+      `<div class="stack u-gap-10">
+        <button type="button" class="event-card" id="pick-conn-eb" ${ebDone ? "disabled" : ""} style="${ebDone ? disabledStyle : activeStyle}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong>Bank sync (Enable Banking)</strong>
+            ${ebDone ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
+          </div>
+          <div class="tx-sub" ${ebDone ? "data-no-i18n" : ""}>${ebDone ? esc(t("conn.eb_already_sub")) : "Recommended — automatic European bank sync"}</div>
+        </button>
+        <button type="button" class="event-card" id="pick-conn-et" ${etDone ? "disabled" : ""} style="${etDone ? disabledStyle : activeStyle}">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <strong>eToro portfolio (read-only)</strong>
+            ${etDone ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
+          </div>
+          <div class="tx-sub" ${etDone ? "data-no-i18n" : ""}>${etDone ? esc(t("conn.et_already_sub")) : "Sync stock, ETF, and crypto holdings"}</div>
+        </button>
+        <button type="button" class="event-card" id="pick-conn-cash" style="${activeStyle}" data-no-i18n>
+          <strong>${esc(t("conn.cash_title"))}</strong>
+          <div class="tx-sub">${esc(t("conn.cash_sub"))}</div>
+        </button>
+        <button type="button" class="event-card" id="pick-conn-csv" style="${activeStyle}">
+          <strong>Upload CSV file (manual)</strong>
+          <div class="tx-sub">Optional fallback if your bank isn't supported</div>
+        </button>
+      </div>`,
+      () => {
+        document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
+        document.getElementById("pick-conn-csv").onclick = openCsvModal;
+        if (!ebDone) document.getElementById("pick-conn-eb").onclick = openEbModal;
+        if (!etDone) document.getElementById("pick-conn-et").onclick = openEtModal;
+      },
+    );
+  };
   const btnQuickCsv = document.getElementById("btn-quick-csv");
   if (btnQuickCsv) btnQuickCsv.onclick = openCsvModal;
   const btnEditEb = document.getElementById("btn-edit-eb");
