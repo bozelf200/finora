@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.33";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.34";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -6368,7 +6368,50 @@ function bindEvents() {
       toast("Category created"); await loadAll();
     } catch (err) { toast(err.message); }
   };
-  document.querySelectorAll("[data-del-cat]").forEach(b => { b.onclick = async () => { await api(`/api/categories/${encodeURIComponent(b.dataset.delCat)}`, { method: "DELETE" }); toast("Category deleted"); await loadAll(); }; });
+  document.querySelectorAll("[data-del-cat]").forEach(b => {
+    b.onclick = () => {
+      const catId = b.dataset.delCat;
+      const cat = state.categories.find(c => c.id === catId);
+      const catName = cat ? cat.name : catId;
+      const others = state.categories.filter(c => c.id !== catId && c.id !== "other");
+      openActionDialog(
+        t("cat.del_title", { name: catName }),
+        t("cat.del_sub"),
+        `<form id="f-del-cat" class="stack u-gap-12" data-no-i18n>
+          <label class="field">${esc(t("cat.del_target"))}
+            <select id="del-cat-target">
+              <option value="other" selected>${esc(t("cat.del_uncat_opt"))}</option>
+              ${others.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}
+            </select>
+          </label>
+          <div class="tx-sub" id="del-cat-hint">${esc(t("cat.del_hint_uncat"))}</div>
+          <div class="u-row-end">
+            <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+            <button class="ctl danger" type="submit">${esc(t("cat.del_confirm"))}</button>
+          </div>
+        </form>`,
+        () => {
+          document.getElementById("ad-cancel").onclick = closeActionDialog;
+          const sel = document.getElementById("del-cat-target");
+          const hint = document.getElementById("del-cat-hint");
+          sel.onchange = () => {
+            hint.textContent = sel.value === "other" ? t("cat.del_hint_uncat") : t("cat.del_hint_move");
+          };
+          document.getElementById("f-del-cat").onsubmit = async e => {
+            e.preventDefault();
+            try {
+              const res = await api(`/api/categories/${encodeURIComponent(catId)}?reassign_to=${encodeURIComponent(sel.value)}`, {
+                method: "DELETE",
+              });
+              closeActionDialog();
+              toast(t("cat.del_done", { n: Number(res.reassigned_transactions || 0) + Number(res.reassigned_splits || 0) }));
+              await loadAll();
+            } catch (err) { toast(err.message); }
+          };
+        },
+      );
+    };
+  });
   document.querySelectorAll("[data-inv-mode]").forEach(btn => {
     btn.onclick = () => {
       state.invMode = btn.dataset.invMode;

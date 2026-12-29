@@ -2475,18 +2475,60 @@ async fn update_category(
 async fn delete_category(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
     let is_sys: i64 = conn.query_row("SELECT is_system FROM categories WHERE id = ?1", [&id], |r| r.get(0))?;
     if is_sys != 0 {
         return Err(AppError::bad_request("System categories cannot be deleted"));
     }
-    conn.execute("UPDATE transactions SET category_id = 'other' WHERE category_id = ?1", [&id])?;
-    conn.execute("UPDATE transaction_splits SET category_id = 'other' WHERE category_id = ?1", [&id])?;
-    conn.execute("DELETE FROM merchant_category_rules WHERE category_id = ?1", [&id])?;
-    conn.execute("DELETE FROM category_pattern_rules WHERE category_id = ?1", [&id])?;
+    let target = q
+        .get("reassign_to")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("other");
+    if target == id {
+        return Err(AppError::bad_request("Target category must differ from the deleted category"));
+    }
+    let target_exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM categories WHERE id = ?1", [target], |r| r.get(0))
+        .unwrap_or(0);
+    if target_exists == 0 {
+        return Err(AppError::bad_request("Target category not found"));
+    }
+
+    let reassigned_txs = conn.execute(
+        "UPDATE transactions SET category_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE category_id = ?2",
+        params![target, id],
+    )?;
+    let reassigned_splits = conn.execute(
+        "UPDATE transaction_splits SET category_id = ?1 WHERE category_id = ?2",
+        params![target, id],
+    )?;
+    let (updated_rules, deleted_rules) = if target == "other" {
+        let d1 = conn.execute("DELETE FROM merchant_category_rules WHERE category_id = ?1", [&id])?;
+        let d2 = conn.execute("DELETE FROM category_pattern_rules WHERE category_id = ?1", [&id])?;
+        (0usize, d1 + d2)
+    } else {
+        let u1 = conn.execute(
+            "UPDATE merchant_category_rules SET category_id = ?1 WHERE category_id = ?2",
+            params![target, id],
+        )?;
+        let u2 = conn.execute(
+            "UPDATE category_pattern_rules SET category_id = ?1 WHERE category_id = ?2",
+            params![target, id],
+        )?;
+        (u1 + u2, 0usize)
+    };
     conn.execute("DELETE FROM categories WHERE id = ?1", [&id])?;
-    Ok(Json(json!({ "deleted": id })))
+    Ok(Json(json!({
+        "deleted": id,
+        "reassign_to": target,
+        "reassigned_transactions": reassigned_txs,
+        "reassigned_splits": reassigned_splits,
+        "updated_rules": updated_rules,
+        "deleted_rules": deleted_rules,
+    })))
 }
 
 /* ================= Transactions CRUD + Split Transactions ================= */
