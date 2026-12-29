@@ -341,10 +341,23 @@ pub struct ProbedServer {
     pub version: String,
 }
 
-/// Fast parallel `/24` LAN scan on port 17421 (HTTPS) as a reliable fallback when mDNS multicast is blocked.
-pub async fn probe_lan_subnet(port: u16) -> Vec<ProbedServer> {
+#[derive(Debug, Clone, Serialize)]
+pub struct ProbeReport {
+    pub local_ip: String,
+    pub open_hosts: Vec<String>,
+    pub errors: Vec<String>,
+    pub servers: Vec<ProbedServer>,
+}
+
+/// Fast parallel `/24` LAN scan on port 17421 (HTTPS/HTTP) with full diagnostics.
+pub async fn probe_lan_subnet(port: u16) -> ProbeReport {
     let Some(my_ip) = detect_local_ipv4() else {
-        return Vec::new();
+        return ProbeReport {
+            local_ip: String::new(),
+            open_hosts: Vec::new(),
+            errors: vec!["Could not detect local Wi-Fi IPv4".into()],
+            servers: Vec::new(),
+        };
     };
     let [a, b, c, _] = my_ip.octets();
     let sem = Arc::new(tokio::sync::Semaphore::new(64));
@@ -358,48 +371,64 @@ pub async fn probe_lan_subnet(port: u16) -> Vec<ProbedServer> {
         handles.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
             let sock_addr = SocketAddr::new(IpAddr::V4(ip), port);
-            if tokio::time::timeout(Duration::from_millis(450), TcpStream::connect(sock_addr))
-                .await
-                .is_err()
-            {
+            let conn = tokio::time::timeout(Duration::from_millis(600), TcpStream::connect(sock_addr)).await;
+            if !matches!(conn, Ok(Ok(_))) {
                 return None;
             }
-            // Probe HTTPS first, then plain HTTP
+            let mut host_errs = Vec::new();
             for is_tls in [true, false] {
                 let scheme = if is_tls { "https" } else { "http" };
                 let base = format!("{scheme}://{ip}:{port}");
-                if let Ok(r) = http_request("GET", &format!("{base}/api/health"), None, None, None, None, 2000).await {
-                    if r.status == 200 {
+                match http_request("GET", &format!("{base}/api/health"), None, None, None, None, 2500).await {
+                    Ok(r) if r.status == 200 => {
                         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r.body) {
                             if v.get("status").and_then(|x| x.as_str()) == Some("ok") {
                                 let fp = v.get("key_fingerprint").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                 let ver = v.get("version").and_then(|x| x.as_str()).unwrap_or("").to_string();
                                 let auth = v.get("auth_enabled").and_then(|x| x.as_bool()).unwrap_or(false);
-                                return Some(ProbedServer {
-                                    instance_name: format!("Finora ({})", &fp[..fp.len().min(6)]),
-                                    host: format!("{ip}:{port}"),
-                                    ip: ip.to_string(),
-                                    port,
-                                    url: base,
-                                    key_fingerprint: fp,
-                                    tls_enabled: is_tls,
-                                    tls_cert_fingerprint: r.peer_cert_fp,
-                                    auth_required: auth,
-                                    version: ver,
-                                });
+                                return Some((
+                                    ip.to_string(),
+                                    host_errs,
+                                    Some(ProbedServer {
+                                        instance_name: format!("Finora ({})", &fp[..fp.len().min(6)]),
+                                        host: format!("{ip}:{port}"),
+                                        ip: ip.to_string(),
+                                        port,
+                                        url: base,
+                                        key_fingerprint: fp,
+                                        tls_enabled: is_tls,
+                                        tls_cert_fingerprint: r.peer_cert_fp,
+                                        auth_required: auth,
+                                        version: ver,
+                                    }),
+                                ));
                             }
                         }
+                        host_errs.push(format!("{base}: unexpected body"));
                     }
+                    Ok(r) => host_errs.push(format!("{base}: HTTP {}", r.status)),
+                    Err(e) => host_errs.push(format!("{base}: {e}")),
                 }
             }
-            None
+            Some((ip.to_string(), host_errs, None))
         }));
     }
-    let mut out = Vec::new();
+    let mut open_hosts = Vec::new();
+    let mut errors = Vec::new();
+    let mut servers = Vec::new();
     for h in handles {
-        if let Ok(Some(srv)) = h.await {
-            out.push(srv);
+        if let Ok(Some((ip, errs, srv))) = h.await {
+            open_hosts.push(ip);
+            errors.extend(errs);
+            if let Some(s) = srv {
+                servers.push(s);
+            }
         }
     }
-    out
+    ProbeReport {
+        local_ip: my_ip.to_string(),
+        open_hosts,
+        errors,
+        servers,
+    }
 }

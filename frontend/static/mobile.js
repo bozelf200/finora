@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.37";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.38";
 
 const mState = {
   tab: "overview",
@@ -13,6 +13,7 @@ const mState = {
   categories: [],
   conflicts: [],
   discovered: [],
+  scanDiag: "",
   scanning: false,
   syncing: false,
   search: "",
@@ -337,7 +338,7 @@ function renderSyncTab() {
             <span class="m-row-end" style="color:var(--m-accent);font-weight:600">${ICONS.chev}</span>
           </button>`).join("")}
         </div>`
-        : `<div class="m-card" style="color:var(--m-ink-2);font-size:13.5px">${esc(t("mob.no_servers"))}</div>`}
+        : `<div class="m-card" style="color:var(--m-ink-2);font-size:13.5px">${esc(t("mob.no_servers"))}${mState.scanDiag ? `<div class="m-fp" style="margin-top:8px">${esc(mState.scanDiag)}</div>` : ""}</div>`}
     </section>
 
     <section class="m-group">
@@ -1118,24 +1119,32 @@ function bindMobileEvents(root) {
   const scanBtn = document.getElementById("m-scan-btn");
   if (scanBtn) scanBtn.onclick = async () => {
     mState.scanning = true;
+    mState.scanDiag = "";
     renderMobileApp();
     try {
       let list = [];
+      let diag = "";
       try {
-        const probed = await invoke("mobile_probe_lan", { port: 17421 });
-        if (Array.isArray(probed) && probed.length > 0) list = probed;
+        const rep = await invoke("mobile_probe_lan", { port: 17421 });
+        if (rep && Array.isArray(rep.servers)) {
+          list = rep.servers;
+          diag = `IP ${rep.local_ip || "?"} · open: ${(rep.open_hosts || []).join(",") || "none"}${(rep.errors || []).length ? ` · ${rep.errors[0]}` : ""}`;
+        } else if (Array.isArray(rep)) {
+          list = rep;
+        }
       } catch (err) {
-        mToast(String(err));
+        diag = `probe err: ${String(err)}`;
       }
       if (list.length === 0) {
         const mdns = await invoke("discover_lan_servers").catch(() => []);
         if (Array.isArray(mdns) && mdns.length > 0) list = mdns;
       }
       mState.discovered = list;
+      mState.scanDiag = list.length ? "" : diag;
       if (list.length > 0) mToast(`Found ${list.length} desktop(s)`);
     } catch (err) {
       mState.discovered = [];
-      mToast(String(err));
+      mState.scanDiag = String(err);
     }
     mState.scanning = false;
     renderMobileApp();
