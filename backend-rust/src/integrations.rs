@@ -728,6 +728,82 @@ pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPo
     Ok(positions.len())
 }
 
+/// Re-encrypts any `integration_credentials` or `provider_sessions` secrets that were
+/// previously sealed with `old_kr` (e.g. legacy `.master.key`) so they are sealed strictly
+/// under `new_kr` (the user's per-vault DEK). Safe & idempotent: rows already decryptable
+/// with `new_kr` are left untouched.
+pub fn reencrypt_legacy_vault_secrets(conn: &Connection, old_kr: &Keyring, new_kr: &Keyring) -> usize {
+    if old_kr.key_fingerprint == new_kr.key_fingerprint {
+        return 0;
+    }
+    let mut migrated = 0usize;
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT provider, application_id, private_key_pem, public_key, secret_key FROM integration_credentials",
+    ) {
+        let rows: Vec<(String, Option<String>, Option<String>, Option<String>, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .ok()
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+        for (provider, app_id, pem, pk, sk) in rows {
+            for (col, val_opt) in [
+                ("application_id", app_id),
+                ("private_key_pem", pem),
+                ("public_key", pk),
+                ("secret_key", sk),
+            ] {
+                let Some(raw) = val_opt else { continue };
+                if raw.trim().is_empty() {
+                    continue;
+                }
+                let aad = format!("integration_credentials:{col}:{provider}");
+                if new_kr.decrypt(&raw, &aad).is_ok() {
+                    continue;
+                }
+                if let Ok(pt) = old_kr.decrypt(&raw, &aad) {
+                    if let Ok(re_enc) = new_kr.encrypt(&pt, &aad) {
+                        let sql = format!("UPDATE integration_credentials SET {col} = ?1 WHERE provider = ?2");
+                        if conn.execute(&sql, params![re_enc, provider]).is_ok() {
+                            migrated += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare("SELECT session_id, accounts_json FROM provider_sessions") {
+        let rows: Vec<(String, Option<String>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .ok()
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default();
+        for (sid, raw_opt) in rows {
+            let Some(raw) = raw_opt else { continue };
+            if raw.trim().is_empty() {
+                continue;
+            }
+            let aad = format!("provider_sessions:accounts_json:{sid}");
+            if new_kr.decrypt(&raw, &aad).is_ok() {
+                continue;
+            }
+            if let Ok(pt) = old_kr.decrypt(&raw, &aad) {
+                if let Ok(re_enc) = new_kr.encrypt(&pt, &aad) {
+                    if conn
+                        .execute(
+                            "UPDATE provider_sessions SET accounts_json = ?1 WHERE session_id = ?2",
+                            params![re_enc, sid],
+                        )
+                        .is_ok()
+                    {
+                        migrated += 1;
+                    }
+                }
+            }
+        }
+    }
+    migrated
+}
+
 pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<Value> {
     let creds = |provider: &str| -> (bool, String, bool, String) {
         let row = conn

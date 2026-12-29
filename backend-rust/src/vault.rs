@@ -461,10 +461,12 @@ pub fn migrate_vault_to_sqlcipher(
     let new_path = new_vault_file_path(primary_db, meta.user_id)?;
     export_plaintext_to_sqlcipher(&src_path, &new_path, &dek_hex)?;
 
-    // 4. Drop auth-only tables inside the encrypted vault & verify counts.
+    // 4. Drop auth-only tables inside the encrypted vault, re-seal any legacy `.master.key`
+    //    integration credentials under the user's DEK, and verify counts.
     let (dst_accts, dst_txs, dst_cats, dst_pos) = {
         let dc = open_encrypted_connection(&new_path, &dek_hex)?;
         drop_auth_tables(&dc)?;
+        let _ = crate::integrations::reencrypt_legacy_vault_secrets(&dc, system_kr, unlocked_dek);
         (
             table_count(&dc, "accounts"),
             table_count(&dc, "transactions"),
@@ -712,6 +714,14 @@ mod tests {
             [],
         )
         .unwrap();
+        // Legacy integration credentials encrypted with `.master.key` (sys_kr)
+        let leg_app = sys_kr.encrypt("eb-app-id-123", "integration_credentials:application_id:enablebanking").unwrap();
+        let leg_pem = sys_kr.encrypt("-----BEGIN PRIVATE KEY-----\nTEST\n-----END PRIVATE KEY-----", "integration_credentials:private_key_pem:enablebanking").unwrap();
+        conn.execute(
+            "INSERT INTO integration_credentials(provider, application_id, private_key_pem) VALUES ('enablebanking', ?1, ?2)",
+            params![leg_app, leg_pem],
+        )
+        .unwrap();
 
         // Silent first-user takeover on populated plaintext DB MUST be rejected!
         conn.execute(
@@ -762,6 +772,9 @@ mod tests {
         let enc_conn = open_encrypted_connection(&report.vault_path, &keyring_to_dek_hex(&dek)).unwrap();
         let merchant: String = enc_conn.query_row("SELECT merchant_name FROM transactions LIMIT 1", [], |r| r.get(0)).unwrap();
         assert_eq!(merchant, "Albert Heijn");
+        // Legacy integration credentials MUST now decrypt cleanly under the user's DEK (no longer requiring `.master.key`)!
+        let eb_creds = crate::integrations::load_enable_banking_creds(&enc_conn, &dek).unwrap();
+        assert_eq!(eb_creds.app_id.as_str(), "eb-app-id-123");
 
         // Recovery key unlocks the migrated vault DEK!
         let meta_after = load_vault_meta(&conn, uid).unwrap();

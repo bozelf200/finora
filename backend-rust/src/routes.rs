@@ -22,7 +22,8 @@ use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
     eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio, integration_overview,
-    load_enable_banking_creds, load_etoro_creds, replace_etoro_positions, store_eb_balance,
+    load_enable_banking_creds, load_etoro_creds, reencrypt_legacy_vault_secrets,
+    replace_etoro_positions, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
 };
 use crate::lan::{LanSettings, LanSyncManager};
@@ -3287,7 +3288,9 @@ async fn sync_single_account(
         if provider != "enablebanking" {
             return Err(AppError::bad_request("Single-account sync is only supported for linked Enable Banking accounts"));
         }
-        let creds = load_enable_banking_creds(&conn, &state.active_keyring())?;
+        let active_kr = state.active_keyring();
+        let _ = reencrypt_legacy_vault_secrets(&conn, &state.keyring, &active_kr);
+        let creds = load_enable_banking_creds(&conn, &active_kr)?;
         (provider, uid, name, creds)
     };
     let date_from = payload
@@ -4420,7 +4423,9 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
 
 async fn get_integrations_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
-    let mut overview = integration_overview(&conn, &state.active_keyring())?;
+    let active_kr = state.active_keyring();
+    let _ = reencrypt_legacy_vault_secrets(&conn, &state.keyring, &active_kr);
+    let mut overview = integration_overview(&conn, &active_kr)?;
     if let Some(obj) = overview.as_object_mut() {
         obj.insert("settings".into(), list_integration_settings(&conn));
     }
@@ -4471,6 +4476,9 @@ async fn update_integration_settings(
 }
 
 async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    if let Ok(conn) = state.conn() {
+        let _ = reencrypt_legacy_vault_secrets(&conn, &state.keyring, &state.active_keyring());
+    }
     // 1. ECB FX
     let ecb_result = match fetch_ecb_xml(&state.config.ecb_fx_url).await {
         Ok(xml) => match state.conn().and_then(|c| {
