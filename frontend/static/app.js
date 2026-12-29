@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.17";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.18";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -366,7 +366,7 @@ function showWorkspaceShell() {
 
 function authShowcaseHtml() {
   return `
-    <section class="auth-showcase" data-tauri-drag-region aria-label="Finora highlights">
+    <section class="auth-showcase" data-tauri-drag-region aria-label="${esc(t("auth.aria_highlights"))}">
       <div class="auth-orb a" aria-hidden="true"></div>
       <div class="auth-orb b" aria-hidden="true"></div>
       <svg class="auth-lines" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -391,14 +391,14 @@ function authShowcaseHtml() {
       </svg>
 
       <div class="auth-top-brand" data-tauri-drag-region>
-        <div class="auth-brand-row">${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
-        <span class="auth-brand-pill">Encrypted · v0.2</span>
+        <div class="auth-brand-row">${BRAND_MARK_HTML}<span data-auth-brand>${esc(getBrandName())}</span></div>
+        <span class="auth-brand-pill" data-auth-pill>${esc(t("auth.pill"))}</span>
       </div>
 
       <div class="auth-slides-wrap">
         <div class="auth-slides-track" id="auth-slides-track" style="transform:translateX(-${authSlideIdx * 100}%)">
-          ${AUTH_SLIDES.map(s => `
-            <article class="auth-slide" data-no-i18n>
+          ${AUTH_SLIDES.map((s, i) => `
+            <article class="auth-slide" data-slide-idx="${i}" data-no-i18n>
               <div class="auth-slide-eyebrow">${esc(t(s.eye))}</div>
               <h2>${esc(t(s.title))}</h2>
               <p>${esc(t(s.desc))}</p>
@@ -411,15 +411,46 @@ function authShowcaseHtml() {
       </div>
 
       <div style="display:grid;gap:18px">
-        <div class="auth-slide-nav" role="tablist" aria-label="Feature slides">
+        <div class="auth-slide-nav" role="tablist" aria-label="${esc(t("auth.aria_slides"))}">
           ${AUTH_SLIDES.map((_, i) => `<button type="button" class="auth-dot-btn ${i === authSlideIdx ? "active" : (i < authSlideIdx ? "done" : "")}" data-slide="${i}" aria-label="Slide ${i + 1}"><i></i></button>`).join("")}
         </div>
         <div class="auth-showcase-foot">
-          <span>Zero third-party telemetry</span>
-          <span>Mac · Android · Web</span>
+          <span data-auth-foot-left>${esc(t("auth.foot_left"))}</span>
+          <span data-auth-foot-right>${esc(t("auth.foot_right"))}</span>
         </div>
       </div>
     </section>`;
+}
+
+function updateAuthShowcaseLang(root) {
+  if (!root) return;
+  const showcase = root.querySelector(".auth-showcase");
+  if (!showcase) return;
+  showcase.setAttribute("aria-label", t("auth.aria_highlights"));
+  const brand = showcase.querySelector("[data-auth-brand]");
+  if (brand) brand.textContent = getBrandName();
+  const pill = showcase.querySelector("[data-auth-pill]");
+  if (pill) pill.textContent = t("auth.pill");
+  showcase.querySelectorAll(".auth-slide").forEach((el, i) => {
+    const s = AUTH_SLIDES[i];
+    if (!s) return;
+    const eye = el.querySelector(".auth-slide-eyebrow");
+    const h2 = el.querySelector("h2");
+    const p = el.querySelector("p");
+    const stat = el.querySelector(".auth-mini-visual strong");
+    const lbl = el.querySelector(".auth-mini-visual span");
+    if (eye) eye.textContent = t(s.eye);
+    if (h2) h2.textContent = t(s.title);
+    if (p) p.textContent = t(s.desc);
+    if (stat) stat.textContent = t(s.stat);
+    if (lbl) lbl.textContent = t(s.lbl);
+  });
+  const nav = showcase.querySelector(".auth-slide-nav");
+  if (nav) nav.setAttribute("aria-label", t("auth.aria_slides"));
+  const fl = showcase.querySelector("[data-auth-foot-left]");
+  if (fl) fl.textContent = t("auth.foot_left");
+  const fr = showcase.querySelector("[data-auth-foot-right]");
+  if (fr) fr.textContent = t("auth.foot_right");
 }
 
 function mountAuthShell(paneHtml, onMount) {
@@ -444,6 +475,7 @@ function mountAuthShell(paneHtml, onMount) {
     };
   };
   if (existingPane) {
+    updateAuthShowcaseLang(root);
     existingPane.innerHTML = langBarHtml + paneHtml;
     translateUiText(existingPane);
     bindAuthLang();
@@ -692,6 +724,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
   const root = document.getElementById("auth-root");
   const existingViewport = root.querySelector(".auth-step-viewport");
   if (existingViewport) {
+    updateAuthShowcaseLang(root);
     existingViewport.innerHTML = stepHtml;
     translateUiText(existingViewport);
     bindAuthPaneEvents(existingViewport, mode, extra);
