@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.15";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.16";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -470,7 +470,7 @@ function mountAuthShell(paneHtml, onMount) {
   }
 
   root.innerHTML = `<div class="auth-shell">${authShowcaseHtml()}<section class="auth-pane" data-tauri-drag-region><div class="auth-form-box">${langBarHtml}${paneHtml}</div></section></div>`;
-  translateUiText(root.querySelector(".auth-form-box"));
+  translateUiText(root);
   bindAuthLang();
 
   const applySlide = idx => {
@@ -660,10 +660,10 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <details class="auth-adv">
             <summary>Advanced: Encryption &amp; BYOK key mode</summary>
             <label class="auth-field">Key wrapping mode (KEK)
-              <select name="kek_mode" id="onb-kek-mode" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:#fbfcfe">
-                <option value="managed">Managed (auto-unlocked on this host)</option>
-                <option value="password">Password-derived (Argon2id · zero key on disk)</option>
-                <option value="byok">BYOK (Bring Your Own 256-bit hex key)</option>
+              <select name="kek_mode" id="onb-kek-mode" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:var(--surface);color:var(--ink)">
+                <option value="managed">${esc(t("analytics.current_period") === "当前周期" ? "托管模式（本机自动解锁）" : (t("analytics.current_period") === "Gekozen periode" ? "Beheerd (automatisch ontgrendeld)" : "Managed (auto-unlocked on this host)"))}</option>
+                <option value="password">${esc(t("analytics.current_period") === "当前周期" ? "密码派生（Argon2id · 磁盘不存密钥）" : (t("analytics.current_period") === "Gekozen periode" ? "Wachtwoord-afgeleid (Argon2id)" : "Password-derived (Argon2id · zero key on disk)"))}</option>
+                <option value="byok">${esc(t("analytics.current_period") === "当前周期" ? "BYOK（自带 256 位十六进制密钥）" : "BYOK (Bring Your Own 256-bit hex key)")}</option>
               </select>
             </label>
             <div id="onb-byok-wrap" hidden style="margin-top:8px">
@@ -711,6 +711,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
   const existingViewport = root.querySelector(".auth-step-viewport");
   if (existingViewport) {
     existingViewport.innerHTML = stepHtml;
+    translateUiText(existingViewport);
     bindAuthPaneEvents(existingViewport, mode, extra);
     return;
   }
