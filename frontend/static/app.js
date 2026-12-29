@@ -75,6 +75,8 @@ const state = {
   aspsps: [],
   backupStatus: null,
   networkStatus: null,
+  syncStatus: { device_id: "", latest_cursor: "", pending_conflicts: 0, tombstone_count: 0, peers: [] },
+  syncConflicts: [],
   biometricStatus: { enabled: false, supported_for_mode: true },
   touchidAvailable: false,
   touchidProbed: false,
@@ -948,7 +950,7 @@ async function loadAll() {
     const [
       health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, wealth, tax, mcpStatus, settings,
-      credentials, accountsList, backupStatus, networkStatus, accessLog, integrations, pendingBankAccounts,
+      credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
       api("/api/security/status"),
@@ -969,6 +971,8 @@ async function loadAll() {
       api("/api/accounts"),
       api("/api/backups/status"),
       api("/api/network/settings").catch(() => null),
+      api("/api/sync/status").catch(() => ({ device_id: "", latest_cursor: "", pending_conflicts: 0, tombstone_count: 0, peers: [] })),
+      api("/api/sync/conflicts").catch(() => ({ conflicts: [], count: 0 })),
       api("/api/access-log"),
       api("/api/integrations/status"),
       api("/api/integrations/enable-banking/pending-accounts").catch(() => ({ pending: [], local_accounts: [] })),
@@ -977,7 +981,9 @@ async function loadAll() {
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, wealth, tax, settings,
-      credentials, accountsList, backupStatus, networkStatus, accessLog, integrations, pendingBankAccounts,
+      credentials, accountsList, backupStatus, networkStatus, syncStatus,
+      syncConflicts: syncConflictsResp?.conflicts || [],
+      accessLog, integrations, pendingBankAccounts,
     });
     if (mcpStatus && mcpStatus.__blocked) {
       state.mcpBlockedRemote = true;
@@ -1107,6 +1113,15 @@ function computeTodos() {
       cta: "Confirm",
     });
   }
+  const conflictCount = Number(state.syncStatus?.pending_conflicts || state.syncConflicts?.length || 0);
+  if (conflictCount > 0) {
+    actionItems.unshift({
+      title: t("sync.conflicts_pill", { n: conflictCount }),
+      sub: "Review side-by-side differences to finish syncing",
+      nav: "__conflicts__",
+      cta: t("sync.resolve_btn"),
+    });
+  }
   if (trCount > 0) {
     actionItems.push({
       title: `Review ${trCount} possible internal transfer${trCount === 1 ? "" : "s"}`,
@@ -1188,10 +1203,111 @@ function openTodoModal() {
       document.querySelectorAll("[data-todo-nav]").forEach(btn => {
         btn.onclick = () => {
           closeActionDialog();
+          if (btn.dataset.todoNav === "__conflicts__") {
+            openConflictModal(0);
+            return;
+          }
           state.page = btn.dataset.todoNav;
           render();
         };
       });
+    },
+  );
+}
+
+function openConflictModal(startIdx = 0) {
+  const list = state.syncConflicts || [];
+  if (!list.length) {
+    toast("No pending sync conflicts");
+    return;
+  }
+  const idx = Math.max(0, Math.min(list.length - 1, startIdx));
+  const c = list[idx];
+  const loc = c.local_snapshot || {};
+  const rem = c.remote_snapshot || {};
+  const diffs = new Set(c.diff_fields || []);
+  const kindKey = `sync.kind_${c.conflict_kind}`;
+  const kindLbl = t(kindKey) === kindKey ? c.conflict_kind : t(kindKey);
+  const peerName = c.peer_device_name || c.peer_device_id || "Remote device";
+
+  const fmtTs = iso => {
+    if (!iso) return "";
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? String(iso).slice(0, 16) : d.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  };
+  const catLabel = id => state.categories.find(x => x.id === id)?.name || id || "Uncategorized";
+
+  const isDel = c.conflict_kind === "delete_vs_edit";
+  const isBank = c.conflict_kind === "bank_duplicate";
+  const locDeleted = Boolean(loc.deleted_at);
+  const remDeleted = Boolean(rem.deleted_at);
+
+  const renderCard = (snap, label, ts, sideClass, deleted, btnId, btnLabel, btnCls) => `
+    <div class="sync-side-card ${sideClass}">
+      <div class="sync-side-head">
+        <span>${esc(label)}</span>
+        <span class="tx-sub num">${esc(fmtTs(ts))}</span>
+      </div>
+      ${deleted ? `
+        <div style="color:var(--danger);font-weight:700;font-size:15px;padding:6px 0">Deleted</div>
+        <p class="tx-sub" style="margin:0">Removed on ${esc(label)}. Choosing this side keeps it deleted on both devices.</p>
+      ` : `
+        <div class="sync-field-row ${diffs.has("merchant_name") ? "diff" : ""}"><span class="k">Merchant</span><span class="v">${esc(snap.merchant_name || "Unknown")}</span></div>
+        <div class="sync-field-row ${diffs.has("booked_at") ? "diff" : ""}"><span class="k">Date</span><span class="v num">${esc(snap.booked_at || "")}</span></div>
+        <div class="sync-field-row ${diffs.has("amount") ? "diff" : ""}"><span class="k">Amount</span><span class="v num">${fmt(snap.amount || 0, true, snap.currency || "EUR")}</span></div>
+        <div class="sync-field-row"><span class="k">Category</span><span class="v">${esc(catLabel(snap.category_id))}</span></div>
+        ${snap.note ? `<div class="sync-field-row"><span class="k">Note</span><span class="v" style="font-weight:500">${esc(snap.note)}</span></div>` : ""}
+        ${c.conflict_kind === "splits" ? `<div class="sync-field-row diff"><span class="k">Splits</span><span class="v num">${(snap.splits || []).length} lines</span></div>` : ""}
+      `}
+      <button type="button" class="ctl ${btnCls}" id="${btnId}" style="width:100%;justify-content:center;margin-top:auto">${esc(btnLabel)}</button>
+    </div>
+  `;
+
+  const locBtnLabel = isDel ? (locDeleted ? t("sync.confirm_delete") : t("sync.restore_keep")) : t("sync.keep_local");
+  const remBtnLabel = isBank ? t("sync.merge_bank") : (isDel ? (remDeleted ? t("sync.confirm_delete") : t("sync.restore_keep")) : t("sync.use_remote"));
+  const locBtnCls = isDel && locDeleted ? "danger" : "";
+  const remBtnCls = isDel && remDeleted ? "danger" : "primary";
+
+  openActionDialog(
+    `Resolve sync conflict (${idx + 1}/${list.length})`,
+    `${kindLbl} · ${peerName}`,
+    `
+      <div class="sync-info-banner" data-no-i18n>${esc(t("sync.banner_auto"))}</div>
+      <div class="sync-compare-grid">
+        ${renderCard(loc, t("sync.this_mac"), loc.updated_at, locDeleted ? "deleted" : "", locDeleted, "sc-btn-local", locBtnLabel, locBtnCls)}
+        ${renderCard(rem, peerName, rem.updated_at, `remote ${remDeleted ? "deleted" : "phone-bar"}`, remDeleted, "sc-btn-remote", remBtnLabel, remBtnCls)}
+      </div>
+      ${isBank ? `<div class="sync-merge-preview">✓ Choosing <strong>${esc(t("sync.merge_bank"))}</strong> keeps the bank record and preserves your category &amp; note without double-counting.</div>` : ""}
+      <div class="sync-sheet-foot">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="ctl ghost" id="sc-btn-cancel">${esc(t("drawer.cancel"))}</button>
+          ${!isDel ? `<button type="button" class="ctl ghost" id="sc-btn-both" style="color:var(--accent-text)">${esc(t("sync.keep_both"))}</button>` : ""}
+        </div>
+        ${list.length > 1 ? `<button type="button" class="ctl sm" id="sc-btn-skip">${esc(t("sync.skip"))}</button>` : ""}
+      </div>
+    `,
+    () => {
+      const resolve = async resolution => {
+        try {
+          await api(`/api/sync/conflicts/${c.id}/resolve`, {
+            method: "POST",
+            body: JSON.stringify({ resolution }),
+          });
+          toast(t("sync.resolved_toast"));
+          closeActionDialog();
+          await loadAll();
+          if ((state.syncConflicts || []).length > 0) {
+            openConflictModal(0);
+          }
+        } catch (err) { toast(err.message); }
+      };
+      document.getElementById("sc-btn-local").onclick = () => resolve("keep_local");
+      document.getElementById("sc-btn-remote").onclick = () => resolve("use_remote");
+      const btnBoth = document.getElementById("sc-btn-both");
+      if (btnBoth) btnBoth.onclick = () => resolve("keep_both");
+      document.getElementById("sc-btn-cancel").onclick = closeActionDialog;
+      const btnSkip = document.getElementById("sc-btn-skip");
+      if (btnSkip) btnSkip.onclick = () => openConflictModal((idx + 1) % list.length);
     },
   );
 }
@@ -1274,6 +1390,7 @@ function renderChrome() {
   document.getElementById("topbar").innerHTML = `
     <div data-tauri-drag-region><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
+      ${Number(state.syncStatus?.pending_conflicts || 0) > 0 ? `<button type="button" class="sync-pill-btn" id="btn-topbar-conflicts" data-no-i18n>● ${esc(t("sync.conflicts_pill", { n: state.syncStatus.pending_conflicts }))}</button>` : ""}
       ${showFilters ? `
         <span class="seg-toggle" role="group" aria-label="Date mode">
           <button type="button" data-dmode="cycle" class="${state.dateMode === "cycle" ? "active" : ""}">${t("topbar.month")}</button>
@@ -2439,7 +2556,10 @@ function renderGeneralSettings() {
 
 function renderDevicesSettings() {
   const ns = state.networkStatus;
+  const ss = state.syncStatus || { device_id: "", pending_conflicts: 0, tombstone_count: 0, peers: [] };
   const active = Boolean(ns?.lan_running);
+  const peers = ss.peers || [];
+  const conflicts = Number(ss.pending_conflicts || 0);
   return `
     <div class="settings-col">
       <div class="settings-sheet">
@@ -2450,11 +2570,40 @@ function renderDevicesSettings() {
             </h2>
             <p class="tx-sub">By default everything stays on this computer. Pair a phone or tablet only when you want to sync on the go.</p>
           </div>
-          <button class="ctl sm primary" type="button" id="btn-pair-device-modal">${active ? "Show pairing QR" : "+ Pair device"}</button>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${conflicts > 0 ? `<button class="ctl sm danger" type="button" id="btn-open-conflicts" data-no-i18n>${esc(t("sync.resolve_btn"))} (${conflicts})</button>` : ""}
+            <button class="ctl sm primary" type="button" id="btn-pair-device-modal">${active ? "Show pairing QR" : "+ Pair device"}</button>
+          </div>
         </div>
 
+        <div class="sync-kpi-strip">
+          <div class="sync-kpi"><div class="k" data-no-i18n>${esc(t("sync.peers"))}</div><div class="v num">${peers.length}</div></div>
+          <div class="sync-kpi"><div class="k" data-no-i18n>${esc(t("sync.pending_conflicts"))}</div><div class="v num" style="color:${conflicts > 0 ? "var(--warn)" : "var(--good)"}">${conflicts}</div></div>
+          <div class="sync-kpi"><div class="k" data-no-i18n>${esc(t("sync.tombstones"))}</div><div class="v num">${Number(ss.tombstone_count || 0)}</div></div>
+        </div>
+
+        <div class="sync-peer-row">
+          <div class="sync-ico"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="14" height="9.5" rx="1.6"/><path d="M1.5 16h17" stroke-linecap="round"/></svg></div>
+          <div>
+            <strong>${esc(t("sync.this_mac"))}</strong> <span class="tag ok">Host</span>
+            <div class="tx-sub">${ss.device_id ? `<span class="sync-fp">${esc(ss.device_id.slice(0, 14))}</span>` : "Local vault"}${ns?.tls_cert_fingerprint ? ` · <span class="sync-fp">pin ${esc(ns.tls_cert_fingerprint.slice(0, 8))}…${esc(ns.tls_cert_fingerprint.slice(-4))}</span>` : ""}</div>
+          </div>
+          <span class="tag ok">Online</span>
+        </div>
+
+        ${peers.map(p => `
+          <div class="sync-peer-row">
+            <div class="sync-ico blue"><svg viewBox="0 0 20 20" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5.5" y="2.2" width="9" height="15.6" rx="2"/><path d="M9.2 15.2h1.6" stroke-linecap="round"/></svg></div>
+            <div>
+              <strong>${esc(p.device_name || p.device_id)}</strong> <span class="tag">Offline-capable</span>
+              <div class="tx-sub">Last push: ${esc((p.last_pushed_at || p.updated_at || "").slice(0, 16).replace("T", " "))} · <span class="sync-fp">${esc(p.device_id.slice(0, 12))}</span></div>
+            </div>
+            <span class="tag ok">Synced</span>
+          </div>
+        `).join("")}
+
         ${active ? `
-          <div class="list-row" style="gap:10px;flex-wrap:wrap">
+          <div class="list-row" style="gap:10px;flex-wrap:wrap;margin-top:8px">
             <div>
               <strong>Wi-Fi pairing active</strong>
               <div class="tx-sub">Address: <code>${esc(ns.url)}</code> · ${ns.tls_enabled ? "Encrypted HTTPS" : "Plain HTTP (Tailscale only)"}</div>
@@ -2464,12 +2613,12 @@ function renderDevicesSettings() {
               <button class="ctl sm ghost" id="btn-stop-lan" type="button">Turn off</button>
             </div>
           </div>
-        ` : `
-          <div class="guide-box">
+        ` : (!peers.length ? `
+          <div class="guide-box" style="margin-top:10px">
             <strong>No extra devices paired yet</strong>
             <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Pair device</strong> when you want to connect the Finora mobile app over your home Wi-Fi or Tailscale.</p>
           </div>
-        `}
+        ` : "")}
       </div>
 
       <details class="settings-adv">
@@ -3711,6 +3860,10 @@ function bindEvents() {
   };
 
   /* Add-on-demand Device Pairing modal */
+  const btnTopConflicts = document.getElementById("btn-topbar-conflicts");
+  if (btnTopConflicts) btnTopConflicts.onclick = () => openConflictModal(0);
+  const btnOpenConflicts = document.getElementById("btn-open-conflicts");
+  if (btnOpenConflicts) btnOpenConflicts.onclick = () => openConflictModal(0);
   const btnPairModal = document.getElementById("btn-pair-device-modal");
   if (btnPairModal) btnPairModal.onclick = async () => {
     const ns = state.networkStatus;

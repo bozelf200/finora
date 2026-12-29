@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-delete-tx"
+description = "Enables the mobile_delete_tx command without any pre-configured scope."
+commands.allow = ["mobile_delete_tx"]
+
+[[permission]]
+identifier = "deny-mobile-delete-tx"
+description = "Denies the mobile_delete_tx command without any pre-configured scope."
+commands.deny = ["mobile_delete_tx"]

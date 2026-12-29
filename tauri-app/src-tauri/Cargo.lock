@@ -1112,6 +1112,7 @@ name = "finance-os-app"
 version = "0.2.0"
 dependencies = [
  "finance-os-server",
+ "finora-core",
  "mdns-sd",
  "serde",
  "serde_json",
@@ -1161,6 +1162,23 @@ name = "find-msvc-tools"
 version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+
+[[package]]
+name = "finora-core"
+version = "0.2.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.22.1",
+ "chrono",
+ "hex",
+ "rand 0.8.8",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "uuid",
+]
 
 [[package]]
 name = "flate2"

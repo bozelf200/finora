@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-mark-synced"
+description = "Enables the mobile_mark_synced command without any pre-configured scope."
+commands.allow = ["mobile_mark_synced"]
+
+[[permission]]
+identifier = "deny-mobile-mark-synced"
+description = "Denies the mobile_mark_synced command without any pre-configured scope."
+commands.deny = ["mobile_mark_synced"]

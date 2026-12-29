@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-list-txs"
+description = "Enables the mobile_list_txs command without any pre-configured scope."
+commands.allow = ["mobile_list_txs"]
+
+[[permission]]
+identifier = "deny-mobile-list-txs"
+description = "Denies the mobile_list_txs command without any pre-configured scope."
+commands.deny = ["mobile_list_txs"]

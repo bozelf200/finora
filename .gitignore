@@ -18,6 +18,7 @@ backups/
 
 # Rust build artifacts
 backend-rust/target/
+finora-core/target/
 
 # Python and test output
 __pycache__/

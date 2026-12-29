@@ -249,6 +249,178 @@ fn start_embedded_backend(app: &tauri::App) -> Result<String, String> {
     Ok(url)
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn mobile_db_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app_data_dir failed: {e}"))?;
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("finora-mobile.sqlite");
+    finora_core::init_mobile_db(&path)?;
+    Ok(path)
+}
+
+#[tauri::command]
+fn mobile_sync_summary(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::mobile_sync_summary(&conn);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        Err("mobile_sync_summary is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_list_txs(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let rows = finora_core::list_offline_txs(&conn)?;
+        return serde_json::to_value(rows).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        Err("mobile_list_txs is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_create_tx(app: tauri::AppHandle, input: serde_json::Value) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let parsed: finora_core::NewMobileTx =
+            serde_json::from_value(input).map_err(|e| format!("invalid tx input: {e}"))?;
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let row = finora_core::create_offline_tx(&conn, &parsed)?;
+        return serde_json::to_value(row).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, input);
+        Err("mobile_create_tx is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_update_tx(app: tauri::AppHandle, sync_id: String, patch: serde_json::Value) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let parsed: finora_core::UpdateMobileTx =
+            serde_json::from_value(patch).map_err(|e| format!("invalid patch: {e}"))?;
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::update_offline_tx(&conn, &sync_id, &parsed);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, sync_id, patch);
+        Err("mobile_update_tx is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_delete_tx(app: tauri::AppHandle, sync_id: String) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::soft_delete_offline_tx(&conn, &sync_id);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, sync_id);
+        Err("mobile_delete_tx is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_pending_outbox(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let rows = finora_core::list_pending_outbox(&conn)?;
+        return serde_json::to_value(rows).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        Err("mobile_pending_outbox is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_mark_synced(
+    app: tauri::AppHandle,
+    sync_ids: Vec<String>,
+    conflict_sync_ids: Vec<String>,
+) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::mark_synced_except(&conn, &sync_ids, &conflict_sync_ids);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, sync_ids, conflict_sync_ids);
+        Err("mobile_mark_synced is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_apply_pull(
+    app: tauri::AppHandle,
+    peer_device_id: String,
+    peer_name: String,
+    transactions: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let rows: Vec<finora_core::SyncTransactionPayload> =
+            serde_json::from_value(transactions).map_err(|e| format!("invalid pull payload: {e}"))?;
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::apply_remote_pull(&conn, &peer_device_id, &peer_name, &rows);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, peer_device_id, peer_name, transactions);
+        Err("mobile_apply_pull is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_set_cursor(app: tauri::AppHandle, cursor: String) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::set_last_cursor(&conn, &cursor);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, cursor);
+        Err("mobile_set_cursor is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_verify_cert_pin(expected: String, actual: String) -> bool {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        return finora_core::verify_cert_pin(&expected, &actual);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let norm = |s: &str| s.chars().filter(|c| c.is_ascii_hexdigit()).collect::<String>().to_lowercase();
+        let e = norm(&expected);
+        let a = norm(&actual);
+        !e.is_empty() && e.len() == a.len() && e == a
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -258,6 +430,16 @@ pub fn run() {
             touchid_save,
             touchid_unlock,
             touchid_delete,
+            mobile_sync_summary,
+            mobile_list_txs,
+            mobile_create_tx,
+            mobile_update_tx,
+            mobile_delete_tx,
+            mobile_pending_outbox,
+            mobile_mark_synced,
+            mobile_apply_pull,
+            mobile_set_cursor,
+            mobile_verify_cert_pin,
         ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

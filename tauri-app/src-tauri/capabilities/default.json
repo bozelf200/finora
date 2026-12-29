@@ -16,6 +16,16 @@
     "allow-touchid-status",
     "allow-touchid-save",
     "allow-touchid-unlock",
-    "allow-touchid-delete"
+    "allow-touchid-delete",
+    "allow-mobile-sync-summary",
+    "allow-mobile-list-txs",
+    "allow-mobile-create-tx",
+    "allow-mobile-update-tx",
+    "allow-mobile-delete-tx",
+    "allow-mobile-pending-outbox",
+    "allow-mobile-mark-synced",
+    "allow-mobile-apply-pull",
+    "allow-mobile-set-cursor",
+    "allow-mobile-verify-cert-pin"
   ]
 }

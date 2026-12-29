@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-pending-outbox"
+description = "Enables the mobile_pending_outbox command without any pre-configured scope."
+commands.allow = ["mobile_pending_outbox"]
+
+[[permission]]
+identifier = "deny-mobile-pending-outbox"
+description = "Denies the mobile_pending_outbox command without any pre-configured scope."
+commands.deny = ["mobile_pending_outbox"]

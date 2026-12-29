@@ -1514,3 +1514,164 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 @media (prefers-reduced-motion: reduce) {
   .lock-orb, .lock-ribbon, .lock-orbit, .lock-emblem, #lock-screen, .lock-stage { animation: none !important; }
 }
+
+/* ===== Sync Center & Apple HIG Conflict Resolution Sheets ===== */
+.sync-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.sync-kpi {
+  background: var(--bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  padding: 12px 14px;
+}
+.sync-kpi .k { font-size: 11.5px; color: var(--ink-3); }
+.sync-kpi .v { font-size: 20px; font-weight: 700; margin-top: 2px; letter-spacing: -0.02em; }
+.sync-peer-row {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.sync-peer-row:first-of-type { border-top: 0; padding-top: 4px; }
+.sync-ico {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--cobalt);
+  display: grid;
+  place-items: center;
+}
+.sync-ico.blue { background: var(--accent-soft); color: var(--accent); }
+.sync-fp {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: var(--ink-2);
+  background: var(--bg);
+  padding: 1px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--line-soft);
+}
+.sync-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 11px;
+  border-radius: 99px;
+  border: 1px solid #f2d99b;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 12px;
+  font-weight: 650;
+}
+.sync-pill-btn:hover { filter: brightness(0.97); }
+.sync-info-banner {
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: #edf4ff;
+  border: 1px solid #d2e2fc;
+  color: var(--accent-text);
+  font-size: 12.8px;
+  line-height: 1.45;
+  margin-bottom: 14px;
+}
+.sync-compare-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.sync-side-card {
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: #fff;
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  position: relative;
+  overflow: hidden;
+}
+.sync-side-card.remote {
+  border-color: #bfd4fa;
+  background: #fbfdff;
+}
+.sync-side-card.deleted::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--danger);
+}
+.sync-side-card.phone-bar::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: var(--accent);
+}
+.sync-side-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+  font-weight: 650;
+  font-size: 13.5px;
+}
+.sync-field-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  font-size: 12.8px;
+}
+.sync-field-row .k { color: var(--ink-3); font-size: 12px; }
+.sync-field-row .v { font-weight: 600; color: var(--ink); text-align: right; }
+.sync-field-row.diff {
+  background: var(--warn-soft);
+  border: 1px solid #f2d99b;
+}
+.sync-field-row.diff .k { color: var(--warn); font-weight: 600; }
+.sync-field-row.diff .v { color: #5c3a06; font-weight: 700; }
+.sync-merge-preview {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 9px;
+  background: var(--good-soft);
+  border: 1px solid #bde5d4;
+  color: var(--good);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+.sync-sheet-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line-soft);
+}
+@media (max-width: 720px) {
+  .sync-compare-grid { grid-template-columns: 1fr; }
+  .sync-kpi-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .sync-kpi { padding: 10px; }
+  .sync-kpi .v { font-size: 17px; }
+  .sync-side-card .ctl { min-height: 44px; }
+  .sync-sheet-foot .ctl { min-height: 44px; }
+}
