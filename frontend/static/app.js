@@ -21,6 +21,14 @@ if (window.matchMedia) {
 }
 applyTheme(getThemePref());
 
+const isAmountsHidden = () => localStorage.getItem("finora_hide_amounts") === "1";
+function setAmountsHidden(hidden) {
+  localStorage.setItem("finora_hide_amounts", hidden ? "1" : "0");
+  if (hidden) document.documentElement.setAttribute("data-privacy", "hidden");
+  else document.documentElement.removeAttribute("data-privacy");
+}
+if (isAmountsHidden()) document.documentElement.setAttribute("data-privacy", "hidden");
+
 const DEFAULT_EB_PAGES_BASE = "https://bozelf200.github.io/personal-finance-os";
 const DEFAULT_EB_REDIRECT_URL = `${DEFAULT_EB_PAGES_BASE}/callback.html`;
 const DEFAULT_EB_PRIVACY_URL = `${DEFAULT_EB_PAGES_BASE}/privacy.html`;
@@ -1444,6 +1452,11 @@ function renderChrome() {
     <div class="brand-row-mobile" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
       <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="privacy-toggle-btn" id="btn-privacy-toggle" aria-pressed="${isAmountsHidden() ? "true" : "false"}" title="${esc(t(isAmountsHidden() ? "privacy.show" : "privacy.hide"))}" aria-label="${esc(t(isAmountsHidden() ? "privacy.show" : "privacy.hide"))}">
+          ${isAmountsHidden()
+            ? `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l14 14"/><path d="M8.5 8.5a2.3 2.3 0 0 0 3.2 3.2"/><path d="M6.4 6.5C4.5 7.7 3.1 9.4 2.5 10c1.3 2.4 4.1 5 7.5 5 1.2 0 2.3-.3 3.3-.8"/><path d="M9.9 5c3.4 0 6.2 2.6 7.6 5-.4.8-1 1.6-1.8 2.4"/></svg>`
+            : `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 10c1.3-2.5 4.1-5 7.5-5s6.2 2.5 7.5 5c-1.3 2.5-4.1 5-7.5 5s-6.2-2.5-7.5-5Z"/><circle cx="10" cy="10" r="2.3"/></svg>`}
+        </button>
         <button type="button" class="theme-toggle-btn" id="btn-theme-toggle" title="${esc(t("settings.theme_label"))}" aria-label="${esc(t("settings.theme_label"))}">
           ${resolveEffectiveTheme() === "dark"
             ? `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="10" r="3.6"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3" stroke-linecap="round"/></svg>`
@@ -3112,7 +3125,9 @@ function render() {
     devices: renderDevicesSettings,
     settings: renderWorkspaceSettings,
   };
-  document.getElementById("view").innerHTML = map[state.page]();
+  const viewEl = document.getElementById("view");
+  viewEl.dataset.page = state.page;
+  viewEl.innerHTML = map[state.page]();
   applyStaticI18n();
   translateUiText(document.getElementById("app-shell"));
   bindEvents();
@@ -3124,6 +3139,11 @@ function render() {
   const themeSel = document.getElementById("theme-select");
   if (themeSel) themeSel.onchange = () => {
     applyTheme(themeSel.value);
+    render();
+  };
+  const btnPrivacy = document.getElementById("btn-privacy-toggle");
+  if (btnPrivacy) btnPrivacy.onclick = () => {
+    setAmountsHidden(!isAmountsHidden());
     render();
   };
   const btnTheme = document.getElementById("btn-theme-toggle");
