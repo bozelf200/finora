@@ -55,6 +55,8 @@ const state = {
   page: "dashboard",
   month: localIsoToday().slice(0, 7),
   monthInitialized: false,
+  monthPickerOpen: false,
+  monthPickerYear: Number(localIsoToday().slice(0, 4)),
   dateMode: "cycle",
   dateFrom: "",
   dateTo: "",
@@ -1502,10 +1504,43 @@ function renderChrome() {
           <option value="all" ${state.account === "all" ? "selected" : ""}>${t("topbar.all_accounts")}</option>
           ${accounts.map(a => `<option value="${esc(a.id)}" ${state.account === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
         </select>
-        ${state.dateMode === "cycle" ? `
-          <input class="month-input" id="month-filter" type="month" value="${esc(state.month)}" aria-label="Month">
-          <button class="ctl" id="btn-cycle-day" type="button" title="Change monthly cycle start day">${t("topbar.start_day", { day: startDay })}</button>
-        ` : `
+        ${state.dateMode === "cycle" ? (() => {
+          const [my, mm] = (state.month || localIsoToday().slice(0, 7)).split("-").map(Number);
+          const loc = getDateLocale();
+          const curLabel = new Date(my, (mm || 1) - 1, 1).toLocaleDateString(loc, { year: "numeric", month: "short" });
+          const curCycle = cycleMonthForDate(localIsoToday(), startDay);
+          const py = Number(state.monthPickerYear) || my;
+          const chevL = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg>`;
+          const chevR = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>`;
+          const chevD = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6.25L8 10.25 12 6.25"/></svg>`;
+          const monthsHtml = Array.from({ length: 12 }, (_, idx) => {
+            const mNum = idx + 1;
+            const ym = `${py}-${String(mNum).padStart(2, "0")}`;
+            const lbl = new Date(py, idx, 1).toLocaleDateString(loc, { month: "short" });
+            const cls = ym === state.month ? "is-selected" : (ym === curCycle ? "is-current" : "");
+            return `<button type="button" class="mp-cell ${cls}" data-mp-select="${ym}" data-no-i18n>${esc(lbl)}</button>`;
+          }).join("");
+          return `<div class="month-stepper-wrap" id="month-stepper-wrap">
+            <div class="month-stepper" role="group" aria-label="${esc(t("topbar.pick_month"))}">
+              <button type="button" class="month-step-btn" id="btn-month-prev" aria-label="${esc(t("topbar.prev_month"))}" title="${esc(t("topbar.prev_month"))}">${chevL}</button>
+              <button type="button" class="month-step-label" id="btn-month-picker" aria-haspopup="dialog" aria-expanded="${state.monthPickerOpen ? "true" : "false"}" data-no-i18n>
+                <span>${esc(curLabel)}</span>${chevD}
+              </button>
+              <button type="button" class="month-step-btn" id="btn-month-next" aria-label="${esc(t("topbar.next_month"))}" title="${esc(t("topbar.next_month"))}">${chevR}</button>
+            </div>
+            ${state.monthPickerOpen ? `<div class="month-popover" id="month-popover" role="dialog" aria-label="${esc(t("topbar.pick_month"))}">
+              <div class="mp-head">
+                <div class="mp-year-ctrl">
+                  <button type="button" class="mp-year-btn" id="mp-year-prev" aria-label="Previous year">${chevL}</button>
+                  <span class="mp-year-label">${py}</span>
+                  <button type="button" class="mp-year-btn" id="mp-year-next" aria-label="Next year">${chevR}</button>
+                </div>
+                <button type="button" class="mp-today-btn" id="mp-jump-current" data-no-i18n>${esc(t("topbar.current_cycle"))}</button>
+              </div>
+              <div class="mp-grid">${monthsHtml}</div>
+            </div>` : ""}
+          </div>`;
+        })() : `
           <input class="month-input date-input" id="range-from" type="date" value="${esc(state.dateFrom)}" aria-label="Start date">
           <input class="month-input date-input" id="range-to" type="date" value="${esc(state.dateTo)}" aria-label="End date">
         `}
@@ -3633,7 +3668,51 @@ function bindEvents() {
     } catch (err) { toast(err.message || String(err)); }
   };
   const af = document.getElementById("acct-filter"); if (af) af.onchange = () => { state.account = af.value; loadAll(); };
-  const mf = document.getElementById("month-filter"); if (mf) mf.onchange = () => { state.month = mf.value; state.dateMode = "cycle"; loadAll(); };
+  const shiftMonth = delta => {
+    const [y, m] = (state.month || localIsoToday().slice(0, 7)).split("-").map(Number);
+    const d = new Date(y, (m || 1) - 1 + delta, 1);
+    state.month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+    state.monthPickerYear = d.getFullYear();
+    state.monthPickerOpen = false;
+    state.dateMode = "cycle";
+    loadAll();
+  };
+  const mpPrev = document.getElementById("btn-month-prev");
+  if (mpPrev) mpPrev.onclick = () => shiftMonth(-1);
+  const mpNext = document.getElementById("btn-month-next");
+  if (mpNext) mpNext.onclick = () => shiftMonth(1);
+  const mpToggle = document.getElementById("btn-month-picker");
+  if (mpToggle) mpToggle.onclick = e => {
+    e.stopPropagation();
+    const [y] = (state.month || localIsoToday().slice(0, 7)).split("-").map(Number);
+    state.monthPickerOpen = !state.monthPickerOpen;
+    if (state.monthPickerOpen) state.monthPickerYear = y;
+    render();
+  };
+  const mpYearPrev = document.getElementById("mp-year-prev");
+  if (mpYearPrev) mpYearPrev.onclick = e => { e.stopPropagation(); state.monthPickerYear = (Number(state.monthPickerYear) || Number(state.month.slice(0, 4))) - 1; render(); };
+  const mpYearNext = document.getElementById("mp-year-next");
+  if (mpYearNext) mpYearNext.onclick = e => { e.stopPropagation(); state.monthPickerYear = (Number(state.monthPickerYear) || Number(state.month.slice(0, 4))) + 1; render(); };
+  const mpJumpCur = document.getElementById("mp-jump-current");
+  if (mpJumpCur) mpJumpCur.onclick = () => {
+    const cur = cycleMonthForDate(localIsoToday(), state.settings?.month_start_day || 1);
+    state.month = cur;
+    state.monthPickerYear = Number(cur.slice(0, 4));
+    state.monthPickerOpen = false;
+    state.dateMode = "cycle";
+    loadAll();
+  };
+  document.querySelectorAll("[data-mp-select]").forEach(btn => {
+    btn.onclick = () => {
+      state.month = btn.dataset.mpSelect;
+      state.monthPickerYear = Number(state.month.slice(0, 4));
+      state.monthPickerOpen = false;
+      state.dateMode = "cycle";
+      loadAll();
+    };
+  });
+  const mpPop = document.getElementById("month-popover");
+  if (mpPop) mpPop.onclick = e => e.stopPropagation();
   document.querySelectorAll("[data-dmode]").forEach(btn => {
     btn.onclick = () => {
       const next = btn.dataset.dmode;
@@ -3679,45 +3758,6 @@ function bindEvents() {
       loadAll();
     };
   });
-  const cd = document.getElementById("btn-cycle-day");
-  if (cd) cd.onclick = () => {
-    const cur = state.settings?.month_start_day || 1;
-    openActionDialog(
-      "Monthly cycle start day",
-      "Applies to Overview, Activity, Budget, and Recurring when using Month mode.",
-      `<form id="f-cycle-day" class="stack u-gap-12">
-        <label class="field">Start day of each cycle (1–28)
-          <input name="day" type="number" min="1" max="28" value="${cur}" required>
-          <span class="tx-sub">Example: day 25 means cycle <code>2026-12</code> runs <code>2026-11-25 → 2026-12-24</code>.</span>
-        </label>
-        <div style="display:flex;gap:6px;flex-wrap:wrap">
-          ${[1, 15, 20, 25, 28].map(d => `<button type="button" class="ctl sm" data-quick-day="${d}">Day ${d}</button>`).join("")}
-        </div>
-        <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
-          <button class="ctl primary" type="submit">Save start day</button>
-        </div>
-      </form>`,
-      () => {
-        document.getElementById("ad-cancel").onclick = closeActionDialog;
-        document.querySelectorAll("[data-quick-day]").forEach(b => {
-          b.onclick = () => { document.querySelector("#f-cycle-day input[name=day]").value = b.dataset.quickDay; };
-        });
-        document.getElementById("f-cycle-day").onsubmit = async e => {
-          e.preventDefault();
-          const day = Number(e.target.day.value || 1);
-          try {
-            await api("/api/settings", { method: "PUT", body: JSON.stringify({ month_start_day: day }) });
-            state.dateMode = "cycle";
-            state.month = cycleMonthForDate(localIsoToday(), day);
-            closeActionDialog();
-            toast(`Cycle start day set to ${day}`);
-            await loadAll();
-          } catch (err) { toast(err.message); }
-        };
-      },
-    );
-  };
   const qa = document.getElementById("btn-quick-add"); if (qa) qa.onclick = openAddTxModal;
   const sa = document.getElementById("btn-sync-all");
   if (sa) sa.onclick = async () => {
@@ -5222,8 +5262,19 @@ document.getElementById("tx-delete-btn").onclick = async () => {
   closeDrawers(); toast("Transaction deleted"); await loadAll();
 };
 
+document.addEventListener("click", e => {
+  if (state.monthPickerOpen && !e.target.closest?.("#month-stepper-wrap")) {
+    state.monthPickerOpen = false;
+    render();
+  }
+});
+
 document.addEventListener("keydown", e => {
-  if (e.key === "Escape") { closeDrawers(); return; }
+  if (e.key === "Escape") {
+    if (state.monthPickerOpen) { state.monthPickerOpen = false; render(); return; }
+    closeDrawers();
+    return;
+  }
   if (!(e.metaKey || (IS_MAC_APP && e.ctrlKey))) return;
   const tag = (e.target?.tagName || "").toLowerCase();
   if (tag === "input" || tag === "textarea" || tag === "select") return;
