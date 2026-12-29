@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.10";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.11";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2134,7 +2134,7 @@ function renderDonutSvg(cats, total) {
   </div>`;
 }
 
-function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true) {
+function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true, attrFn = null) {
   const W = 440, H = 166, PL = 10, PR = 10, PT = 22, PB = 28;
   const pw = W - PL - PR, ph = H - PT - PB;
   const vals = items.map(valFn);
@@ -2144,7 +2144,7 @@ function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true) {
   const bw = Math.min(28, Math.max(4, slot * 0.66));
   const peakIdx = vals.indexOf(Math.max(...vals));
   return `<svg class="analytics-svg" viewBox="0 0 ${W} ${H}" role="img">
-    <line x1="${PL}" y1="${PT + ph}" x2="${W - PR}" y2="${PT + ph}" stroke="#dfe6ef" stroke-width="1"/>
+    <line x1="${PL}" y1="${PT + ph}" x2="${W - PR}" y2="${PT + ph}" stroke="var(--line)" stroke-width="1"/>
     ${items.map((it, i) => {
       const v = vals[i];
       const h = (v / maxVal) * ph;
@@ -2152,12 +2152,15 @@ function renderMiniBarSvg(items, labelFn, valFn, highlightMax = true) {
       const y = PT + ph - h;
       const isPeak = highlightMax && v > 0 && i === peakIdx;
       const lbl = labelFn(it, i);
-      return `<g>
-        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(v > 0 ? 2 : 0, h).toFixed(1)}" rx="3" fill="${isPeak ? "#1d4ed8" : "#9db8e2"}">
-          <title>${esc(lbl)}: ${fmt(v)}</title>
+      const attrs = attrFn ? attrFn(it, i, v) : "";
+      const tipText = it.date ? `${it.date}: ${fmt(v)}` : `${lbl}: ${fmt(v)}`;
+      return `<g class="${attrs ? "chart-bar-hit" : ""}" ${attrs}>
+        ${attrs ? `<rect class="bar-bg-hit" x="${(PL + slot * i).toFixed(1)}" y="${PT}" width="${slot.toFixed(1)}" height="${ph}" fill="transparent" rx="3"/>` : ""}
+        <rect class="bar-fill" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${Math.max(v > 0 ? 2 : 0, h).toFixed(1)}" rx="3" fill="${isPeak ? "var(--accent-fill)" : "#9db8e2"}">
+          <title>${esc(tipText)}</title>
         </rect>
-        ${isPeak ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="10.5" font-weight="600" fill="#1b46bf" class="num">${fmt(v)}</text>` : ""}
-        ${lbl ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="10.5" fill="#56657c" class="num">${esc(lbl)}</text>` : ""}
+        ${isPeak ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 6).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="600" fill="var(--accent-text)" class="num">${fmt(v)}</text>` : ""}
+        ${lbl ? `<text x="${(x + bw / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="11" fill="var(--ink-3)" class="num">${esc(lbl)}</text>` : ""}
       </g>`;
     }).join("")}
   </svg>`;
@@ -2274,11 +2277,11 @@ function renderAnalytics() {
       <div class="grid-2">
         <div class="card">
           <h3><span>Daily spend rhythm</span><span class="sub">Last 30 days</span></h3>
-          ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend)}
+          ${renderMiniBarSvg(daily, (d, i) => (i === 0 || i === 14 || i === 29) ? d.date.slice(5) : "", d => d.spend, true, (d, _i, v) => `data-an-day="${esc(d.date)}" data-an-amt="${v}"`)}
         </div>
         <div class="card">
           <h3><span>Spending by day of week</span><span class="sub">Peak day highlighted</span></h3>
-          ${renderMiniBarSvg(weekdays, d => d.day, d => d.spend)}
+          ${renderMiniBarSvg(weekdays, d => d.day, d => d.spend, true, (d, i, v) => `data-an-weekday="${i}" data-an-daylabel="${esc(d.day)}" data-an-amt="${v}"`)}
         </div>
       </div>
     `}
@@ -3335,7 +3338,7 @@ function goToConnectionsAdd() {
   setTimeout(() => document.getElementById("btn-add-connection")?.click(), 0);
 }
 
-async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dateTo, categoryId, onJump }) {
+async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dateTo, categoryId = null, weekdayIdx = null, merchantName = null, onJump }) {
   const periodLabel = dateFrom && dateTo ? `${dateFrom} → ${dateTo}` : state.month;
   openActionDialog(
     title,
@@ -3368,6 +3371,19 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
     for (const tx of allRows) {
       if (tx.is_transfer) continue;
       if (tx.amount > 0 && tx.repaid_receivables?.length) continue;
+      if (weekdayIdx !== null) {
+        const dp = String(tx.booked_at || "").slice(0, 10).split("-").map(Number);
+        if (dp.length !== 3) continue;
+        const wd = (new Date(dp[0], dp[1] - 1, dp[2]).getDay() + 6) % 7;
+        if (wd !== weekdayIdx) continue;
+        if (tx.amount >= 0) continue;
+      }
+      if (merchantName !== null) {
+        const mName = String(tx.merchant_name || "").trim() || "Unknown";
+        const mNote = String(tx.note || "").trim();
+        if (!mName.toLowerCase().includes(merchantName.toLowerCase()) && !mNote.toLowerCase().includes(merchantName.toLowerCase())) continue;
+        if (tx.amount >= 0) continue;
+      }
       if (!categoryId) {
         if (!state.analyticsIncludeTrips && tx.event_id) continue;
         matched.push({ tx, dispAmt: tx.amount, isSplit: false });
@@ -4308,18 +4324,79 @@ function bindEvents() {
       });
     };
   });
+  document.querySelectorAll("[data-an-day]").forEach(g => {
+    g.onclick = () => {
+      const d = g.dataset.anDay;
+      const amt = Number(g.dataset.anAmt || 0);
+      openAnalyticsDrilldown({
+        title: d,
+        subtitleExtra: amt > 0 ? fmt(amt) : "",
+        dateFrom: d,
+        dateTo: d,
+        onJump: async () => {
+          state.dateMode = "custom";
+          state.dateFrom = d;
+          state.dateTo = d;
+          state.txFilter = "all";
+          state.txCategoryFilter = "";
+          state.txSearch = "";
+          state.page = "transactions";
+          await loadAll();
+        },
+      });
+    };
+  });
+  document.querySelectorAll("[data-an-weekday]").forEach(g => {
+    g.onclick = () => {
+      const idx = Number(g.dataset.anWeekday);
+      const lbl = g.dataset.anDaylabel;
+      const amt = Number(g.dataset.anAmt || 0);
+      const df = state.analytics?.period_from || "";
+      const dt = state.analytics?.period_to || "";
+      openAnalyticsDrilldown({
+        title: lbl,
+        subtitleExtra: amt > 0 ? fmt(amt) : "",
+        dateFrom: df,
+        dateTo: dt,
+        weekdayIdx: idx,
+        onJump: async () => {
+          if (df && dt) {
+            state.dateMode = "custom";
+            state.dateFrom = df;
+            state.dateTo = dt;
+          }
+          state.txFilter = "all";
+          state.txCategoryFilter = "";
+          state.txSearch = "";
+          state.page = "transactions";
+          await loadAll();
+        },
+      });
+    };
+  });
   document.querySelectorAll("[data-an-merchant]").forEach(el => {
-    el.onclick = async () => {
-      state.txSearch = el.dataset.anMerchant;
-      state.txFilter = "all";
-      state.txCategoryFilter = "";
-      if (state.analytics?.period_from && state.analytics?.period_to) {
-        state.dateMode = "custom";
-        state.dateFrom = state.analytics.period_from;
-        state.dateTo = state.analytics.period_to;
-      }
-      state.page = "transactions";
-      await loadAll();
+    el.onclick = () => {
+      const m = el.dataset.anMerchant;
+      const df = state.analytics?.period_from || "";
+      const dt = state.analytics?.period_to || "";
+      openAnalyticsDrilldown({
+        title: m,
+        dateFrom: df,
+        dateTo: dt,
+        merchantName: m,
+        onJump: async () => {
+          state.txSearch = m;
+          state.txFilter = "all";
+          state.txCategoryFilter = "";
+          if (df && dt) {
+            state.dateMode = "custom";
+            state.dateFrom = df;
+            state.dateTo = dt;
+          }
+          state.page = "transactions";
+          await loadAll();
+        },
+      });
     };
   });
 

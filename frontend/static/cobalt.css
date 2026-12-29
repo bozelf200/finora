@@ -1043,7 +1043,9 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   padding-bottom: 3px;
 }
 .chart-bar-hit { cursor: pointer; transition: opacity 140ms ease; }
-.chart-bar-hit:hover { opacity: 0.82; }
+.chart-bar-hit:hover { opacity: 1; }
+.chart-bar-hit:hover .bar-bg-hit { fill: var(--accent-soft); }
+.chart-bar-hit:hover .bar-fill { fill: var(--accent-fill); }
 
 .donut-layout {
   display: grid;
