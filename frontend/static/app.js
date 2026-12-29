@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.22";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.23";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2918,12 +2918,6 @@ function renderMcpSettings() {
             <button class="ctl sm" type="button" id="btn-mcp-rotate">Rotate token</button>
           </div>
 
-          <div style="margin-top:12px;border-top:1px solid var(--line-soft);padding-top:12px" class="stack">
-            <label class="switch"><input type="checkbox" id="mcp-raw-toggle" ${m.allow_raw_transactions ? "checked" : ""}> Allow reading individual transactions <span class="tx-sub" style="margin-left:6px">(off by default)</span></label>
-            <label class="switch"><input type="checkbox" id="mcp-write-toggle" ${m.allow_write ? "checked" : ""}> Allow categorizing transactions &amp; creating rules <span class="tx-sub" style="margin-left:6px">(read-only by default)</span></label>
-            <label class="switch"><input type="checkbox" id="mcp-external-toggle" ${m.allow_external_assets ? "checked" : ""}> <span data-no-i18n>${esc(t("mcp.ext_toggle"))}</span> <span class="tx-sub" style="margin-left:6px" data-no-i18n>${esc(t("mcp.ext_hint"))}</span></label>
-          </div>
-
           <div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line-soft)">
             <div class="list-row" style="padding:0 0 8px;border-bottom:0;gap:10px;flex-wrap:wrap">
               <div style="flex:1;min-width:200px">
@@ -2994,15 +2988,21 @@ function renderMcpSettings() {
       <div class="settings-sheet">
         <div class="settings-head">
           <h2 data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
-          <p class="tx-sub">Bank credentials, passwords, backup keys, and IBANs are never exposed by any tool.</p>
+          <p class="tx-sub" data-no-i18n>${esc(t("mcp.tools_hint"))}</p>
         </div>
         ${tools.map(t_item => `
-          <div class="list-row" style="gap:10px;align-items:flex-start;flex-wrap:wrap">
+          <div class="list-row" style="gap:12px;align-items:center;flex-wrap:wrap">
             <div style="flex:1;min-width:220px">
-              <strong><code>${esc(t_item.name)}</code></strong>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong><code>${esc(t_item.name)}</code></strong>
+                ${t_item.always_on ? `<span class="tag ok" data-no-i18n>${esc(t("mcp.always_on"))}</span>` : ""}
+              </div>
               <div class="tx-sub">${esc(t_item.description)}</div>
             </div>
-            <span class="tag ${m.running && t_item.active ? "ok" : ""}">${t_item.active ? (m.running ? "Active" : "When on") : (t_item.requires_external_assets ? esc(t("mcp.badge_ext")) : (t_item.requires_write ? "Needs write" : "Needs raw"))}</span>
+            <label class="switch" style="flex:0 0 auto;margin:0;${t_item.always_on ? "opacity:0.55;cursor:not-allowed" : "cursor:pointer"}" data-no-i18n>
+              <input type="checkbox" ${t_item.active ? "checked" : ""} ${t_item.always_on ? "disabled" : `data-mcp-tool-toggle="${esc(t_item.name)}"`}>
+              <span class="tx-sub">${t_item.active ? esc(t("mcp.tool_on")) : esc(t("mcp.tool_off"))}</span>
+            </label>
           </div>
         `).join("")}
       </div>
@@ -5132,29 +5132,31 @@ function bindEvents() {
       render();
     } catch (err) { toast(err.message); }
   };
-  const mcpRaw = document.getElementById("mcp-raw-toggle");
-  const mcpWrite = document.getElementById("mcp-write-toggle");
-  const mcpExternal = document.getElementById("mcp-external-toggle");
-  const saveMcpPerms = async () => {
-    try {
-      const res = await api("/api/mcp/settings", {
-        method: "PUT",
-        body: JSON.stringify({
-          enabled: Boolean(state.mcpStatus?.enabled),
-          port: Number(state.mcpStatus?.port || 17422),
-          allow_raw_transactions: Boolean(mcpRaw?.checked),
-          allow_write: Boolean(mcpWrite?.checked),
-          allow_external_assets: Boolean(mcpExternal?.checked),
-        }),
-      });
-      state.mcpStatus = res;
-      toast("MCP permissions updated");
-      render();
-    } catch (err) { toast(err.message); render(); }
-  };
-  if (mcpRaw) mcpRaw.onchange = saveMcpPerms;
-  if (mcpWrite) mcpWrite.onchange = saveMcpPerms;
-  if (mcpExternal) mcpExternal.onchange = saveMcpPerms;
+  document.querySelectorAll("[data-mcp-tool-toggle]").forEach(cb => {
+    cb.onchange = async () => {
+      const enabledSet = new Set(
+        (state.mcpStatus?.tools || [])
+          .filter(it => !it.always_on && it.active)
+          .map(it => it.name),
+      );
+      const name = cb.dataset.mcpToolToggle;
+      if (cb.checked) enabledSet.add(name);
+      else enabledSet.delete(name);
+      try {
+        const res = await api("/api/mcp/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            enabled: Boolean(state.mcpStatus?.enabled),
+            port: Number(state.mcpStatus?.port || 17422),
+            enabled_tools: Array.from(enabledSet),
+          }),
+        });
+        state.mcpStatus = res;
+        toast(`${name}: ${cb.checked ? t("mcp.tool_on") : t("mcp.tool_off")}`);
+        render();
+      } catch (err) { toast(err.message); render(); }
+    };
+  });
 
   const btnMcpRefreshExt = document.getElementById("btn-mcp-refresh-ext");
   if (btnMcpRefreshExt) btnMcpRefreshExt.onclick = async () => {

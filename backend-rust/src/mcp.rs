@@ -43,6 +43,68 @@ pub struct McpSettings {
     /// Optional isolated user ID this MCP endpoint reads from when multi-user vaults exist.
     #[serde(default)]
     pub user_id: Option<i64>,
+    /// Explicit per-tool enable list for optional tools. `None` falls back to legacy boolean flags.
+    #[serde(default)]
+    pub enabled_tools: Option<Vec<String>>,
+}
+
+pub const ALWAYS_ON_TOOLS: &[&str] = &[
+    "get_usage_guide",
+    "get_financial_summary",
+    "get_budget_status",
+    "get_savings_goals",
+    "get_wealth_overview",
+    "get_monthly_trends",
+    "list_categories",
+    "list_accounts",
+    "list_external_assets",
+];
+
+pub const RAW_TOOLS: &[&str] = &["list_transactions", "list_uncategorized_transactions"];
+pub const WRITE_TOOLS: &[&str] = &[
+    "categorize_transaction",
+    "categorize_transactions_batch",
+    "create_category_rule",
+    "update_transaction_flags",
+];
+pub const EXTERNAL_WRITE_TOOLS: &[&str] = &["import_external_assets", "clear_external_assets"];
+
+pub fn is_always_on_tool(name: &str) -> bool {
+    ALWAYS_ON_TOOLS.contains(&name)
+}
+
+impl McpSettings {
+    pub fn is_tool_enabled(&self, name: &str) -> bool {
+        if is_always_on_tool(name) {
+            return true;
+        }
+        if let Some(list) = &self.enabled_tools {
+            return list.iter().any(|t| t == name);
+        }
+        if RAW_TOOLS.contains(&name) {
+            self.allow_raw_transactions
+        } else if WRITE_TOOLS.contains(&name) {
+            self.allow_write
+        } else if EXTERNAL_WRITE_TOOLS.contains(&name) {
+            self.allow_external_assets
+        } else {
+            false
+        }
+    }
+
+    pub fn effective_enabled_tools(&self) -> Vec<String> {
+        let mut out: Vec<String> = ALWAYS_ON_TOOLS.iter().map(|s| (*s).to_string()).collect();
+        for name in RAW_TOOLS
+            .iter()
+            .chain(WRITE_TOOLS.iter())
+            .chain(EXTERNAL_WRITE_TOOLS.iter())
+        {
+            if self.is_tool_enabled(name) {
+                out.push((*name).to_string());
+            }
+        }
+        out
+    }
 }
 
 fn default_mcp_port() -> u16 {
@@ -60,6 +122,7 @@ impl Default for McpSettings {
             token_hash: String::new(),
             token_prefix: String::new(),
             user_id: None,
+            enabled_tools: None,
         }
     }
 }
@@ -72,6 +135,7 @@ pub struct McpToolInfo {
     pub requires_raw: bool,
     pub requires_write: bool,
     pub requires_external_assets: bool,
+    pub always_on: bool,
     pub active: bool,
 }
 
@@ -86,6 +150,7 @@ pub struct McpStatus {
     pub allow_raw_transactions: bool,
     pub allow_write: bool,
     pub allow_external_assets: bool,
+    pub enabled_tools: Vec<String>,
     pub external_asset_count: i64,
     pub is_lan_listener: bool,
     pub tools: Vec<McpToolInfo>,
@@ -122,14 +187,25 @@ fn generate_mcp_token() -> (String, String, String) {
 }
 
 pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_assets: bool) -> Vec<McpToolInfo> {
-    vec![
+    let dummy = McpSettings {
+        allow_raw_transactions: allow_raw,
+        allow_write,
+        allow_external_assets,
+        ..Default::default()
+    };
+    build_tool_catalog_for(&dummy)
+}
+
+pub fn build_tool_catalog_for(settings: &McpSettings) -> Vec<McpToolInfo> {
+    let mut tools = vec![
         McpToolInfo {
             name: "get_usage_guide".into(),
-            description: "Dynamic usage playbook tailored to currently enabled permissions: recommended workflows, anti-duplication rules, and safety constraints.".into(),
+            description: "Dynamic usage playbook tailored to currently enabled tools: recommended workflows, anti-duplication rules, and safety constraints.".into(),
             category: "Guide".into(),
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -139,6 +215,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -148,6 +225,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -157,6 +235,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -166,6 +245,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -175,6 +255,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -184,6 +265,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -193,6 +275,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -202,6 +285,7 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: false,
+            always_on: true,
             active: true,
         },
         McpToolInfo {
@@ -211,7 +295,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: true,
             requires_write: false,
             requires_external_assets: false,
-            active: allow_raw,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "list_uncategorized_transactions".into(),
@@ -220,7 +305,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: true,
             requires_write: false,
             requires_external_assets: false,
-            active: allow_raw,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "categorize_transaction".into(),
@@ -229,7 +315,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: true,
             requires_external_assets: false,
-            active: allow_write,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "categorize_transactions_batch".into(),
@@ -238,7 +325,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: true,
             requires_external_assets: false,
-            active: allow_write,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "create_category_rule".into(),
@@ -247,7 +335,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: true,
             requires_external_assets: false,
-            active: allow_write,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "update_transaction_flags".into(),
@@ -256,7 +345,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: true,
             requires_external_assets: false,
-            active: allow_write,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "import_external_assets".into(),
@@ -265,7 +355,8 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: true,
-            active: allow_external_assets,
+            always_on: false,
+            active: false,
         },
         McpToolInfo {
             name: "clear_external_assets".into(),
@@ -274,12 +365,20 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
             requires_raw: false,
             requires_write: false,
             requires_external_assets: true,
-            active: allow_external_assets,
+            always_on: false,
+            active: false,
         },
-    ]
+    ];
+    for t in &mut tools {
+        t.active = settings.is_tool_enabled(&t.name);
+    }
+    tools
 }
 
-fn tool_definitions_json(allow_raw: bool, allow_write: bool, allow_external_assets: bool) -> Vec<Value> {
+fn tool_definitions_json(settings: &McpSettings) -> Vec<Value> {
+    let allow_raw = true;
+    let allow_write = true;
+    let allow_external_assets = true;
     let mut defs = vec![
         json!({
             "name": "get_usage_guide",
@@ -513,7 +612,14 @@ fn tool_definitions_json(allow_raw: bool, allow_write: bool, allow_external_asse
         }));
     }
 
-    defs
+    defs.into_iter()
+        .filter(|d| {
+            d.get("name")
+                .and_then(|v| v.as_str())
+                .map(|n| settings.is_tool_enabled(n))
+                .unwrap_or(false)
+        })
+        .collect()
 }
 
 impl McpServerManager {
@@ -567,16 +673,13 @@ impl McpServerManager {
             url,
             token_configured: !settings.token_hash.is_empty(),
             token_prefix: settings.token_prefix.clone(),
-            allow_raw_transactions: settings.allow_raw_transactions,
-            allow_write: settings.allow_write,
-            allow_external_assets: settings.allow_external_assets,
+            allow_raw_transactions: RAW_TOOLS.iter().any(|n| settings.is_tool_enabled(n)),
+            allow_write: WRITE_TOOLS.iter().any(|n| settings.is_tool_enabled(n)),
+            allow_external_assets: EXTERNAL_WRITE_TOOLS.iter().any(|n| settings.is_tool_enabled(n)),
+            enabled_tools: settings.effective_enabled_tools(),
             external_asset_count,
             is_lan_listener,
-            tools: build_tool_catalog(
-                settings.allow_raw_transactions,
-                settings.allow_write,
-                settings.allow_external_assets,
-            ),
+            tools: build_tool_catalog_for(&settings),
         }
     }
 
@@ -657,6 +760,30 @@ impl McpServerManager {
         user_id: Option<i64>,
         lan_port: u16,
     ) -> AppResult<(McpStatus, Option<String>)> {
+        self.apply_with_tools(
+            enabled,
+            port,
+            allow_raw_transactions,
+            allow_write,
+            allow_external_assets,
+            None,
+            user_id,
+            lan_port,
+        )
+        .await
+    }
+
+    pub async fn apply_with_tools(
+        self: &Arc<Self>,
+        enabled: bool,
+        port: u16,
+        allow_raw_transactions: bool,
+        allow_write: bool,
+        allow_external_assets: bool,
+        enabled_tools: Option<Vec<String>>,
+        user_id: Option<i64>,
+        lan_port: u16,
+    ) -> AppResult<(McpStatus, Option<String>)> {
         if port < 1024 {
             return Err(AppError::bad_request("MCP port must be between 1024 and 65535"));
         }
@@ -670,9 +797,26 @@ impl McpServerManager {
         let mut next = self.saved_settings();
         next.enabled = enabled;
         next.port = port;
-        next.allow_raw_transactions = allow_raw_transactions;
-        next.allow_write = allow_write;
-        next.allow_external_assets = allow_external_assets;
+        if let Some(list) = enabled_tools {
+            let clean: Vec<String> = list
+                .into_iter()
+                .filter(|t| {
+                    RAW_TOOLS.contains(&t.as_str())
+                        || WRITE_TOOLS.contains(&t.as_str())
+                        || EXTERNAL_WRITE_TOOLS.contains(&t.as_str())
+                })
+                .collect();
+            next.allow_raw_transactions = RAW_TOOLS.iter().any(|n| clean.iter().any(|t| t == n));
+            next.allow_write = WRITE_TOOLS.iter().any(|n| clean.iter().any(|t| t == n));
+            next.allow_external_assets =
+                EXTERNAL_WRITE_TOOLS.iter().any(|n| clean.iter().any(|t| t == n));
+            next.enabled_tools = Some(clean);
+        } else {
+            next.allow_raw_transactions = allow_raw_transactions;
+            next.allow_write = allow_write;
+            next.allow_external_assets = allow_external_assets;
+            next.enabled_tools = None;
+        }
         if user_id.is_some() {
             next.user_id = user_id;
         }
@@ -907,10 +1051,7 @@ async fn handle_mcp_post(
             (StatusCode::ACCEPTED, [(header::CACHE_CONTROL, "no-store")]).into_response()
         }
         "ping" => rpc_ok(id, json!({})),
-        "tools/list" => rpc_ok(
-            id,
-            json!({ "tools": tool_definitions_json(settings.allow_raw_transactions, settings.allow_write, settings.allow_external_assets) }),
-        ),
+        "tools/list" => rpc_ok(id, json!({ "tools": tool_definitions_json(&settings) })),
         "tools/call" => {
             let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
@@ -966,65 +1107,65 @@ fn execute_tool(conn: &Connection, name: &str, args: &Value, settings: &McpSetti
         "list_accounts" => tool_list_accounts(conn),
         "list_external_assets" => tool_list_external_assets(conn, args),
         "import_external_assets" => {
-            if !settings.allow_external_assets {
+            if !settings.is_tool_enabled("import_external_assets") {
                 return Err(AppError::forbidden(
-                    "Importing external assets via MCP is disabled. Enable 'Allow importing external assets' in Finora Settings → MCP.",
+                    "Tool 'import_external_assets' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_import_external_assets(conn, args)
         }
         "clear_external_assets" => {
-            if !settings.allow_external_assets {
+            if !settings.is_tool_enabled("clear_external_assets") {
                 return Err(AppError::forbidden(
-                    "Clearing external assets via MCP is disabled. Enable 'Allow importing external assets' in Finora Settings → MCP.",
+                    "Tool 'clear_external_assets' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_clear_external_assets(conn, args)
         }
         "list_transactions" => {
-            if !settings.allow_raw_transactions {
+            if !settings.is_tool_enabled("list_transactions") {
                 return Err(AppError::forbidden(
-                    "Reading individual transactions is disabled. Enable it in Finora Settings → AI access (MCP).",
+                    "Tool 'list_transactions' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_list_transactions(conn, args, false)
         }
         "list_uncategorized_transactions" => {
-            if !settings.allow_raw_transactions {
+            if !settings.is_tool_enabled("list_uncategorized_transactions") {
                 return Err(AppError::forbidden(
-                    "Reading individual transactions is disabled. Enable it in Finora Settings → AI access (MCP).",
+                    "Tool 'list_uncategorized_transactions' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_list_transactions(conn, args, true)
         }
         "categorize_transaction" => {
-            if !settings.allow_write {
+            if !settings.is_tool_enabled("categorize_transaction") {
                 return Err(AppError::forbidden(
-                    "Categorizing transactions via MCP is disabled. Enable it in Finora Settings → MCP.",
+                    "Tool 'categorize_transaction' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_categorize_transaction(conn, args)
         }
         "categorize_transactions_batch" => {
-            if !settings.allow_write {
+            if !settings.is_tool_enabled("categorize_transactions_batch") {
                 return Err(AppError::forbidden(
-                    "Categorizing transactions via MCP is disabled. Enable it in Finora Settings → MCP.",
+                    "Tool 'categorize_transactions_batch' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_categorize_transactions_batch(conn, args)
         }
         "create_category_rule" => {
-            if !settings.allow_write {
+            if !settings.is_tool_enabled("create_category_rule") {
                 return Err(AppError::forbidden(
-                    "Creating category rules via MCP is disabled. Enable it in Finora Settings → MCP.",
+                    "Tool 'create_category_rule' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_create_category_rule(conn, args)
         }
         "update_transaction_flags" => {
-            if !settings.allow_write {
+            if !settings.is_tool_enabled("update_transaction_flags") {
                 return Err(AppError::forbidden(
-                    "Updating transactions via MCP is disabled. Enable it in Finora Settings → MCP.",
+                    "Tool 'update_transaction_flags' is disabled. Turn it on in Finora Settings → MCP.",
                 ));
             }
             tool_update_transaction_flags(conn, args)
@@ -1054,7 +1195,12 @@ fn tool_usage_guide(settings: &McpSettings) -> Value {
         }),
     ];
 
-    if settings.allow_raw_transactions && settings.allow_write {
+    if settings.is_tool_enabled("list_uncategorized_transactions")
+        && (settings.is_tool_enabled("categorize_transaction")
+            || settings.is_tool_enabled("categorize_transactions_batch")
+            || settings.is_tool_enabled("create_category_rule")
+            || settings.is_tool_enabled("update_transaction_flags"))
+    {
         workflows.push(json!({
             "id": "categorize_uncategorized",
             "available": true,
@@ -1074,7 +1220,7 @@ fn tool_usage_guide(settings: &McpSettings) -> Value {
         }));
     }
 
-    if settings.allow_external_assets {
+    if settings.is_tool_enabled("import_external_assets") {
         workflows.push(json!({
             "id": "import_external_assets",
             "available": true,

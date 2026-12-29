@@ -4027,6 +4027,7 @@ struct McpSettingsInput {
     allow_raw_transactions: Option<bool>,
     allow_write: Option<bool>,
     allow_external_assets: Option<bool>,
+    enabled_tools: Option<Vec<String>>,
 }
 
 async fn update_mcp_settings(
@@ -4046,14 +4047,16 @@ async fn update_mcp_settings(
         });
     let current = state.mcp_manager.saved_settings();
     let lan_port = state.lan_manager.saved_settings().port;
+    let tools_arg = p.enabled_tools.or_else(|| current.enabled_tools.clone());
     let (status, new_token) = state
         .mcp_manager
-        .apply(
+        .apply_with_tools(
             p.enabled,
             p.port.unwrap_or(current.port),
             p.allow_raw_transactions.unwrap_or(current.allow_raw_transactions),
             p.allow_write.unwrap_or(current.allow_write),
             p.allow_external_assets.unwrap_or(current.allow_external_assets),
+            tools_arg,
             active_user_id,
             lan_port,
         )
