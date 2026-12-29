@@ -1616,6 +1616,78 @@ async fn get_dashboard(
         }
     }
 
+    // Compute previous billing cycle spend per category for budget defaults / suggestions
+    let mut prev_cat_totals: HashMap<String, f64> = HashMap::new();
+    let prev_bounds: Option<(String, String)> = if mode == "cycle" && month.len() == 7 {
+        let parts: Vec<&str> = month.split('-').collect();
+        if let (Some(ys), Some(ms)) = (parts.first(), parts.get(1)) {
+            if let (Ok(y), Ok(m)) = (ys.parse::<i32>(), ms.parse::<u32>()) {
+                let (py, pm) = if m == 1 { (y - 1, 12) } else { (y, m - 1) };
+                resolve_cycle_dates(&format!("{py:04}-{pm:02}"), month_start_day).ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else if let (Ok(d1), Ok(d2)) = (
+        chrono::NaiveDate::parse_from_str(&date_from, "%Y-%m-%d"),
+        chrono::NaiveDate::parse_from_str(&date_to, "%Y-%m-%d"),
+    ) {
+        let span = (d2 - d1).num_days().max(0) + 1;
+        let pd2 = d1.pred_opt();
+        let pd1 = pd2.and_then(|end| end.checked_sub_signed(chrono::Duration::days(span - 1)));
+        match (pd1, pd2) {
+            (Some(a), Some(b)) => Some((a.format("%Y-%m-%d").to_string(), b.format("%Y-%m-%d").to_string())),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    if let Some((pf, pt)) = prev_bounds {
+        if let Ok(mut pstmt) = conn.prepare(
+            "SELECT id, amount, category_id, event_id, is_transfer, refund_of_transaction_id
+             FROM transactions
+             WHERE deleted_at IS NULL AND booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)",
+        ) {
+            if let Ok(iter) = pstmt.query_map(params![pf, pt, account_id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, Option<String>>(2)?.unwrap_or_else(|| "other".into()),
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, i64>(4)? != 0,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            }) {
+                for row in iter.flatten() {
+                    let (pid, pamt, pcat, pevid, ptrans, prefund) = row;
+                    if ptrans || pevid.is_some() {
+                        continue;
+                    }
+                    if let Some(splits) = splits_map.get(&pid) {
+                        for (sc, se, sa, is_loan) in splits {
+                            if se.is_some() || (*is_loan && *sa < 0.0) {
+                                continue;
+                            }
+                            if *sa < 0.0 {
+                                *prev_cat_totals.entry(sc.clone()).or_insert(0.0) += -sa;
+                            }
+                        }
+                        continue;
+                    }
+                    if prefund.is_some() && pamt > 0.0 {
+                        *prev_cat_totals.entry(pcat).or_insert(0.0) -= pamt;
+                        continue;
+                    }
+                    if pamt < 0.0 {
+                        *prev_cat_totals.entry(pcat).or_insert(0.0) += -pamt;
+                    }
+                }
+            }
+        }
+    }
+
     let mut cstmt = conn.prepare(
         "SELECT id, name, color, monthly_budget, is_system FROM categories WHERE is_active = 1 ORDER BY sort_order, name",
     )?;
@@ -1623,6 +1695,7 @@ async fn get_dashboard(
         .query_map([], |r| {
             let id: String = r.get(0)?;
             let spent = (*cat_totals.get(&id).unwrap_or(&0.0)).max(0.0);
+            let last_month_spent = (*prev_cat_totals.get(&id).unwrap_or(&0.0)).max(0.0);
             Ok(json!({
                 "id": id,
                 "name": r.get::<_, String>(1)?,
@@ -1630,6 +1703,7 @@ async fn get_dashboard(
                 "monthly_budget": r.get::<_, f64>(3)?,
                 "is_system": r.get::<_, i64>(4)? != 0,
                 "spent": spent,
+                "last_month_spent": (last_month_spent * 100.0).round() / 100.0,
             }))
         })?
         .collect::<Result<_, _>>()?;

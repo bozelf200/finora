@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.5";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.6";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -1883,6 +1883,9 @@ function renderReview() {
 function renderBudget() {
   const s = state.dashboard?.summary || {};
   const cats = (state.dashboard?.categories || []).filter(c => !c.is_system);
+  const baseCur = state.settings?.base_currency || "EUR";
+  const curSym = { EUR: "€", USD: "$", GBP: "£", CHF: "CHF " }[baseCur] || `${baseCur} `;
+  const unsetCount = cats.filter(c => Number(c.monthly_budget || 0) === 0 && Number(c.last_month_spent || 0) > 0).length;
   return `
     <div class="grid-3 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">Total monthly cap</div><div class="kpi-val disp-num">${fmt(s.monthly_budget_cap || 0)}</div></div>
@@ -1890,12 +1893,40 @@ function renderBudget() {
       <div class="card kpi-card kpi-span-mobile"><div class="kpi-label">Flexible headroom</div><div class="kpi-val disp-num">${fmt(Math.max(0, (s.monthly_budget_cap || 0) - (s.fixed_floor || 0)))}</div></div>
     </div>
     <div class="card">
-      <h3>Category limits <button class="ctl sm" data-nav="categorySettings" type="button">+ Add category</button></h3>
-      ${cats.map(c => `<div class="budget-row">
-        <div><strong><i class="cat-dot" style="background:${esc(c.color)};margin-right:6px"></i>${esc(c.name)}</strong><div class="tx-sub num">${fmt(c.spent)} spent</div></div>
-        <input type="range" min="0" max="3000" step="10" value="${c.monthly_budget}" data-budget-id="${esc(c.id)}" data-budget-name="${esc(c.name)}" data-budget-color="${esc(c.color)}">
-        <div class="num" style="text-align:right;font-weight:600" id="blbl-${esc(c.id)}">${fmt(c.monthly_budget)}</div>
-      </div>`).join("")}
+      <h3>
+        <span data-no-i18n>${esc(t("budget.title"))}</span>
+        <span class="u-row-wrap">
+          ${unsetCount ? `<button class="ctl sm" id="btn-fill-last-mo" type="button" data-no-i18n>${esc(t("budget.fill_last"))}</button>` : ""}
+          <button class="ctl sm" data-nav="categorySettings" type="button">+ Add category</button>
+        </span>
+      </h3>
+      ${cats.map(c => {
+        const cap = Number(c.monthly_budget || 0);
+        const spent = Number(c.spent || 0);
+        const lastMo = Number(c.last_month_spent || 0);
+        const lastRounded = Math.round(lastMo);
+        const over = cap > 0 && spent > cap;
+        const pct = cap > 0 ? Math.min(100, (spent / cap) * 100) : 0;
+        const meta = lastMo > 0
+          ? t("budget.spent_meta", { spent: fmt(spent), last: fmt(lastMo) })
+          : t("budget.spent_only", { spent: fmt(spent) });
+        return `<div class="budget-row">
+          <div class="budget-row-info">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <strong><i class="cat-dot" style="background:${esc(c.color)};margin-right:6px"></i>${esc(c.name)}</strong>
+              <span class="tx-sub num" data-no-i18n style="color:${over ? "var(--danger)" : "var(--ink-3)"}">${esc(meta)}</span>
+            </div>
+            ${cap > 0 ? `<div class="cat-bar" style="margin-top:6px"><i class="${over ? "over" : ""}" style="width:${pct}%;background:${esc(c.color)}"></i></div>` : ""}
+          </div>
+          <div class="budget-row-ctrl">
+            ${lastMo > 0 && Math.abs(cap - lastRounded) >= 1 ? `<button type="button" class="ctl sm ghost" data-use-last="${esc(c.id)}" data-last-val="${lastRounded}" data-no-i18n>${esc(t("budget.use_last"))}</button>` : ""}
+            <div class="budget-inp-wrap">
+              <span>${esc(curSym)}</span>
+              <input type="number" min="0" step="1" class="num" value="${cap > 0 ? cap : ""}" placeholder="${lastRounded > 0 ? lastRounded : "0"}" aria-label="${esc(c.name)}" data-budget-id="${esc(c.id)}" data-budget-name="${esc(c.name)}" data-budget-color="${esc(c.color)}">
+            </div>
+          </div>
+        </div>`;
+      }).join("")}
     </div>
   `;
 }
@@ -2663,19 +2694,17 @@ function renderCategorySettings() {
       <div class="settings-sheet">
         <div class="settings-head">
           <h2>Categories (${state.categories.length})</h2>
-          <p class="tx-sub">Create categories and set optional monthly spending caps.</p>
+          <p class="tx-sub" data-no-i18n>${esc(t("budget.cat_sub"))}</p>
         </div>
         <form class="inline-form" id="cat-create-form">
           <input id="cc-name" placeholder="New category name" required style="flex:1;min-width:160px">
-          <input id="cc-budget" type="number" min="0" step="10" placeholder="Monthly cap (€)" style="width:140px">
           <input id="cc-color" type="color" value="#1d4ed8">
           <button class="ctl sm primary" type="submit">+ Add category</button>
         </form>
         <div class="table-wrap"><table>
-          <thead><tr><th>Category</th><th class="r">Monthly budget</th><th class="r">Actions</th></tr></thead>
+          <thead><tr><th>Category</th><th class="r">Actions</th></tr></thead>
           <tbody>${state.categories.map(c => `<tr>
             <td><i class="cat-dot" style="background:${esc(c.color)};margin-right:8px"></i><strong>${esc(c.name)}</strong> ${c.is_system ? `<span class="tag">System</span>` : ""}</td>
-            <td class="r num">${c.is_system ? "—" : fmt(c.monthly_budget)}</td>
             <td class="r">${c.is_system ? `<span class="tx-sub">Locked</span>` : `<button class="ctl sm danger" data-del-cat="${esc(c.id)}" type="button">Delete</button>`}</td>
           </tr>`).join("")}</tbody>
         </table></div>
@@ -3954,16 +3983,48 @@ function bindEvents() {
     };
   });
 
-  document.querySelectorAll("[data-budget-id]").forEach(rng => {
-    rng.oninput = () => { document.getElementById(`blbl-${rng.dataset.budgetId}`).textContent = fmtRaw(Number(rng.value)); };
-    rng.onchange = async () => {
-      await api(`/api/categories/${rng.dataset.budgetId}`, {
+  document.querySelectorAll("[data-budget-id]").forEach(inp => {
+    const saveCap = async () => {
+      const val = Math.max(0, Number(inp.value || 0));
+      await api(`/api/categories/${encodeURIComponent(inp.dataset.budgetId)}`, {
         method: "PUT",
-        body: JSON.stringify({ name: rng.dataset.budgetName, color: rng.dataset.budgetColor, monthly_budget: Number(rng.value) }),
+        body: JSON.stringify({ name: inp.dataset.budgetName, color: inp.dataset.budgetColor, monthly_budget: val }),
       });
-      toast("Budget saved"); await loadAll();
+      toast("Budget saved");
+      await loadAll();
+    };
+    inp.onchange = saveCap;
+    inp.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); inp.blur(); } };
+  });
+  document.querySelectorAll("[data-use-last]").forEach(btn => {
+    btn.onclick = async () => {
+      const id = btn.dataset.useLast;
+      const cat = (state.dashboard?.categories || []).find(c => c.id === id);
+      if (!cat) return;
+      await api(`/api/categories/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        body: JSON.stringify({ name: cat.name, color: cat.color, monthly_budget: Number(btn.dataset.lastVal || 0) }),
+      });
+      toast("Budget saved");
+      await loadAll();
     };
   });
+  const fillLastBtn = document.getElementById("btn-fill-last-mo");
+  if (fillLastBtn) fillLastBtn.onclick = async () => {
+    const targets = (state.dashboard?.categories || []).filter(c => !c.is_system && Number(c.monthly_budget || 0) === 0 && Number(c.last_month_spent || 0) > 0);
+    if (!targets.length) return;
+    fillLastBtn.disabled = true;
+    try {
+      for (const c of targets) {
+        await api(`/api/categories/${encodeURIComponent(c.id)}`, {
+          method: "PUT",
+          body: JSON.stringify({ name: c.name, color: c.color, monthly_budget: Math.round(Number(c.last_month_spent || 0)) }),
+        });
+      }
+      toast(t("budget.saved_count", { n: targets.length }));
+      await loadAll();
+    } catch (err) { toast(err.message); }
+  };
   document.querySelectorAll("[data-unrec]").forEach(b => {
     b.onclick = async () => {
       await api(`/api/transactions/${b.dataset.unrec}`, { method: "PUT", body: JSON.stringify({ is_recurring: false }) });
@@ -4939,7 +5000,7 @@ function bindEvents() {
   if (catForm) catForm.onsubmit = async e => {
     e.preventDefault();
     try {
-      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: document.getElementById("cc-name").value, monthly_budget: Number(document.getElementById("cc-budget").value || 0), color: document.getElementById("cc-color").value }) });
+      await api("/api/categories", { method: "POST", body: JSON.stringify({ name: document.getElementById("cc-name").value, monthly_budget: 0, color: document.getElementById("cc-color").value }) });
       toast("Category created"); await loadAll();
     } catch (err) { toast(err.message); }
   };

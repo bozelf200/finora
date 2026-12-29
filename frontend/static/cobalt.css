@@ -378,8 +378,28 @@ tbody tr.clickable:hover { background: var(--bg); }
 .tab { border: 1px solid transparent; background: transparent; color: var(--ink-2); padding: 5px 11px; border-radius: var(--radius); font-size: 12.5px; font-weight: 550; }
 .tab.active { background: var(--card); border-color: var(--line); color: var(--ink); }
 .search-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 12px; }
-.budget-row { display: grid; grid-template-columns: 150px 1fr 82px; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
-.budget-row input[type="range"] { width: 100%; accent-color: var(--accent); }
+.budget-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 14px; padding: 11px 0; border-bottom: 1px solid var(--line-soft);
+  flex-wrap: wrap;
+}
+.budget-row:last-child { border-bottom: 0; }
+.budget-row-info { flex: 1; min-width: 180px; }
+.budget-row-ctrl { display: inline-flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.budget-inp-wrap {
+  display: inline-flex; align-items: center; height: 34px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--card); overflow: hidden; padding-left: 9px;
+  color: var(--ink-3); font-size: 12.5px; font-weight: 600;
+}
+.budget-inp-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.budget-inp-wrap input {
+  width: 90px; height: 100%; border: 0; background: transparent;
+  color: var(--ink); font-size: 13px; font-weight: 600;
+  padding: 0 9px 0 5px; text-align: right; outline: none;
+  font-variant-numeric: tabular-nums;
+}
+html[data-theme="dark"] .budget-inp-wrap { background: var(--surface); }
 .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
 .switch input { accent-color: var(--accent); }
 .event-card { width: 100%; text-align: left; border: 1px solid var(--line); background: var(--card); border-radius: var(--radius-lg); padding: 12px 14px; display: grid; gap: 4px; }
@@ -866,7 +886,6 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   .stack { gap: 8px; }
   .overview-grid, .grid-2 { gap: 8px; }
   .tx-list-card, .hold-list-card { padding: 4px 0 !important; }
-  .budget-row { grid-template-columns: 104px 1fr 74px; gap: 8px; }
   .trip-tx-row { flex-wrap: nowrap; align-items: flex-start; }
   .trip-tx-row .switch { flex: 1; min-width: 0; align-items: flex-start; }
   .trip-tx-row .num { flex-shrink: 0; white-space: nowrap; }
