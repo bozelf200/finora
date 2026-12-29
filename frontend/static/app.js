@@ -25,6 +25,7 @@ const state = {
   includeTripInRuler: false,
   txSearch: "",
   txFilter: "all",
+  txCategoryFilter: "",
   holdFilter: "all",
   holdSearch: "",
   holdSort: "value",
@@ -1477,18 +1478,25 @@ function renderDashboard() {
 }
 
 function renderTransactions() {
+  const catFilter = state.txCategoryFilter;
   const rows = (state.txData.transactions || []).filter(t => {
+    if (catFilter) {
+      const inSplits = t.splits?.some(s => s.category_id === catFilter);
+      if (t.category_id !== catFilter && !inSplits) return false;
+    }
     if (state.txFilter === "uncat") return t.category_id === "other";
     if (state.txFilter === "rec") return t.is_recurring;
     if (state.txFilter === "trip") return !!t.event_id;
     if (state.txFilter === "split") return t.splits?.length > 0;
     return true;
   });
+  const activeCatObj = catFilter ? catById(catFilter) : null;
 
   return `
     <div class="search-row">
-      <div class="tabs" style="margin:0">
-        ${[["all", `All (${state.txData.transactions.length})`], ["uncat", "Uncategorized"], ["rec", "Recurring"], ["trip", "Trips"], ["split", "Splits"]].map(([id, lbl]) => `<button type="button" class="tab ${state.txFilter === id ? "active" : ""}" data-txf="${id}">${lbl}</button>`).join("")}
+      <div class="tabs" style="margin:0;flex-wrap:wrap">
+        ${[["all", `All (${state.txData.transactions.length})`], ["uncat", "Uncategorized"], ["rec", "Recurring"], ["trip", "Trips"], ["split", "Splits"]].map(([id, lbl]) => `<button type="button" class="tab ${!catFilter && state.txFilter === id ? "active" : ""}" data-txf="${id}">${lbl}</button>`).join("")}
+        ${activeCatObj ? `<button type="button" class="tab active" id="tx-cat-clear" title="Clear category filter" style="display:inline-flex;align-items:center;gap:6px"><i class="cat-dot" style="background:${esc(activeCatObj.color)};width:7px;height:7px"></i>${esc(activeCatObj.name)} (${rows.length}) ×</button>` : ""}
       </div>
       <div class="search-actions">
         <input class="input" id="tx-search" placeholder="Search merchant or note..." value="${esc(state.txSearch)}">
@@ -2987,7 +2995,15 @@ function bindEvents() {
 
   const ttr = document.getElementById("toggle-trip-ruler"); if (ttr) ttr.onchange = () => { state.includeTripInRuler = ttr.checked; render(); };
   document.querySelectorAll("[data-open-tx]").forEach(el => { el.onclick = () => openTxDrawer(Number(el.dataset.openTx)); });
-  document.querySelectorAll("[data-txf]").forEach(b => { b.onclick = () => { state.txFilter = b.dataset.txf; render(); }; });
+  document.querySelectorAll("[data-txf]").forEach(b => {
+    b.onclick = () => {
+      state.txFilter = b.dataset.txf;
+      if (b.dataset.txf === "all") state.txCategoryFilter = "";
+      render();
+    };
+  });
+  const tcc = document.getElementById("tx-cat-clear");
+  if (tcc) tcc.onclick = () => { state.txCategoryFilter = ""; render(); };
   const txs = document.getElementById("tx-search");
   if (txs) txs.onkeydown = e => { if (e.key === "Enter") { state.txSearch = txs.value; loadAll(); } };
 
@@ -3126,17 +3142,30 @@ function bindEvents() {
   document.querySelectorAll("[data-an-cat]").forEach(el => {
     el.onmouseenter = () => applyDonutHover(el.dataset.anCat);
     el.onmouseleave = () => applyDonutHover(null);
-    el.onclick = () => {
-      state.txFilter = el.dataset.anCat;
+    el.onclick = async () => {
+      const cid = el.dataset.anCat;
+      state.txFilter = "all";
+      state.txCategoryFilter = cid === "other" ? "other" : cid;
       state.txSearch = "";
+      if (state.analytics?.period_from && state.analytics?.period_to) {
+        state.dateMode = "custom";
+        state.dateFrom = state.analytics.period_from;
+        state.dateTo = state.analytics.period_to;
+      }
       state.page = "transactions";
-      render();
+      await loadAll();
     };
   });
   document.querySelectorAll("[data-an-merchant]").forEach(el => {
     el.onclick = async () => {
       state.txSearch = el.dataset.anMerchant;
       state.txFilter = "all";
+      state.txCategoryFilter = "";
+      if (state.analytics?.period_from && state.analytics?.period_to) {
+        state.dateMode = "custom";
+        state.dateFrom = state.analytics.period_from;
+        state.dateTo = state.analytics.period_to;
+      }
       state.page = "transactions";
       await loadAll();
     };
