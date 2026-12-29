@@ -1,4 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
+import { LANG_OPTIONS, getLang, setLang, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.19.0";
 
 const BRAND_NAME = "财序 · Finora";
 const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#f2ece1"/><path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/><path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/></svg></span>`;
@@ -345,13 +346,29 @@ function mountAuthShell(paneHtml, onMount) {
 
   // Keep left showcase mounted continuously so flowing lines & carousel never reset on step change!
   const existingPane = root.querySelector(".auth-form-box");
+  const langBarHtml = `<div style="display:flex;justify-content:flex-end;margin-bottom:10px" data-no-i18n>
+    <select class="mini-select" id="auth-lang-select" aria-label="Language" style="min-width:118px">
+      ${LANG_OPTIONS.map(o => `<option value="${o.id}" ${getLang() === o.id ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+    </select>
+  </div>`;
+  const bindAuthLang = () => {
+    const sel = document.getElementById("auth-lang-select");
+    if (sel) sel.onchange = () => {
+      setLang(sel.value);
+      renderAuthExperience(state._lastAuthMode || "login", "");
+    };
+  };
   if (existingPane) {
-    existingPane.innerHTML = paneHtml;
+    existingPane.innerHTML = langBarHtml + paneHtml;
+    translateUiText(existingPane);
+    bindAuthLang();
     if (onMount) onMount(root);
     return;
   }
 
-  root.innerHTML = `<div class="auth-shell">${authShowcaseHtml()}<section class="auth-pane" data-tauri-drag-region><div class="auth-form-box">${paneHtml}</div></section></div>`;
+  root.innerHTML = `<div class="auth-shell">${authShowcaseHtml()}<section class="auth-pane" data-tauri-drag-region><div class="auth-form-box">${langBarHtml}${paneHtml}</div></section></div>`;
+  translateUiText(root.querySelector(".auth-form-box"));
+  bindAuthLang();
 
   const applySlide = idx => {
     authSlideIdx = (idx + AUTH_SLIDES.length) % AUTH_SLIDES.length;
@@ -418,6 +435,7 @@ async function copyTextSafe(text) {
 }
 
 function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
+  state._lastAuthMode = mode;
   // modes: "setup" | "login" | "mfa" | "setup-mfa" | "server"
   const isSetup = mode === "setup" || mode === "setup-mfa";
   const isServer = mode === "server";
@@ -1017,6 +1035,7 @@ function openActionDialog(title, sub, html, onMount) {
   document.getElementById("ad-sub").textContent = sub;
   document.getElementById("ad-body").innerHTML = html;
   const dlg = document.getElementById("action-dialog");
+  translateUiText(dlg);
   dlg.showModal();
   if (onMount) onMount(dlg);
 }
@@ -1174,11 +1193,11 @@ function renderChrome() {
   const ws = workspaceOf(state.page);
 
   const navItems = [
-    { id: "dashboard", match: ["dashboard"], label: "Overview" },
-    { id: "transactions", match: ["transactions", "analytics", "review"], label: "Activity", badge: uncat || "" },
-    { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: "Plan" },
-    { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: "Wealth" },
-    { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: "Settings" },
+    { id: "dashboard", match: ["dashboard"], label: t("nav.overview") },
+    { id: "transactions", match: ["transactions", "analytics", "review"], label: t("nav.activity"), badge: uncat || "" },
+    { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: t("nav.plan") },
+    { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "taxStatements"], label: t("nav.wealth") },
+    { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
   ];
 
   const todos = computeTodos();
@@ -1186,21 +1205,21 @@ function renderChrome() {
   document.getElementById("sidebar").innerHTML = `
     <div class="brand-row-mobile" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${BRAND_NAME}</span></div>
-      ${todos.openCount ? `<button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">To-do <span>${todos.openCount}</span></button>` : ""}
+      ${todos.openCount ? `<button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">${t("nav.todo")} <span>${todos.openCount}</span></button>` : ""}
     </div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">
-      <div><span class="anchor-lbl">Cashflow</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
-      <div><span class="anchor-lbl">Budget</span><strong class="num">${pct.toFixed(0)}%</strong></div>
-      <div><span class="anchor-lbl">Net worth</span><strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong></div>
+      <div><span class="anchor-lbl">${t("sidebar.cashflow")}</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
+      <div><span class="anchor-lbl">${t("sidebar.budget")}</span><strong class="num">${pct.toFixed(0)}%</strong></div>
+      <div><span class="anchor-lbl">${t("sidebar.net_worth_short")}</span><strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong></div>
     </div>
     <div class="anchor-hero">
       <div>
-        <div class="anchor-lbl">${esc(state.month)} net cashflow</div>
+        <div class="anchor-lbl">${esc(t("sidebar.net_cashflow", { month: state.month }))}</div>
         <div class="anchor-val num">${fmt(s.net_cash_flow || 0, true)}</div>
       </div>
       <div>
         <div class="anchor-lbl" style="display:flex;justify-content:space-between;margin-bottom:5px">
-          <span>Budget used</span><strong class="num" style="color:#fff">${pct.toFixed(1)}%</strong>
+          <span>${t("sidebar.budget_used")}</span><strong class="num" style="color:#fff">${pct.toFixed(1)}%</strong>
         </div>
         <div class="anchor-track"><i style="width:${pct}%"></i></div>
       </div>
@@ -1210,21 +1229,23 @@ function renderChrome() {
     </nav>
     <div class="anchor-foot">
       ${todos.openCount ? `<button type="button" class="todo-rail-btn" id="open-todo">
-        <span>To-do</span>
+        <span>${t("nav.todo")}</span>
         <span class="nav-badge warn">${todos.openCount}</span>
       </button>` : ""}
-      <div class="anchor-lbl">Net worth (Assets − Debt)</div>
+      <div class="anchor-lbl">${t("sidebar.net_worth")}</div>
       <strong class="num">${fmt(state.wealth?.net_worth || 0)}</strong>
       <div class="anchor-foot-links">
-        <button class="sidebar-link" id="open-features" type="button">What’s included</button>
+        <button class="sidebar-link" id="open-features" type="button">${t("nav.whats_included")}</button>
         ${state.authStatus?.auth_configured && state.authStatus?.authenticated
-          ? `<span style="display:flex;gap:10px;align-items:center"><button class="sidebar-link" id="sidebar-lock" type="button" title="Lock screen (⌘L)">Lock</button><button class="sidebar-link" id="sidebar-logout" type="button">Sign out</button></span>`
+          ? `<span style="display:flex;gap:10px;align-items:center"><button class="sidebar-link" id="sidebar-lock" type="button" title="Lock screen (⌘L)">${t("nav.lock")}</button><button class="sidebar-link" id="sidebar-logout" type="button">${t("nav.sign_out")}</button></span>`
           : `<span class="enc-pill">AES-256-GCM</span>`}
       </div>
     </div>
   `;
 
-  const [h1, sub] = PAGE_META[state.page];
+  const [h1Raw, sub] = PAGE_META[state.page];
+  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Settings: "nav.settings" };
+  const h1 = h1Map[h1Raw] ? t(h1Map[h1Raw]) : h1Raw;
   const isSettingsPage = ws === "settings";
   const showFilters = ["dashboard", "transactions", "review", "budget", "subscriptions"].includes(state.page);
   const accounts = state.dashboard?.accounts || [];
@@ -1235,41 +1256,41 @@ function renderChrome() {
     : state.month;
   const periodSub = showFilters
     ? (state.dateMode === "custom"
-      ? `${periodText} · custom date range`
-      : `${periodText} · cycle starts day ${startDay}`)
+      ? `${periodText} · ${t("topbar.custom_range")}`
+      : `${periodText} · ${t("topbar.cycle_starts", { day: startDay })}`)
     : sub;
   document.getElementById("topbar").innerHTML = `
     <div data-tauri-drag-region><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
       ${showFilters ? `
         <span class="seg-toggle" role="group" aria-label="Date mode">
-          <button type="button" data-dmode="cycle" class="${state.dateMode === "cycle" ? "active" : ""}">Month</button>
-          <button type="button" data-dmode="custom" class="${state.dateMode === "custom" ? "active" : ""}">Range</button>
+          <button type="button" data-dmode="cycle" class="${state.dateMode === "cycle" ? "active" : ""}">${t("topbar.month")}</button>
+          <button type="button" data-dmode="custom" class="${state.dateMode === "custom" ? "active" : ""}">${t("topbar.range")}</button>
         </span>
         <select class="select" id="acct-filter" aria-label="Account filter">
-          <option value="all" ${state.account === "all" ? "selected" : ""}>All accounts</option>
+          <option value="all" ${state.account === "all" ? "selected" : ""}>${t("topbar.all_accounts")}</option>
           ${accounts.map(a => `<option value="${esc(a.id)}" ${state.account === a.id ? "selected" : ""}>${esc(a.name)}</option>`).join("")}
         </select>
         ${state.dateMode === "cycle" ? `
           <input class="month-input" id="month-filter" type="month" value="${esc(state.month)}" aria-label="Month">
-          <button class="ctl" id="btn-cycle-day" type="button" title="Change monthly cycle start day">Start: ${startDay}</button>
+          <button class="ctl" id="btn-cycle-day" type="button" title="Change monthly cycle start day">${t("topbar.start_day", { day: startDay })}</button>
         ` : `
           <input class="month-input date-input" id="range-from" type="date" value="${esc(state.dateFrom)}" aria-label="Start date">
           <input class="month-input date-input" id="range-to" type="date" value="${esc(state.dateTo)}" aria-label="End date">
         `}
       ` : ""}
       ${isSettingsPage ? "" : `
-      <button class="ctl" id="btn-sync-all" type="button" ${state.syncingAll ? "disabled" : ""}>${state.syncingAll ? "Syncing…" : "Sync all"}</button>
-      <button class="ctl primary" id="btn-quick-add" type="button">+ Add transaction</button>
+      <button class="ctl" id="btn-sync-all" type="button" ${state.syncingAll ? "disabled" : ""}>${state.syncingAll ? t("topbar.syncing") : t("topbar.sync_all")}</button>
+      <button class="ctl primary" id="btn-quick-add" type="button">${t("topbar.add_tx")}</button>
       `}
     </div>
     ${showFilters && state.dateMode === "custom" ? `
       <div class="range-presets" aria-label="Quick date ranges">
-        <button class="ctl sm" type="button" data-preset="30d">Last 30d</button>
-        <button class="ctl sm" type="button" data-preset="90d">Last 90d</button>
-        <button class="ctl sm" type="button" data-preset="ytd">YTD</button>
-        <button class="ctl sm" type="button" data-preset="last_month">Last month</button>
-        <button class="ctl sm ghost" type="button" data-preset="apply">Apply</button>
+        <button class="ctl sm" type="button" data-preset="30d">${t("topbar.last_30d")}</button>
+        <button class="ctl sm" type="button" data-preset="90d">${t("topbar.last_90d")}</button>
+        <button class="ctl sm" type="button" data-preset="ytd">${t("topbar.ytd")}</button>
+        <button class="ctl sm" type="button" data-preset="last_month">${t("topbar.last_month")}</button>
+        <button class="ctl sm ghost" type="button" data-preset="apply">${t("topbar.apply")}</button>
       </div>
     ` : ""}
   `;
@@ -1278,7 +1299,7 @@ function renderChrome() {
   if (ws) {
     tabsEl.innerHTML = `<nav class="ws-tabs">${WORKSPACE_TABS[ws].map(([id, lbl]) => `
       <button type="button" class="ws-tab ${state.page === id ? "active" : ""}" data-nav="${id}">
-        ${lbl}
+        ${t(`tab.${id === "wealth" ? "overview" : id}`) !== `tab.${id === "wealth" ? "overview" : id}` ? t(`tab.${id === "wealth" ? "overview" : id}`) : lbl}
         ${id === "review" && uncat ? `<span class="ws-count">${uncat}</span>` : ""}
         ${id === "holdings" && state.wealth ? `<span class="ws-count blue">${state.wealth.positions.length}</span>` : ""}
       </button>`).join("")}</nav>`;
@@ -1307,14 +1328,14 @@ function renderDashboard() {
 
   if (s.transaction_count === 0 && !state.wealth?.positions?.length && !state.wealth?.cash_accounts?.length) {
     return `
-      <div class="card onboarding">
-        <h2>Welcome to ${BRAND_NAME}</h2>
-        <p>Start by connecting your bank, adding a transaction, or recording your current cash and investments.</p>
+      <div class="card onboarding" data-no-i18n>
+        <h2>${esc(t("onb.welcome"))}</h2>
+        <p>${esc(t("onb.desc"))}</p>
         <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
-          <button class="ctl primary" id="onb-add-tx" type="button">+ Add transaction</button>
-          <button class="ctl" data-nav="accounts" type="button">Connect bank</button>
-          <button class="ctl" data-nav="wealthAccounts" type="button">Add cash / debt</button>
-          <button class="ctl" data-nav="holdings" type="button">Add holding</button>
+          <button class="ctl primary" id="onb-add-tx" type="button">${esc(t("topbar.add_tx"))}</button>
+          <button class="ctl" data-nav="accounts" type="button">${esc(t("onb.connect_bank"))}</button>
+          <button class="ctl" data-nav="wealthAccounts" type="button">${esc(t("onb.add_cash_debt"))}</button>
+          <button class="ctl" data-nav="holdings" type="button">${esc(t("onb.add_holding"))}</button>
         </div>
       </div>`;
   }
@@ -2261,7 +2282,7 @@ function renderMcpSettings() {
         <div class="settings-head" style="display:flex;justify-content:space-between;align-items:flex-start;gap:14px;flex-wrap:wrap">
           <div style="flex:1;min-width:220px">
             <h2>MCP server <span class="tag ${m.running ? "ok" : ""}" style="margin-left:6px">${m.running ? "On" : "Off"}</span></h2>
-            <p class="tx-sub">Turn on this private, local-only MCP endpoint (<code>127.0.0.1</code>) to let Claude Desktop, Cursor, or your own AI tools query Finora.</p>
+            <p class="tx-sub" data-no-i18n>${t("mcp.intro")}</p>
           </div>
           ${m.enabled
             ? `<button class="ctl sm danger" type="button" id="btn-mcp-toggle" data-next="0" style="flex:0 0 auto;white-space:nowrap">Turn off</button>`
@@ -2271,7 +2292,7 @@ function renderMcpSettings() {
         ${!m.enabled ? `
           <div class="guide-box">
             <strong>Closed by default</strong>
-            <p class="tx-sub" style="margin:3px 0 0">No MCP port is open on your computer. When turned on, Finora listens strictly on <code>127.0.0.1</code> (never Wi-Fi or the internet) and requires a Bearer token. By default it shares only totals, budgets, goals, and wealth — never individual transactions or bank credentials.</p>
+            <p class="tx-sub" style="margin:3px 0 0" data-no-i18n>${t("mcp.closed_desc")}</p>
           </div>
         ` : `
           ${state.mcpNewToken ? `
@@ -2326,7 +2347,7 @@ function renderMcpSettings() {
 
       <div class="settings-sheet">
         <div class="settings-head">
-          <h2>${m.running ? `Available MCP tools (${tools.filter(t => t.active).length} active / ${tools.length} total)` : `Tools when turned on (${tools.filter(t => t.active).length} enabled / ${tools.length} total)`}</h2>
+          <h2 data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
           <p class="tx-sub">Bank credentials, passwords, backup keys, and IBANs are never exposed by any tool.</p>
         </div>
         ${tools.map(t => `
@@ -2352,6 +2373,12 @@ function renderGeneralSettings() {
           <p class="tx-sub">These defaults apply across your Overview, Budgets, and Charts.</p>
         </div>
         <form id="ws-settings-form" class="stack" style="gap:16px">
+          <label class="field">${esc(t("settings.lang_label"))}
+            <select id="lang-select" name="lang" style="max-width:220px" data-no-i18n>
+              ${LANG_OPTIONS.map(o => `<option value="${o.id}" ${getLang() === o.id ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+            </select>
+            <small class="tx-sub">${esc(t("settings.lang_help"))}</small>
+          </label>
           <label class="field">Main currency
             <input name="base" maxlength="3" value="${esc(state.settings.base_currency)}" style="max-width:160px;text-transform:uppercase">
             <small class="tx-sub">Used for totals and multi-currency conversion (for example EUR, USD, or GBP).</small>
@@ -2369,8 +2396,11 @@ function renderGeneralSettings() {
           </div>
         </form>
       </div>
-      <div class="settings-tip">
-        <strong>New here?</strong> Next, go to <button class="text-link" type="button" data-nav="accounts">Connections →</button> to import a CSV or link your bank, then visit <button class="text-link" type="button" data-nav="settings">Security →</button> to turn on 2-step login and save a backup.
+      <div class="settings-tip" data-no-i18n>
+        <strong>${esc(t("settings.new_here"))}</strong> ${t("settings.new_here_tip", {
+          conn: `<button class="text-link" type="button" data-nav="accounts">${esc(t("tab.accounts"))} →</button>`,
+          sec: `<button class="text-link" type="button" data-nav="settings">${esc(t("tab.settings"))} →</button>`,
+        })}
       </div>
     </div>
   `;
@@ -2644,7 +2674,14 @@ function render() {
     settings: renderWorkspaceSettings,
   };
   document.getElementById("view").innerHTML = map[state.page]();
+  applyStaticI18n();
+  translateUiText(document.getElementById("app-shell"));
   bindEvents();
+  const langSel = document.getElementById("lang-select");
+  if (langSel) langSel.onchange = () => {
+    setLang(langSel.value);
+    render();
+  };
 }
 
 function openAddTxModal() {
@@ -4263,8 +4300,9 @@ let isScreenLockedUi = false;
 
 function formatLockClock() {
   const now = new Date();
-  const time = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
-  const date = now.toLocaleDateString([], { weekday: "long", day: "numeric", month: "long" });
+  const loc = getDateLocale();
+  const time = now.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit", hour12: false });
+  const date = now.toLocaleDateString(loc, { weekday: "long", day: "numeric", month: "long" });
   return { time, date };
 }
 
@@ -4341,13 +4379,13 @@ function showLockScreen(reason = "Locked") {
       form.innerHTML = `
         <button class="lock-unlock-btn lock-touchid-primary" type="button" id="lock-touchid-btn">
           ${fpIcon}
-          <span>Unlock with Touch ID</span>
+          <span>${esc(t("lock.unlock_touchid"))}</span>
         </button>
         <div class="lock-err" id="lock-err-el" role="alert">${esc(errMsg)}</div>
         <div class="lock-footer">
-          <button class="lock-link" type="button" id="lock-switch-pw">Use password</button>
+          <button class="lock-link" type="button" id="lock-switch-pw">${esc(t("lock.use_password"))}</button>
           <span class="lock-sep" aria-hidden="true">·</span>
-          <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
+          <button class="lock-link" type="button" id="lock-signout-btn">${esc(t("lock.sign_out"))}</button>
         </div>
       `;
       const tidBtn = document.getElementById("lock-touchid-btn");
@@ -4389,13 +4427,13 @@ function showLockScreen(reason = "Locked") {
       };
     } else {
       form.innerHTML = `
-        <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="Password" required autofocus>
-        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="BYOK key" style="margin-top:8px" required>` : ""}
+        <input class="lock-input" id="lock-pw-input" name="password" type="password" placeholder="${esc(t("lock.password_ph"))}" required autofocus>
+        ${needByok ? `<input class="lock-input" name="byok" type="password" placeholder="${esc(t("lock.byok_ph"))}" style="margin-top:8px" required>` : ""}
         <div class="lock-err" id="lock-err-el" role="alert">${esc(errMsg)}</div>
-        <button class="lock-unlock-btn" type="submit">Unlock</button>
+        <button class="lock-unlock-btn" type="submit">${esc(t("lock.unlock"))}</button>
         <div class="lock-footer">
-          ${tidReady ? `<button class="lock-link" type="button" id="lock-switch-tid">Use Touch ID</button><span class="lock-sep" aria-hidden="true">·</span>` : ""}
-          <button class="lock-link" type="button" id="lock-signout-btn">Sign out</button>
+          ${tidReady ? `<button class="lock-link" type="button" id="lock-switch-tid">${esc(t("lock.use_touchid"))}</button><span class="lock-sep" aria-hidden="true">·</span>` : ""}
+          <button class="lock-link" type="button" id="lock-signout-btn">${esc(t("lock.sign_out"))}</button>
         </div>
       `;
       const pwEl = document.getElementById("lock-pw-input");
