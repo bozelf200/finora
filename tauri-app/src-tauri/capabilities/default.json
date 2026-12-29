@@ -36,6 +36,8 @@
     "allow-mobile-resolve-conflict",
     "allow-mobile-dashboard",
     "allow-mobile-get-config",
-    "allow-mobile-set-config"
+    "allow-mobile-set-config",
+    "allow-mobile-http-request",
+    "allow-mobile-probe-lan"
   ]
 }

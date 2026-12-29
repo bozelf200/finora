@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-probe-lan"
+description = "Enables the mobile_probe_lan command without any pre-configured scope."
+commands.allow = ["mobile_probe_lan"]
+
+[[permission]]
+identifier = "deny-mobile-probe-lan"
+description = "Denies the mobile_probe_lan command without any pre-configured scope."
+commands.deny = ["mobile_probe_lan"]

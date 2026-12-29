@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.36";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.37";
 
 const mState = {
   tab: "overview",
@@ -913,6 +913,80 @@ function openConflictSheet(conflictId) {
   );
 }
 
+async function pinnedFetch(method, url, { token = "", sessionToken = "", expectedCertFp = "", body = null } = {}) {
+  const res = await invoke("mobile_http_request", {
+    method,
+    url,
+    token: token || null,
+    sessionToken: sessionToken || null,
+    expectedCertFp: expectedCertFp || null,
+    body: body !== null ? JSON.stringify(body) : null,
+  });
+  let json = {};
+  try { json = res.body ? JSON.parse(res.body) : {}; } catch {}
+  return { status: Number(res.status || 0), ok: res.status >= 200 && res.status < 300, json, peerCertFp: res.peer_cert_fp || "" };
+}
+
+function openDesktopLoginSheet(base, expectedPin, errMsg = "") {
+  openMobileSheet(
+    t("mob.login_title"),
+    `
+      <p style="margin:0;font-size:13.5px;color:var(--m-ink-2);line-height:1.45">${esc(t("mob.login_sub"))}</p>
+      ${errMsg ? `<div class="m-note-banner warn">${esc(errMsg)}</div>` : ""}
+      <form id="m-login-form" style="display:grid;gap:12px">
+        <label class="m-field">${esc(t("mob.username"))}
+          <input class="m-input" name="username" autocomplete="username" required autofocus>
+        </label>
+        <label class="m-field">${esc(t("mob.password"))}
+          <input class="m-input" name="password" type="password" autocomplete="current-password" required>
+        </label>
+        <label class="m-field" id="m-mfa-wrap" hidden>${esc(t("mob.mfa_code"))}
+          <input class="m-input" name="code" inputmode="text" autocomplete="one-time-code" placeholder="123456">
+        </label>
+      </form>
+    `,
+    `<button type="submit" form="m-login-form" class="m-btn primary">${esc(t("mob.sign_in_sync"))}</button>`,
+    () => {
+      let challengeToken = "";
+      document.getElementById("m-login-form").onsubmit = async e => {
+        e.preventDefault();
+        const f = e.target;
+        try {
+          let r;
+          if (challengeToken) {
+            r = await pinnedFetch("POST", `${base}/api/auth/login/mfa`, {
+              expectedCertFp: expectedPin,
+              body: { challenge_token: challengeToken, code: f.code.value.trim(), device_label: "Android app" },
+            });
+          } else {
+            r = await pinnedFetch("POST", `${base}/api/auth/login`, {
+              expectedCertFp: expectedPin,
+              body: { username: f.username.value.trim(), password: f.password.value, device_label: "Android app" },
+            });
+          }
+          if (!r.ok) {
+            openDesktopLoginSheet(base, expectedPin, r.json?.error || `HTTP ${r.status}`);
+            return;
+          }
+          if (r.json?.mfa_required && r.json?.challenge_token) {
+            challengeToken = r.json.challenge_token;
+            document.getElementById("m-mfa-wrap").hidden = false;
+            f.code.focus();
+            return;
+          }
+          if (r.json?.session_token) {
+            await invoke("mobile_set_config", { key: "paired_session_token", value: r.json.session_token });
+          }
+          closeMobileSheet();
+          await runDesktopSync();
+        } catch (err) {
+          openDesktopLoginSheet(base, expectedPin, err?.message || String(err));
+        }
+      };
+    }
+  );
+}
+
 async function runDesktopSync() {
   if (mState.syncing) return;
   const base = (mState.summary.paired_url || "").trim().replace(/\/+$/, "");
@@ -921,36 +995,39 @@ async function runDesktopSync() {
   renderMobileApp();
   try {
     const token = await invoke("mobile_get_config", { key: "paired_token" });
+    const sessionToken = await invoke("mobile_get_config", { key: "paired_session_token" });
     const expectedPin = (mState.summary.paired_cert_fp || "").trim();
-    const headers = { "Content-Type": "application/json" };
-    if (token) headers.Authorization = `Bearer ${token}`;
 
-    // 1. Health & optional TLS cert pin check
-    const healthRes = await fetch(`${base}/api/health`, { headers });
+    // 1. Health & real Rust TLS SHA-256 cert pin check
+    const healthRes = await pinnedFetch("GET", `${base}/api/health`, { token, expectedCertFp: expectedPin });
     if (!healthRes.ok) throw new Error(`Desktop unreachable (HTTP ${healthRes.status})`);
-    const health = await healthRes.json();
-    if (expectedPin && health.tls_cert_fingerprint) {
-      const ok = await invoke("mobile_verify_cert_pin", { expected: expectedPin, actual: health.tls_cert_fingerprint });
-      if (!ok) throw new Error(t("mob.pin_mismatch"));
+    if (!expectedPin && healthRes.peerCertFp) {
+      await invoke("mobile_set_config", { key: "paired_cert_fp", value: healthRes.peerCertFp });
     }
 
     // 2. Push pending local outbox
     const outbox = await invoke("mobile_pending_outbox");
     let pushed = 0;
     if (Array.isArray(outbox) && outbox.length > 0) {
-      const pushRes = await fetch(`${base}/api/sync/push`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
+      const pushRes = await pinnedFetch("POST", `${base}/api/sync/push`, {
+        token,
+        sessionToken,
+        expectedCertFp: expectedPin || healthRes.peerCertFp,
+        body: {
           device_id: mState.summary.device_id,
           device_name: "Android",
           transactions: outbox,
-        }),
+        },
       });
-      if (!pushRes.ok) throw new Error(`Push failed (HTTP ${pushRes.status})`);
-      const pushData = await pushRes.json();
+      if (pushRes.status === 401) {
+        mState.syncing = false;
+        renderMobileApp();
+        openDesktopLoginSheet(base, expectedPin || healthRes.peerCertFp);
+        return;
+      }
+      if (!pushRes.ok) throw new Error(pushRes.json?.error || `Push failed (HTTP ${pushRes.status})`);
       pushed = outbox.length;
-      if (Number(pushData.conflict_count || 0) === 0) {
+      if (Number(pushRes.json?.conflict_count || 0) === 0) {
         await invoke("mobile_mark_synced", {
           syncIds: outbox.map(r => r.sync_id),
           conflictSyncIds: [],
@@ -960,9 +1037,19 @@ async function runDesktopSync() {
 
     // 3. Pull updates since cursor
     const cursor = mState.summary.last_cursor || "";
-    const pullRes = await fetch(`${base}/api/sync/pull?since=${encodeURIComponent(cursor)}&limit=200`, { headers });
-    if (!pullRes.ok) throw new Error(`Pull failed (HTTP ${pullRes.status})`);
-    const pullData = await pullRes.json();
+    const pullRes = await pinnedFetch(
+      "GET",
+      `${base}/api/sync/pull?since=${encodeURIComponent(cursor)}&limit=200`,
+      { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }
+    );
+    if (pullRes.status === 401) {
+      mState.syncing = false;
+      renderMobileApp();
+      openDesktopLoginSheet(base, expectedPin || healthRes.peerCertFp);
+      return;
+    }
+    if (!pullRes.ok) throw new Error(pullRes.json?.error || `Pull failed (HTTP ${pullRes.status})`);
+    const pullData = pullRes.json || {};
     const applied = await invoke("mobile_apply_pull", {
       peerDeviceId: pullData.server_device_id || "desktop",
       peerName: mState.summary.paired_host || "Desktop",
@@ -1033,8 +1120,13 @@ function bindMobileEvents(root) {
     mState.scanning = true;
     renderMobileApp();
     try {
-      const list = await invoke("discover_lan_servers");
-      mState.discovered = Array.isArray(list) ? list : [];
+      let list = await invoke("discover_lan_servers").catch(() => []);
+      list = Array.isArray(list) ? list : [];
+      if (list.length === 0) {
+        const probed = await invoke("mobile_probe_lan", { port: 17421 }).catch(() => []);
+        if (Array.isArray(probed) && probed.length > 0) list = probed;
+      }
+      mState.discovered = list;
     } catch { mState.discovered = []; }
     mState.scanning = false;
     renderMobileApp();
@@ -1080,6 +1172,7 @@ function bindMobileEvents(root) {
   if (discBtn) discBtn.onclick = async () => {
     await invoke("mobile_set_config", { key: "paired_url", value: "" });
     await invoke("mobile_set_config", { key: "paired_token", value: "" });
+    await invoke("mobile_set_config", { key: "paired_session_token", value: "" });
     await invoke("mobile_set_config", { key: "paired_cert_fp", value: "" });
     await invoke("mobile_set_config", { key: "paired_host", value: "" });
     await refreshMobileData();

@@ -1,5 +1,8 @@
 use serde::Serialize;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod mobile_net;
+
 #[cfg(target_os = "macos")]
 extern "C" {
     fn finora_touchid_available() -> std::os::raw::c_int;
@@ -650,6 +653,50 @@ fn mobile_set_config(app: tauri::AppHandle, key: String, value: String) -> Resul
     }
 }
 
+#[tauri::command]
+async fn mobile_http_request(
+    method: String,
+    url: String,
+    token: Option<String>,
+    session_token: Option<String>,
+    expected_cert_fp: Option<String>,
+    body: Option<String>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let res = mobile_net::http_request(
+            &method,
+            &url,
+            token.as_deref(),
+            session_token.as_deref(),
+            expected_cert_fp.as_deref(),
+            body.as_deref(),
+            10_000,
+        )
+        .await?;
+        return serde_json::to_value(res).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (method, url, token, session_token, expected_cert_fp, body);
+        Err("mobile_http_request is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+async fn mobile_probe_lan(port: Option<u16>) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let list = mobile_net::probe_lan_subnet(port.unwrap_or(17421)).await;
+        return serde_json::to_value(list).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = port;
+        Err("mobile_probe_lan is only available on mobile".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -679,6 +726,8 @@ pub fn run() {
             mobile_dashboard,
             mobile_get_config,
             mobile_set_config,
+            mobile_http_request,
+            mobile_probe_lan,
         ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

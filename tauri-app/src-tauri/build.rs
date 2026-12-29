@@ -61,6 +61,8 @@ fn main() {
                 "mobile_dashboard",
                 "mobile_get_config",
                 "mobile_set_config",
+                "mobile_http_request",
+                "mobile_probe_lan",
             ]),
         ),
     )

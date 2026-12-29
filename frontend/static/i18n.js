@@ -568,6 +568,12 @@ const DICT = {
     "mob.qr_no_detector": "Live QR detector unavailable on this WebView. Use a QR photo or paste the link below.",
     "mob.qr_invalid": "This QR code is not a valid Finora pairing code.",
     "mob.qr_paired": "Paired with {host}",
+    "mob.login_title": "Sign in to desktop",
+    "mob.login_sub": "Enter your Finora desktop account to authorize sync.",
+    "mob.username": "Username",
+    "mob.password": "Password",
+    "mob.mfa_code": "2FA code (if enabled)",
+    "mob.sign_in_sync": "Sign in & sync",
   },
   zh: {
     "nav.overview": "总览",
@@ -1094,6 +1100,12 @@ const DICT = {
     "mob.qr_no_detector": "当前 WebView 不支持实时扫码，请使用拍照选图或粘贴配对信息。",
     "mob.qr_invalid": "这不是有效的 Finora 配对二维码。",
     "mob.qr_paired": "已识别桌面端 {host}",
+    "mob.login_title": "登录桌面端",
+    "mob.login_sub": "请输入你的 Finora 桌面端账号密码以授权同步。",
+    "mob.username": "用户名",
+    "mob.password": "密码",
+    "mob.mfa_code": "2FA 验证码（若已开启）",
+    "mob.sign_in_sync": "登录并同步",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -1620,6 +1632,12 @@ const DICT = {
     "mob.qr_no_detector": "Live QR-herkenning niet beschikbaar. Kies een foto of plak de link.",
     "mob.qr_invalid": "Dit is geen geldige Finora-koppelcode.",
     "mob.qr_paired": "Gekoppeld met {host}",
+    "mob.login_title": "Inloggen op desktop",
+    "mob.login_sub": "Voer je Finora-desktopaccount in om te synchroniseren.",
+    "mob.username": "Gebruikersnaam",
+    "mob.password": "Wachtwoord",
+    "mob.mfa_code": "2FA-code (indien actief)",
+    "mob.sign_in_sync": "Inloggen & sync",
   },
 };
 

@@ -1113,12 +1113,16 @@ version = "0.3.0"
 dependencies = [
  "finance-os-server",
  "finora-core",
+ "hex",
  "mdns-sd",
+ "rustls",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tauri",
  "tauri-build",
  "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]
