@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.32";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.33";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -114,7 +114,9 @@ const state = {
   investmentsData: null,
   invRange: "1m",
   invMode: "stacked",
-  invSelectedKeys: null,
+  invGroupBy: "position",
+  invAccountFilter: "all",
+  invSelectedByMode: { position: null, account: null, class: null },
   invHoverKey: null,
   tax: null,
   mcpStatus: { enabled: false, running: false, port: 17422, url: "http://127.0.0.1:17422/mcp", token_configured: false, token_prefix: "", allow_raw_transactions: false, allow_write: false, allow_external_assets: false, external_asset_count: 0, is_lan_listener: false, tools: [] },
@@ -2611,25 +2613,89 @@ function buildInvestmentsChartSvg(data, selectedPositions, mode) {
   return `<svg viewBox="0 0 ${W} ${H}" class="inv-svg" style="width:100%;height:auto;display:block" role="img" aria-label="Investment trend chart">${gridSvg}${xLabelsSvg}${bodySvg}${hitSvg}</svg>`;
 }
 
+function buildGroupedInvestments(data, groupBy, accountFilter) {
+  const rawPos = data.positions || [];
+  const rawPoints = data.points || [];
+  const filteredPos = accountFilter && accountFilter !== "all"
+    ? rawPos.filter(p => (p.account_name || "Manual") === accountFilter)
+    : rawPos;
+
+  let groupedPos = [];
+  let groupedPoints = [];
+  if (groupBy === "position") {
+    groupedPos = filteredPos.map((p, idx) => ({ ...p, _color: invColorFor(idx), _count: 1 }));
+    groupedPoints = rawPoints;
+  } else {
+    const keyOf = p => groupBy === "account"
+      ? (p.account_name || "Manual")
+      : (p.asset_class || "Other");
+    const buckets = new Map();
+    for (const p of filteredPos) {
+      const k = keyOf(p);
+      if (!buckets.has(k)) {
+        buckets.set(k, {
+          key: `${groupBy}:${k}`,
+          symbol: k,
+          name: k,
+          account_name: groupBy === "account" ? k : "",
+          asset_class: groupBy === "class" ? k : "",
+          source: p.source,
+          latest_value: 0,
+          cost_base: 0,
+          pnl_base: 0,
+          pnl_pct: 0,
+          quantity: 0,
+          _count: 0,
+          _allExt: true,
+          _rawKeys: [],
+        });
+      }
+      const b = buckets.get(k);
+      b.latest_value += Number(p.latest_value || 0);
+      b.cost_base += Number(p.cost_base || 0);
+      b.pnl_base += Number(p.pnl_base || 0);
+      b._count += 1;
+      if (p.source !== "external") b._allExt = false;
+      b._rawKeys.push(p.key);
+    }
+    groupedPos = [...buckets.values()]
+      .sort((a, b) => b.latest_value - a.latest_value)
+      .map((b, idx) => ({
+        ...b,
+        source: b._allExt ? "external" : "native",
+        pnl_pct: b.cost_base > 0.0001 ? (b.pnl_base / b.cost_base) * 100 : 0,
+        _color: invColorFor(idx),
+      }));
+    groupedPoints = rawPoints.map(pt => {
+      const vals = {};
+      let tot = 0;
+      for (const b of groupedPos) {
+        let s = 0;
+        for (const rk of b._rawKeys) s += Number(pt.values?.[rk] ?? 0);
+        vals[b.key] = s;
+        tot += s;
+      }
+      return { date: pt.date, total: tot, values: vals };
+    });
+  }
+
+  const allAccounts = [...new Set(rawPos.map(p => p.account_name || "Manual"))].sort();
+  return {
+    allAccounts,
+    series: groupedPos,
+    points: groupedPoints,
+    filteredTotal: filteredPos.reduce((a, p) => a + Number(p.latest_value || 0), 0),
+    filteredCost: filteredPos.reduce((a, p) => a + Number(p.cost_base || 0), 0),
+    filteredExtCount: filteredPos.filter(p => p.source === "external").length,
+  };
+}
+
 function renderInvestments() {
   const data = state.investmentsData || { base_currency: "EUR", snapshot_days: 0, summary: {}, dates: [], positions: [], points: [] };
   const cur = data.base_currency || "EUR";
-  const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
+  const rawPos = data.positions || [];
 
-  if (state.invSelectedKeys === null) {
-    state.invSelectedKeys = new Set(allPos.map(p => p.key));
-  } else {
-    const valid = new Set(allPos.map(p => p.key));
-    state.invSelectedKeys = new Set([...state.invSelectedKeys].filter(k => valid.has(k)));
-  }
-
-  const selectedPos = allPos.filter(p => state.invSelectedKeys.has(p.key));
-  const sum = data.summary || {};
-  const selTotal = selectedPos.reduce((acc, p) => acc + Number(p.latest_value || 0), 0);
-  const pnlPos = Number(sum.total_pnl || 0);
-  const pnlPct = Number(sum.total_pnl_pct || 0);
-
-  if (!allPos.length) {
+  if (!rawPos.length) {
     return `
       <div class="card">
         <div class="guide-box" data-no-i18n>
@@ -2639,14 +2705,41 @@ function renderInvestments() {
       </div>`;
   }
 
+  const groupBy = state.invGroupBy || "position";
+  if (!state.invSelectedByMode) state.invSelectedByMode = { position: null, account: null, class: null };
+  const acctFilter = state.invAccountFilter || "all";
+  const { allAccounts, series: allPos, points: chartPoints, filteredTotal, filteredCost, filteredExtCount } =
+    buildGroupedInvestments(data, groupBy, acctFilter);
+  if (acctFilter !== "all" && !allAccounts.includes(acctFilter)) {
+    state.invAccountFilter = "all";
+  }
+
+  let selSet = state.invSelectedByMode[groupBy];
+  if (!selSet) {
+    selSet = new Set(allPos.map(p => p.key));
+    state.invSelectedByMode[groupBy] = selSet;
+  } else {
+    const valid = new Set(allPos.map(p => p.key));
+    const pruned = new Set([...selSet].filter(k => valid.has(k)));
+    selSet = pruned;
+    state.invSelectedByMode[groupBy] = selSet;
+  }
+
+  const selectedPos = allPos.filter(p => selSet.has(p.key));
+  const chartData = { ...data, points: chartPoints };
+  const selTotal = selectedPos.reduce((acc, p) => acc + Number(p.latest_value || 0), 0);
+  const pnlPos = filteredTotal - filteredCost;
+  const pnlPct = filteredCost > 0.0001 ? (pnlPos / filteredCost) * 100 : 0;
+
   const ranges = [["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"], ["ytd", "YTD"], ["1y", "1Y"], ["all", "All"]];
   const modes = [["stacked", t("inv.mode_stacked")], ["line", t("inv.mode_line")], ["pct", t("inv.mode_pct")]];
+  const groups = [["position", t("inv.group_pos")], ["account", t("inv.group_acct")], ["class", t("inv.group_class")]];
 
   return `
     <div class="grid-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:14px" data-no-i18n>
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.total_value"))}</div>
-        <div class="kpi num">${fmt(sum.total_value || 0, false, cur)}</div>
+        <div class="kpi num">${fmt(filteredTotal, false, cur)}</div>
         <div class="tx-sub">${esc(t("inv.snap_badge", { n: data.snapshot_days || 1 }))}</div>
       </div>
       <div class="card kpi-card">
@@ -2656,8 +2749,8 @@ function renderInvestments() {
       </div>
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.cost_basis"))}</div>
-        <div class="kpi num">${fmt(sum.total_cost || 0, false, cur)}</div>
-        <div class="tx-sub">${Number(sum.external_count || 0) > 0 ? `+${sum.external_count} ${esc(t("inv.external_tag"))}` : "native"}</div>
+        <div class="kpi num">${fmt(filteredCost, false, cur)}</div>
+        <div class="tx-sub">${filteredExtCount > 0 ? `+${filteredExtCount} ${esc(t("inv.external_tag"))}` : "native"}</div>
       </div>
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.unrealized_pnl"))}</div>
@@ -2668,16 +2761,25 @@ function renderInvestments() {
 
     <div class="card" style="margin-bottom:14px" data-no-i18n>
       <div class="card-head" style="gap:10px;flex-wrap:wrap">
-        <div class="seg" role="group" aria-label="Chart mode">
-          ${modes.map(([m, lbl]) => `<button type="button" data-inv-mode="${m}" class="${state.invMode === m ? "active" : ""}">${esc(lbl)}</button>`).join("")}
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <div class="seg" role="group" aria-label="Chart mode">
+            ${modes.map(([m, lbl]) => `<button type="button" data-inv-mode="${m}" class="${state.invMode === m ? "active" : ""}">${esc(lbl)}</button>`).join("")}
+          </div>
+          <div class="seg" role="group" aria-label="Group by">
+            ${groups.map(([g, lbl]) => `<button type="button" data-inv-group="${g}" class="${groupBy === g ? "active" : ""}">${esc(lbl)}</button>`).join("")}
+          </div>
         </div>
         <div class="seg" role="group" aria-label="Time range">
           ${ranges.map(([r, lbl]) => `<button type="button" data-inv-range="${r}" class="${state.invRange === r ? "active" : ""}">${lbl}</button>`).join("")}
         </div>
       </div>
+      ${allAccounts.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px">
+        <button type="button" class="ctl sm ${state.invAccountFilter === "all" ? "primary" : "ghost"}" data-inv-acct="all">${esc(t("inv.all_accounts"))}</button>
+        ${allAccounts.map(ac => `<button type="button" class="ctl sm ${state.invAccountFilter === ac ? "primary" : "ghost"}" data-inv-acct="${esc(ac)}">${esc(ac)}</button>`).join("")}
+      </div>` : ""}
       <div class="chart-wrap" id="inv-chart-wrap" style="position:relative;margin-top:8px">
         ${selectedPos.length
-          ? `${buildInvestmentsChartSvg(data, selectedPos, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`
+          ? `${buildInvestmentsChartSvg(chartData, selectedPos, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`
           : `<div class="guide-box" style="margin:12px 0">${esc(t("inv.none_selected"))}</div>`}
       </div>
       <div class="tx-sub" style="margin-top:8px">${esc(t("inv.snap_tip"))}</div>
@@ -2696,10 +2798,13 @@ function renderInvestments() {
       </div>
       <div class="stack" style="gap:2px">
         ${allPos.map(p => {
-          const checked = state.invSelectedKeys.has(p.key);
+          const checked = selSet.has(p.key);
           const pPnl = Number(p.pnl_base || 0);
           const pPct = Number(p.pnl_pct || 0);
-          const label = p.symbol ? p.symbol : p.name;
+          const label = groupBy === "position" ? (p.symbol || p.name) : p.name;
+          const subLine = groupBy === "position"
+            ? `${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${fmtQty(p.quantity)} sh` : ""}`
+            : esc(t("inv.n_holdings", { n: p._count || 1 }));
           return `<label class="list-row" data-inv-row="${esc(p.key)}" style="cursor:pointer;gap:12px;align-items:center;${checked ? "" : "opacity:0.55"}">
             <input type="checkbox" data-inv-check="${esc(p.key)}" ${checked ? "checked" : ""}>
             <span style="width:10px;height:10px;border-radius:50%;background:${p._color};flex:0 0 auto"></span>
@@ -2707,9 +2812,9 @@ function renderInvestments() {
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
                 <strong>${esc(label)}</strong>
                 ${p.source === "external" ? `<span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)">${esc(t("inv.external_tag"))}</span>` : ""}
-                <span class="tx-sub">${esc(p.account_name || p.asset_class)}</span>
+                ${groupBy === "position" ? `<span class="tx-sub">${esc(p.account_name || p.asset_class)}</span>` : ""}
               </div>
-              <div class="tx-sub">${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${fmtQty(p.quantity)} sh` : ""}</div>
+              <div class="tx-sub">${subLine}</div>
             </div>
             <div style="text-align:right">
               <strong class="num">${fmt(p.latest_value || 0, false, cur)}</strong>
@@ -6270,6 +6375,21 @@ function bindEvents() {
       render();
     };
   });
+  document.querySelectorAll("[data-inv-group]").forEach(btn => {
+    btn.onclick = () => {
+      state.invGroupBy = btn.dataset.invGroup;
+      state.invHoverKey = null;
+      render();
+    };
+  });
+  document.querySelectorAll("[data-inv-acct]").forEach(btn => {
+    btn.onclick = () => {
+      state.invAccountFilter = btn.dataset.invAcct;
+      state.invSelectedByMode[state.invGroupBy || "position"] = null;
+      state.invHoverKey = null;
+      render();
+    };
+  });
   document.querySelectorAll("[data-inv-range]").forEach(btn => {
     btn.onclick = async () => {
       state.invRange = btn.dataset.invRange;
@@ -6282,48 +6402,48 @@ function bindEvents() {
   document.querySelectorAll("[data-inv-check]").forEach(cb => {
     cb.onchange = () => {
       const k = cb.dataset.invCheck;
-      if (!state.invSelectedKeys) state.invSelectedKeys = new Set();
-      if (cb.checked) state.invSelectedKeys.add(k);
-      else state.invSelectedKeys.delete(k);
+      const gb = state.invGroupBy || "position";
+      if (!state.invSelectedByMode[gb]) state.invSelectedByMode[gb] = new Set();
+      if (cb.checked) state.invSelectedByMode[gb].add(k);
+      else state.invSelectedByMode[gb].delete(k);
       render();
     };
   });
   const invAllBtn = document.getElementById("inv-sel-all");
   if (invAllBtn) invAllBtn.onclick = () => {
-    state.invSelectedKeys = new Set((state.investmentsData?.positions || []).map(p => p.key));
+    const gb = state.invGroupBy || "position";
+    const data = state.investmentsData || { positions: [], points: [] };
+    const { series } = buildGroupedInvestments(data, gb, state.invAccountFilter || "all");
+    state.invSelectedByMode[gb] = new Set(series.map(p => p.key));
     render();
   };
   const invNoneBtn = document.getElementById("inv-sel-none");
   if (invNoneBtn) invNoneBtn.onclick = () => {
-    state.invSelectedKeys = new Set();
+    const gb = state.invGroupBy || "position";
+    state.invSelectedByMode[gb] = new Set();
     render();
+  };
+  const refreshInvChart = () => {
+    const wrap = document.getElementById("inv-chart-wrap");
+    const data = state.investmentsData;
+    if (!wrap || !data) return;
+    const gb = state.invGroupBy || "position";
+    const { series, points } = buildGroupedInvestments(data, gb, state.invAccountFilter || "all");
+    const selSet = state.invSelectedByMode[gb] || new Set();
+    const sel = series.filter(p => selSet.has(p.key));
+    if (sel.length) {
+      wrap.innerHTML = `${buildInvestmentsChartSvg({ ...data, points }, sel, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`;
+      bindInvHover();
+    }
   };
   document.querySelectorAll("[data-inv-row]").forEach(row => {
     row.onmouseenter = () => {
       state.invHoverKey = row.dataset.invRow;
-      const wrap = document.getElementById("inv-chart-wrap");
-      const data = state.investmentsData;
-      if (wrap && data) {
-        const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
-        const sel = allPos.filter(p => state.invSelectedKeys?.has(p.key));
-        if (sel.length) {
-          wrap.innerHTML = `${buildInvestmentsChartSvg(data, sel, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`;
-          bindInvHover();
-        }
-      }
+      refreshInvChart();
     };
     row.onmouseleave = () => {
       state.invHoverKey = null;
-      const wrap = document.getElementById("inv-chart-wrap");
-      const data = state.investmentsData;
-      if (wrap && data) {
-        const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
-        const sel = allPos.filter(p => state.invSelectedKeys?.has(p.key));
-        if (sel.length) {
-          wrap.innerHTML = `${buildInvestmentsChartSvg(data, sel, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`;
-          bindInvHover();
-        }
-      }
+      refreshInvChart();
     };
   });
   const bindInvHover = () => {
@@ -6332,10 +6452,11 @@ function bindEvents() {
     const line = document.getElementById("inv-crosshair");
     const data = state.investmentsData;
     if (!wrap || !tip || !data) return;
-    const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
-    const sel = allPos.filter(p => state.invSelectedKeys?.has(p.key));
+    const gb = state.invGroupBy || "position";
+    const { series, points } = buildGroupedInvestments(data, gb, state.invAccountFilter || "all");
+    const selSet = state.invSelectedByMode[gb] || new Set();
+    const sel = series.filter(p => selSet.has(p.key));
     const cur = data.base_currency || "EUR";
-    const points = data.points || [];
     wrap.querySelectorAll("[data-inv-idx]").forEach(rect => {
       rect.onmousemove = ev => {
         const di = Number(rect.dataset.invIdx);
