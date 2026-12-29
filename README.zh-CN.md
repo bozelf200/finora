@@ -97,7 +97,7 @@
   ```
 - **Docker（7×24 服务端模式）：**
   ```bash
-  cp backend-rust/.env.example .env
+  cp .env.example .env
   make docker-ui
   ```
 
@@ -121,7 +121,7 @@ backend-rust/     Rust API、AEAD 加密、MCP 服务、SQLite 结构、资产�
 frontend/static/  Cobalt Studio 前端（EN / 中文 / NL，零依赖）
 tauri-app/        macOS 桌面端（Touch ID、内置 Rust）与 Android 轻量客户端
 pages/            GitHub Pages 纯静态页（Enable Banking 回调、隐私、条款、引导图）
-docs/             PRD 与架构笔记
+docs/             本地 MCP 服务指南与提示词模板
 ```
 
 ## 许可证

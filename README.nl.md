@@ -97,7 +97,7 @@ Geen Cloudflare-account, eigen domein of tunnel nodig. Finora levert open-source
   ```
 - **Docker (24/7 server):**
   ```bash
-  cp backend-rust/.env.example .env
+  cp .env.example .env
   make docker-ui
   ```
 
@@ -121,7 +121,7 @@ backend-rust/     Rust API, AEAD-crypto, MCP-server, SQLite-schema, vermogen & b
 frontend/static/  Cobalt Studio webclient (EN / 中文 / NL, zonder afhankelijkheden)
 tauri-app/        macOS desktop-app (Touch ID, ingebedde Rust) & Android thin client
 pages/            Statische GitHub Pages (Enable Banking callback, privacy, voorwaarden, gids)
-docs/             PRD's en architectuurnotities
+docs/             Lokale MCP-handleiding en promptvoorbeelden
 ```
 
 ## Licentie
