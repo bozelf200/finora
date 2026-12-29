@@ -3402,9 +3402,10 @@ function bindEvents() {
             </div>
           </div>
         </details>
+        <div id="m-eb-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
-          <button class="ctl primary" type="submit">Save connection</button>
+          <button class="ctl primary" type="submit" id="m-eb-submit">Verify &amp; save</button>
         </div>
       </form>`, () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -3416,13 +3417,30 @@ function bindEvents() {
       });
       document.getElementById("m-eb-form").onsubmit = async e => {
         e.preventDefault();
+        const errEl = document.getElementById("m-eb-err");
+        const submitBtn = document.getElementById("m-eb-submit");
+        errEl.textContent = "";
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Verifying…";
         try {
           setEbRedirectUrl(e.target.redirect_url.value);
-          if (e.target.app_id.value.trim() || e.target.pem.value.trim()) {
-            await api("/api/credentials/enablebanking", { method: "PUT", body: JSON.stringify({ application_id: e.target.app_id.value || null, private_key_pem: e.target.pem.value || null }) });
-          }
-          closeActionDialog(); toast("Enable Banking saved"); await loadAll();
-        } catch (err) { toast(err.message); }
+          const res = await api("/api/credentials/enablebanking", {
+            method: "PUT",
+            body: JSON.stringify({
+              application_id: e.target.app_id.value || null,
+              private_key_pem: e.target.pem.value || null,
+              verify: true,
+            }),
+          });
+          closeActionDialog();
+          toast(res.detail || "Enable Banking verified & saved");
+          await loadAll();
+        } catch (err) {
+          errEl.textContent = err.message || "Connection verification failed";
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Verify & save";
+        }
       };
     });
   };
@@ -3463,18 +3481,39 @@ function bindEvents() {
         <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
         <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
         <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
-          <button class="ctl primary" type="submit">Save connection</button>
+          <button class="ctl primary" type="submit" id="m-et-submit">Verify &amp; save</button>
         </div>
       </form>`, () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
       document.getElementById("m-et-form").onsubmit = async e => {
         e.preventDefault();
+        const errEl = document.getElementById("m-et-err");
+        const submitBtn = document.getElementById("m-et-submit");
+        errEl.textContent = "";
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Verifying…";
         try {
-          await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: e.target.env.value, public_key: e.target.pub.value || null, user_key: e.target.sec.value || null }) });
-          closeActionDialog(); toast("eToro saved"); await loadAll();
-        } catch (err) { toast(err.message); }
+          const res = await api("/api/credentials/etoro", {
+            method: "PUT",
+            body: JSON.stringify({
+              environment: e.target.env.value,
+              public_key: e.target.pub.value || null,
+              secret_key: e.target.sec.value || null,
+              verify: true,
+            }),
+          });
+          closeActionDialog();
+          toast(res.detail || "eToro verified & saved");
+          await loadAll();
+        } catch (err) {
+          errEl.textContent = err.message || "Connection verification failed";
+        } finally {
+          submitBtn.disabled = false;
+          submitBtn.textContent = "Verify & save";
+        }
       };
     });
   };

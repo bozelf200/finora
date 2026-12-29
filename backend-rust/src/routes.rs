@@ -160,6 +160,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/settings", get(get_settings).put(update_settings))
         .route("/credentials", get(list_credentials))
         .route("/credentials/:provider", put(save_credentials))
+        .route("/credentials/:provider/verify", post(verify_credentials))
         // CSV Import
         .route("/imports/csv/preview", post(csv_preview))
         .route("/imports/csv/commit", post(csv_commit))
@@ -3402,8 +3403,61 @@ struct CredentialsInput {
     application_id: Option<String>,
     private_key_pem: Option<String>,
     public_key: Option<String>,
+    #[serde(alias = "user_key")]
     secret_key: Option<String>,
     environment: Option<String>,
+    verify: Option<bool>,
+}
+
+async fn verify_provider_live(
+    provider: &str,
+    app_id: Option<&str>,
+    pem: Option<&str>,
+    pub_k: Option<&str>,
+    sec_k: Option<&str>,
+    env: Option<&str>,
+) -> AppResult<String> {
+    match provider {
+        "enablebanking" => {
+            let aid = app_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::bad_request("Enable Banking Application ID is required"))?;
+            let pk = pem
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::bad_request("Enable Banking RSA private key (PEM) is required"))?;
+            let creds = crate::integrations::EnableBankingCreds {
+                app_id: aid.to_string().into(),
+                pem: pk.to_string().into(),
+            };
+            let list = eb_list_aspsps(&creds, "NL", "personal").await?;
+            let count = list.as_array().map(|a| a.len()).unwrap_or(0);
+            Ok(format!("Verified with Enable Banking ({count} NL banks reachable)"))
+        }
+        "etoro" => {
+            let pk = pub_k
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::bad_request("eToro Public API key is required"))?;
+            let sk = sec_k
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::bad_request("eToro User key is required"))?;
+            let environment = env.unwrap_or("real").trim().to_lowercase();
+            if environment != "real" && environment != "demo" {
+                return Err(AppError::bad_request("eToro environment must be real or demo"));
+            }
+            let creds = crate::integrations::EtoroCreds {
+                public_key: pk.to_string().into(),
+                user_key: sk.to_string().into(),
+                environment,
+            };
+            let positions = fetch_etoro_portfolio(&creds).await?;
+            Ok(format!("Verified with eToro ({} position(s) readable)", positions.len()))
+        }
+        _ => Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
+    }
 }
 
 async fn save_credentials(
@@ -3411,12 +3465,67 @@ async fn save_credentials(
     Path(provider): Path<String>,
     Json(p): Json<CredentialsInput>,
 ) -> AppResult<Json<Value>> {
+    let should_verify = p.verify.unwrap_or(true);
+    let keyring = state.active_keyring();
+
+    // Load any existing decrypted credentials so editing a single field still verifies cleanly.
+    let existing = {
+        let conn = state.conn()?;
+        let row: Option<(Option<String>, Option<String>, Option<String>, Option<String>, Option<String>)> = conn
+            .query_row(
+                "SELECT application_id, private_key_pem, public_key, secret_key, environment
+                 FROM integration_credentials WHERE provider = ?1",
+                [&provider],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .ok();
+        let dec = |col: &str, v: Option<String>| -> Option<String> {
+            let s = v?;
+            if s.trim().is_empty() {
+                return None;
+            }
+            let aad = format!("integration_credentials:{col}:{provider}");
+            keyring.decrypt(&s, &aad).ok().map(|z| z.to_string())
+        };
+        row.map(|(a, b, c, d, e)| (dec("application_id", a), dec("private_key_pem", b), dec("public_key", c), dec("secret_key", d), e))
+    };
+
+    let (ex_app, ex_pem, ex_pub, ex_sec, ex_env) = existing.unwrap_or((None, None, None, None, None));
+    let pick = |new_v: &Option<String>, old_v: Option<String>| -> Option<String> {
+        match new_v.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Some(s.to_string()),
+            None => old_v,
+        }
+    };
+    let eff_app = pick(&p.application_id, ex_app);
+    let eff_pem = pick(&p.private_key_pem, ex_pem);
+    let eff_pub = pick(&p.public_key, ex_pub);
+    let eff_sec = pick(&p.secret_key, ex_sec);
+    let eff_env = pick(&p.environment, ex_env);
+
+    // Verify BEFORE writing to SQLite so broken credentials are never saved as connected!
+    let verify_detail = if should_verify && matches!(provider.as_str(), "enablebanking" | "etoro") {
+        Some(
+            verify_provider_live(
+                &provider,
+                eff_app.as_deref(),
+                eff_pem.as_deref(),
+                eff_pub.as_deref(),
+                eff_sec.as_deref(),
+                eff_env.as_deref(),
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+
     let conn = state.conn()?;
     let enc = |col: &str, v: Option<&str>| -> AppResult<Option<String>> {
         match v {
             Some(s) if !s.trim().is_empty() => {
                 let aad = format!("integration_credentials:{col}:{provider}");
-                state.active_keyring().encrypt(s.trim(), &aad).map(Some).map_err(AppError::internal)
+                keyring.encrypt(s.trim(), &aad).map(Some).map_err(AppError::internal)
             }
             _ => Ok(None),
         }
@@ -3437,7 +3546,38 @@ async fn save_credentials(
            updated_at = CURRENT_TIMESTAMP",
         params![provider, app_id, pem, pub_k, sec_k, p.environment],
     )?;
-    Ok(Json(json!({ "saved": true, "provider": provider, "encrypted": "aes-256-gcm" })))
+    Ok(Json(json!({
+        "saved": true,
+        "verified": verify_detail.is_some(),
+        "detail": verify_detail.unwrap_or_default(),
+        "provider": provider,
+        "encrypted": "aes-256-gcm",
+    })))
+}
+
+async fn verify_credentials(
+    State(state): State<Arc<AppState>>,
+    Path(provider): Path<String>,
+) -> AppResult<Json<Value>> {
+    let keyring = state.active_keyring();
+    let detail = match provider.as_str() {
+        "enablebanking" => {
+            let creds = {
+                let conn = state.conn()?;
+                load_enable_banking_creds(&conn, &keyring)?
+            };
+            verify_provider_live("enablebanking", Some(&creds.app_id), Some(&creds.pem), None, None, None).await?
+        }
+        "etoro" => {
+            let creds = {
+                let conn = state.conn()?;
+                load_etoro_creds(&conn, &keyring)?
+            };
+            verify_provider_live("etoro", None, None, Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
+        }
+        _ => return Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
+    };
+    Ok(Json(json!({ "verified": true, "provider": provider, "detail": detail })))
 }
 
 /* ================= CSV Import ================= */
