@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.25";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.26";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -1206,9 +1206,31 @@ async function loadAll() {
       state.mcpBlockedRemote = false;
       state.mcpStatus = mcpStatus;
     }
-    if (new URLSearchParams(location.search).get("cb") === "review_accounts") {
+    const cbParam = new URLSearchParams(location.search).get("cb");
+    if (cbParam) {
       state.page = "accounts";
       history.replaceState(null, "", location.pathname);
+      const isOk = cbParam === "connected" || cbParam === "review_accounts";
+      const cbMsg = cbParam === "review_accounts"
+        ? t("ebcode.ok_pending", { n: (state.pendingBankAccounts?.pending || []).length || 1 })
+        : cbParam === "connected"
+          ? t("ebcode.ok_done")
+          : cbParam === "missing_code"
+            ? `${t("ebcode.err_prefix")}Missing authorization code`
+            : cbParam === "not_configured"
+              ? `${t("ebcode.err_prefix")}Enable Banking not configured`
+              : `${t("ebcode.err_prefix")}Authorization exchange failed`;
+      setTimeout(() => {
+        openActionDialog(
+          t("ebcode.title"),
+          isOk ? t("ebcode.ok_done") : t("ebcode.sub"),
+          `<div class="stack u-gap-12" data-no-i18n>
+            <div class="banner ${isOk ? "" : "warn"}" style="margin:0;${isOk ? "border-color:var(--good);color:var(--good)" : ""}">${esc(cbMsg)}</div>
+            <div class="u-row-end"><button class="ctl primary" type="button" id="ad-cancel">${esc(t("ebcode.done"))}</button></div>
+          </div>`,
+          () => { document.getElementById("ad-cancel").onclick = closeActionDialog; },
+        );
+      }, 60);
     }
     if (state.authStatus?.auth_configured && state.authStatus?.authenticated) {
       const [authSessions, vaultStatus, biometricStatus] = await Promise.all([
@@ -5025,32 +5047,57 @@ function bindEvents() {
     });
   };
   const openEbPasteModal = () => openActionDialog(
-    "Paste bank authorization code",
-    "Use this if your browser did not redirect back to Finora automatically",
-    `<form id="m-eb-code-form" class="stack u-gap-10">
-      <label class="field">Authorization code or full callback URL
+    t("ebcode.title"),
+    t("ebcode.sub"),
+    `<form id="m-eb-code-form" class="stack u-gap-10" data-no-i18n>
+      <label class="field">${esc(t("ebcode.label"))}
         <textarea name="code" rows="3" placeholder="Paste either the code or https://...?code=..." required autofocus></textarea>
       </label>
+      <div id="m-eb-code-status" role="alert"></div>
       <div class="u-row-end">
-        <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
-        <button class="ctl primary" type="submit">Finish linking</button>
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+        <button class="ctl primary" type="submit" id="m-eb-code-submit">${esc(t("ebcode.submit"))}</button>
       </div>
     </form>`,
     () => {
-      document.getElementById("ad-cancel").onclick = closeActionDialog;
-      document.getElementById("m-eb-code-form").onsubmit = async e => {
+      const cancelBtn = document.getElementById("ad-cancel");
+      const submitBtn = document.getElementById("m-eb-code-submit");
+      const statusEl = document.getElementById("m-eb-code-status");
+      const formEl = document.getElementById("m-eb-code-form");
+      let linkedOk = false;
+      cancelBtn.onclick = closeActionDialog;
+      formEl.onsubmit = async e => {
         e.preventDefault();
+        if (linkedOk) {
+          closeActionDialog();
+          return;
+        }
+        statusEl.innerHTML = "";
+        submitBtn.disabled = true;
+        submitBtn.textContent = t("ebcode.verifying");
         try {
-          const raw = e.target.code.value.trim();
+          const raw = formEl.elements.code.value.trim();
           const res = await api("/api/integrations/enable-banking/exchange", {
             method: "POST",
             body: JSON.stringify({ code: raw }),
           });
-          closeActionDialog();
-          toast(res.review_required ? `Linked! ${res.pending} account(s) waiting for mapping` : "Bank connected");
+          linkedOk = true;
+          const okText = res.review_required
+            ? t("ebcode.ok_pending", { n: res.pending ?? 1 })
+            : t("ebcode.ok_done");
+          statusEl.innerHTML = `<div class="banner" style="margin:0;border-color:var(--good);color:var(--good);background:rgba(14,124,90,0.08)">${esc(okText)}</div>`;
+          formEl.elements.code.disabled = true;
+          cancelBtn.hidden = true;
+          submitBtn.disabled = false;
+          submitBtn.textContent = t("ebcode.done");
           if (res.review_required) state.page = "accounts";
           await loadAll();
-        } catch (err) { toast(err.message); }
+        } catch (err) {
+          const msg = err?.message || "Authorization not completed";
+          statusEl.innerHTML = `<div class="banner warn" style="margin:0">${esc(t("ebcode.err_prefix"))}${esc(msg)}</div>`;
+          submitBtn.disabled = false;
+          submitBtn.textContent = t("ebcode.submit");
+        }
       };
     },
   );
