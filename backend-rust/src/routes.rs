@@ -4538,14 +4538,32 @@ async fn eb_sync(
 }
 
 async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let creds = {
+    let (creds, needs_fx) = {
         let conn = state.conn()?;
-        load_etoro_creds(&conn, &state.active_keyring())?
+        let base = crate::wealth::base_currency(&conn);
+        let (_, has_usd_fx) = crate::wealth::lookup_fx_rate(&conn, "USD", &base);
+        (load_etoro_creds(&conn, &state.active_keyring())?, !has_usd_fx)
     };
+    if needs_fx {
+        if let Ok(xml) = fetch_ecb_xml(&state.config.ecb_fx_url).await {
+            if let Ok(conn) = state.conn() {
+                let _ = store_ecb_xml(&conn, &xml);
+            }
+        }
+    }
     let positions = fetch_etoro_portfolio(&creds).await?;
     let conn = state.conn()?;
+    let base = crate::wealth::base_currency(&conn);
+    let (fx_rate, fx_ok) = crate::wealth::lookup_fx_rate(&conn, "USD", &base);
     let count = replace_etoro_positions(&conn, &positions)?;
-    Ok(Json(json!({ "status": "ok", "position_count": count })))
+    Ok(Json(json!({
+        "status": "ok",
+        "position_count": count,
+        "currency": "USD",
+        "base_currency": base,
+        "fx_rate": fx_rate,
+        "fx_missing": !fx_ok,
+    })))
 }
 
 /* ================= Encrypted Backups (.fosbak v1 & v2 X25519) ================= */

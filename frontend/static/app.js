@@ -2242,7 +2242,15 @@ function renderWealth() {
   const w = state.wealth;
   const g = w.gross_assets || 1;
   const colors = { Cash: "var(--fixed)", ETF: "var(--accent)", Stock: "#3b82f6", Crypto: "var(--crypto)" };
+  const missingFx = w.missing_fx_currencies || [];
+  const fxBanner = missingFx.length
+    ? `<div class="banner warn u-mb-18" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <span>Missing FX rate for <strong>${esc(missingFx.join(", "))} → ${esc(w.base_currency)}</strong> (currently using 1:1 fallback). Refresh ECB FX rates for accurate totals.</span>
+        <button class="ctl sm primary" id="wealth-sync-fx-btn" type="button">Refresh FX rates</button>
+      </div>`
+    : "";
   return `
+    ${fxBanner}
     <div class="grid-4 kpi-grid u-mb-18">
       <div class="card kpi-card"><div class="kpi-label">Net worth (Assets − Debt)</div><div class="kpi-val disp-num">${fmt(w.net_worth)}</div><div class="kpi-sub">Base: ${esc(w.base_currency)}</div></div>
       <div class="card kpi-card"><div class="kpi-label">Gross assets</div><div class="kpi-val disp-num">${fmt(w.gross_assets)}</div><div class="kpi-sub">${w.cash_accounts.length} cash · ${w.positions.length} holdings</div></div>
@@ -2280,7 +2288,7 @@ function renderWealth() {
         <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
         ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
           <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${p.quantity} sh · ${esc(p.account_name)}</div></div>
-          <div style="text-align:right"><strong class="num">${fmt(p.value_base)}</strong><div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
+          <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
         </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
       </div>
     </div>
@@ -2298,6 +2306,17 @@ function renderHoldings() {
   else if (state.holdSort === "pnl") list.sort((a, b) => b.unrealized_pnl_base - a.unrealized_pnl_base);
   else list.sort((a, b) => b.unrealized_pnl_pct - a.unrealized_pnl_pct);
 
+  const baseCur = state.wealth.base_currency || "EUR";
+  const fxPairsUsed = [...new Map(
+    list
+      .filter(p => p.currency && p.currency !== baseCur && p.fx_rate_used)
+      .map(p => [p.currency, p])
+  ).values()];
+  const fxHintHtml = fxPairsUsed.length
+    ? `<div class="tx-sub num" style="margin:0 0 10px">${fxPairsUsed.map(p => p.fx_missing
+        ? `<span style="color:var(--warn)">⚠ Missing ${esc(p.currency)}→${esc(baseCur)} FX rate (using 1:1)</span>`
+        : `FX: 1 ${esc(p.currency)} = ${Number(p.fx_rate_used).toFixed(4)} ${esc(baseCur)}`).join(" · ")}</div>`
+    : "";
   return `
     <div class="search-row">
       <div class="tabs" style="margin:0">
@@ -2307,21 +2326,22 @@ function renderHoldings() {
         <input class="input" id="hold-search" placeholder="Search symbol or name..." value="${esc(state.holdSearch)}">
         <select class="select" id="hold-sort">
           <option value="value" ${state.holdSort === "value" ? "selected" : ""}>Sort: Value</option>
-          <option value="pnl" ${state.holdSort === "pnl" ? "selected" : ""}>Sort: P&amp;L (€)</option>
+          <option value="pnl" ${state.holdSort === "pnl" ? "selected" : ""}>Sort: P&amp;L (${esc(baseCur)})</option>
           <option value="pct" ${state.holdSort === "pct" ? "selected" : ""}>Sort: Return (%)</option>
         </select>
         <button class="ctl primary" id="add-pos-btn" type="button">+ Add position</button>
       </div>
     </div>
+    ${fxHintHtml}
     <div class="card hold-list-card" style="padding:8px 20px">
       ${list.length ? `<div class="table-wrap"><table class="mobile-hold-table">
-        <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (EUR)</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
+        <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (${esc(baseCur)})</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
         <tbody>${list.map(p => `<tr>
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
           <td class="col-cls"><span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${p.quantity}</td>
           <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
-          <td class="r num col-val"><strong>${fmt(p.value_base)}</strong></td>
+          <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
           <td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
           <td class="r num col-wt" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
           <td class="r col-del">${p.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-pos="${p.id}" type="button" aria-label="Remove ${esc(p.symbol)}" style="font-size:16px">×</button>`}</td>
@@ -4076,6 +4096,14 @@ function bindEvents() {
   document.querySelectorAll("[data-wmode]").forEach(b => { b.onclick = () => { state.wealthChartMode = b.dataset.wmode; render(); }; });
   document.querySelectorAll("[data-wlayer]").forEach(b => { b.onclick = () => { const k = b.dataset.wlayer; state.wealthLayers[k] = !state.wealthLayers[k]; render(); }; });
   const ts = document.getElementById("take-snap-btn"); if (ts) ts.onclick = async () => { await api("/api/wealth/snapshots", { method: "POST" }); toast("Snapshot recorded"); await loadAll(); };
+  const wfx = document.getElementById("wealth-sync-fx-btn");
+  if (wfx) wfx.onclick = async () => {
+    try {
+      const r = await api("/api/wealth/fx-rates/sync-ecb", { method: "POST" });
+      toast(`Synced ${r.synced} ECB rates`);
+      await loadAll();
+    } catch (e) { toast(e.message); }
+  };
   document.querySelectorAll("[data-tgt]").forEach(inp => {
     inp.onchange = async () => {
       const payload = {};

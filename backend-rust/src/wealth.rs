@@ -20,6 +20,8 @@ pub struct Position {
     pub unrealized_pnl_base: f64,
     pub unrealized_pnl_pct: f64,
     pub weight_pct: f64,
+    pub fx_rate_used: f64,
+    pub fx_missing: bool,
     pub source: String,
     pub source_label: String,
 }
@@ -103,6 +105,7 @@ pub struct WealthDashboard {
     pub target_sum: f64,
     pub history: Vec<StackedPoint>,
     pub fx_rates: Vec<FxRateRow>,
+    pub missing_fx_currencies: Vec<String>,
     pub external_asset_count: usize,
 }
 
@@ -156,11 +159,13 @@ pub fn base_currency(conn: &Connection) -> String {
         .unwrap_or_else(|_| "EUR".into())
 }
 
-pub fn latest_fx_rate(conn: &Connection, from: &str, to: &str) -> f64 {
+/// Looks up the latest FX rate (`from -> to`), returning `(rate, found_real_rate)`.
+/// When no conversion row exists and `from != to`, returns `(1.0, false)` so callers can warn.
+pub fn lookup_fx_rate(conn: &Connection, from: &str, to: &str) -> (f64, bool) {
     let f = from.trim().to_uppercase();
     let t = to.trim().to_uppercase();
-    if f == t {
-        return 1.0;
+    if f == t || f.is_empty() || t.is_empty() {
+        return (1.0, true);
     }
     if let Ok(rate) = conn.query_row(
         "SELECT rate FROM fx_rates WHERE from_currency = ?1 AND to_currency = ?2 ORDER BY rate_date DESC LIMIT 1",
@@ -168,7 +173,7 @@ pub fn latest_fx_rate(conn: &Connection, from: &str, to: &str) -> f64 {
         |r| r.get::<_, f64>(0),
     ) {
         if rate > 0.0 {
-            return rate;
+            return (rate, true);
         }
     }
     if let Ok(inv) = conn.query_row(
@@ -177,20 +182,27 @@ pub fn latest_fx_rate(conn: &Connection, from: &str, to: &str) -> f64 {
         |r| r.get::<_, f64>(0),
     ) {
         if inv > 0.0 {
-            return 1.0 / inv;
+            return (1.0 / inv, true);
         }
     }
     // Cross via EUR
     if f != "EUR" && t != "EUR" {
-        let a = latest_fx_rate(conn, &f, "EUR");
-        let b = latest_fx_rate(conn, "EUR", &t);
-        return a * b;
+        let (a, ok_a) = lookup_fx_rate(conn, &f, "EUR");
+        let (b, ok_b) = lookup_fx_rate(conn, "EUR", &t);
+        if ok_a && ok_b {
+            return (a * b, true);
+        }
     }
-    1.0
+    (1.0, false)
+}
+
+pub fn latest_fx_rate(conn: &Connection, from: &str, to: &str) -> f64 {
+    lookup_fx_rate(conn, from, to).0
 }
 
 pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
     let base = base_currency(conn);
+    let mut missing_fx_set = std::collections::BTreeSet::new();
 
     // Cash accounts (latest snapshot per account name)
     let mut stmt = conn.prepare(
@@ -203,12 +215,16 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         .query_map([], |r| {
             let bal: f64 = r.get(3)?;
             let cur: String = r.get(4)?;
+            let (fx, ok) = lookup_fx_rate(conn, &cur, &base);
+            if !ok {
+                missing_fx_set.insert(cur.trim().to_uppercase());
+            }
             Ok(CashAccountRow {
                 id: r.get(0)?,
                 account_name: r.get(1)?,
                 snapshot_date: r.get(2)?,
                 balance: bal,
-                balance_base: bal * latest_fx_rate(conn, &cur, &base),
+                balance_base: bal * fx,
                 currency: cur,
                 provider: r.get(5)?,
                 source: "local".into(),
@@ -228,7 +244,10 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
             let avg: f64 = r.get(6)?;
             let price: f64 = r.get(7)?;
             let cur: String = r.get(8)?;
-            let fx = latest_fx_rate(conn, &cur, &base);
+            let (fx, ok) = lookup_fx_rate(conn, &cur, &base);
+            if !ok {
+                missing_fx_set.insert(cur.trim().to_uppercase());
+            }
             let mkt = qty * price;
             let value_base = mkt * fx;
             let cost_base = qty * avg * fx;
@@ -250,6 +269,8 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                 unrealized_pnl_base: pnl,
                 unrealized_pnl_pct: pnl_pct,
                 weight_pct: 0.0,
+                fx_rate_used: fx,
+                fx_missing: !ok,
                 source: "local".into(),
                 source_label: String::new(),
             })
@@ -305,7 +326,10 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         for item in ext_rows {
             let (id, label, kind, asset_class, acct, symbol, name, qty, avg, price, val, cur, as_of) = item?;
             external_asset_count += 1;
-            let fx = latest_fx_rate(conn, &cur, &base);
+            let (fx, ok) = lookup_fx_rate(conn, &cur, &base);
+            if !ok {
+                missing_fx_set.insert(cur.trim().to_uppercase());
+            }
             let acct_disp = if acct.is_empty() { label.clone() } else { acct };
             match kind.as_str() {
                 "cash" => {
@@ -363,6 +387,8 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                         unrealized_pnl_base: pnl,
                         unrealized_pnl_pct: pnl_pct,
                         weight_pct: 0.0,
+                        fx_rate_used: fx,
+                        fx_missing: !ok,
                         source: "external".into(),
                         source_label: label,
                     });
@@ -497,6 +523,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         target_sum,
         history,
         fx_rates,
+        missing_fx_currencies: missing_fx_set.into_iter().collect(),
         external_asset_count,
     })
 }
