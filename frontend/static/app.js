@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.18";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.19";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -510,6 +510,28 @@ function mountAuthShell(paneHtml, onMount) {
   if (onMount) onMount(root);
 }
 
+function downloadRecoveryKeyTxt(rk, username, fp) {
+  const user = username || state.authStatus?.username || "user";
+  const body = [
+    `Finora (财序 · Finora) — Offline Vault Recovery Key`,
+    `Account: ${user}`,
+    `Fingerprint: ${fp || "—"}`,
+    `Generated: ${new Date().toISOString().slice(0, 19).replace("T", " ")} UTC`,
+    ``,
+    `Recovery Key (store offline, never share):`,
+    `${rk}`,
+    ``,
+    `If you lose BOTH your login password and this Recovery Key,`,
+    `your SQLCipher AES-256 encrypted vault cannot be recovered.`,
+  ].join("\n");
+  const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `finora-recovery-key-${user}.txt`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
 function downloadRecoveryCodesTxt(codes, username) {
   const user = username || state.authStatus?.username || "user";
   const body = [
@@ -607,6 +629,46 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
         </form>
         <div class="auth-footer-links"><button class="text-link" type="button" id="mfa-back-btn">← Back to password</button><span>±30s clock tolerance</span></div>
       </div>`;
+  } else if (mode === "save-recovery") {
+    const rk = extra.recoveryKey || "";
+    const fp = extra.recoveryFp || "";
+    stepHtml = `
+      <div class="auth-step-slide" data-no-i18n>
+        <h1 class="auth-title">${esc(t("enc.rk_title"))}</h1>
+        <p class="auth-sub">${esc(t("enc.rk_sub"))}</p>
+        <div class="banner warn" style="margin-bottom:12px">${esc(t("enc.rk_warn"))}</div>
+        <div style="background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius);padding:12px;margin-bottom:10px">
+          <code style="display:block;font-size:12.5px;line-height:1.6;word-break:break-all;user-select:all;color:var(--ink)">${esc(rk)}</code>
+          ${fp ? `<div class="tx-sub" style="margin-top:6px">${esc(t("enc.rk_fp"))}: <code>${esc(fp)}</code></div>` : ""}
+        </div>
+        <div style="display:flex;gap:8px;margin-bottom:12px">
+          <button class="ctl sm" type="button" id="rk-setup-copy" style="flex:1">${esc(t("enc.rk_copy"))}</button>
+          <button class="ctl sm" type="button" id="rk-setup-dl" style="flex:1">${esc(t("enc.rk_dl"))}</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:12px;cursor:pointer">
+          <input type="checkbox" id="rk-setup-ack">
+          <span>${esc(t("enc.rk_confirm"))}</span>
+        </label>
+        <button class="ctl primary auth-submit" type="button" id="rk-setup-continue" disabled>${esc(t("enc.rk_continue"))}</button>
+      </div>`;
+  } else if (mode === "reset-recovery") {
+    stepHtml = `
+      <div class="auth-step-slide" data-no-i18n>
+        <h1 class="auth-title">${esc(t("enc.reset_title"))}</h1>
+        <p class="auth-sub">${esc(t("enc.reset_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="reset-recovery-form" class="stack" style="gap:13px">
+          <label class="auth-field">${esc(t("analytics.current_period") === "当前周期" ? "用户名" : (t("analytics.current_period") === "Gekozen periode" ? "Gebruikersnaam" : "Username"))}<input name="username" autocomplete="username" required autofocus></label>
+          <label class="auth-field">${esc(t("enc.rk_label"))}<input name="recovery_key" autocomplete="off" placeholder="finora-rk-XXXX-..." required></label>
+          <label class="auth-field">${esc(t("enc.new_pw"))}<input name="new_password" type="password" autocomplete="new-password" minlength="8" required></label>
+          <label class="auth-field">${esc(t("enc.confirm_pw"))}<input name="confirm" type="password" autocomplete="new-password" minlength="8" required></label>
+          <button class="ctl primary auth-submit" type="submit">${esc(t("enc.reset_btn"))}</button>
+        </form>
+        <div class="auth-footer-links">
+          <button class="text-link" type="button" id="rk-reset-back">${esc(t("enc.reset_back"))}</button>
+          <span>SQLCipher AES-256</span>
+        </div>
+      </div>`;
   } else if (mode === "setup-mfa") {
     const enroll = extra.enroll;
     const recovery = extra.recovery;
@@ -662,6 +724,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
         <h1 class="auth-title">${isNewAdditional ? "Create new vault" : "Set up your vault"}</h1>
         <p class="auth-sub">${isNewAdditional ? "Each account gets a completely isolated SQLite vault file and encryption key." : "Create a local Argon2id account to lock your ledger on this device and across sync."}</p>
         ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        ${!isNewAdditional && state.authStatus?.legacy_unlinked_data ? `<div class="banner warn" data-no-i18n>${esc(t("enc.legacy_warn"))}</div>` : ""}
         <form id="auth-onb-setup" class="stack" style="gap:13px">
           <label class="auth-field">Username<input name="username" autocomplete="username" placeholder="e.g. alice" minlength="2" required autofocus></label>
           <label class="auth-field">Password (min 8 chars)
@@ -713,6 +776,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <button class="ctl primary auth-submit" type="submit">Sign in</button>
         </form>
         <div class="auth-footer-links">
+          <button class="text-link" type="button" id="goto-reset-recovery-btn" data-no-i18n>${esc(t("enc.forgot_pw"))}</button>
           <button class="text-link" type="button" id="goto-register-btn">Create new account →</button>
           <button class="text-link" type="button" id="have-server-btn">Another server</button>
         </div>
@@ -764,8 +828,62 @@ function bindAuthPaneEvents(scope, mode, extra) {
     }
     const gotoReg = document.getElementById("goto-register-btn");
     if (gotoReg) gotoReg.onclick = () => renderAuthExperience("setup", "");
+    const gotoReset = document.getElementById("goto-reset-recovery-btn");
+    if (gotoReset) gotoReset.onclick = () => renderAuthExperience("reset-recovery", "");
     const backLogin = document.getElementById("setup-back-login-btn");
     if (backLogin) backLogin.onclick = () => renderAuthExperience("login", "");
+
+    const rkBack = document.getElementById("rk-reset-back");
+    if (rkBack) rkBack.onclick = () => renderAuthExperience("login", "");
+    const resetForm = document.getElementById("reset-recovery-form");
+    if (resetForm) resetForm.onsubmit = async e => {
+      e.preventDefault();
+      if (e.target.new_password.value !== e.target.confirm.value) {
+        renderAuthExperience("reset-recovery", "Passwords do not match");
+        return;
+      }
+      try {
+        const res = await api("/api/auth/reset-with-recovery", {
+          method: "POST",
+          body: JSON.stringify({
+            username: e.target.username.value.trim(),
+            recovery_key: e.target.recovery_key.value.trim(),
+            new_password: e.target.new_password.value,
+            device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+          }),
+        });
+        setSessionToken(res.session_token);
+        state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: res.username, vault_locked: false };
+        showWorkspaceShell();
+        toast("Password reset — vault unlocked");
+        await loadAll();
+      } catch (err) {
+        renderAuthExperience("reset-recovery", err.message);
+      }
+    };
+
+    const rkAck = document.getElementById("rk-setup-ack");
+    const rkCont = document.getElementById("rk-setup-continue");
+    if (rkAck && rkCont) rkAck.onchange = () => { rkCont.disabled = !rkAck.checked; };
+    const rkCopy = document.getElementById("rk-setup-copy");
+    if (rkCopy && extra.recoveryKey) rkCopy.onclick = async () => {
+      const ok = await copyTextSafe(extra.recoveryKey);
+      rkCopy.textContent = ok ? "Copied ✓" : "Select & copy";
+    };
+    const rkDl = document.getElementById("rk-setup-dl");
+    if (rkDl && extra.recoveryKey) rkDl.onclick = () => {
+      downloadRecoveryKeyTxt(extra.recoveryKey, state.authStatus?.username, extra.recoveryFp);
+      rkDl.textContent = "Downloaded ✓";
+    };
+    if (rkCont) rkCont.onclick = async () => {
+      try {
+        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
+        renderAuthExperience("setup-mfa", "", { enroll });
+      } catch {
+        showWorkspaceShell();
+        await loadAll();
+      }
+    };
 
     const unlockForm = document.getElementById("vault-unlock-form");
     if (unlockForm) unlockForm.onsubmit = async e => {
@@ -814,9 +932,13 @@ function bindAuthPaneEvents(scope, mode, extra) {
           }),
         });
         setSessionToken(res.session_token);
-        state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: res.username, vault_locked: false, kek_mode: modeVal };
-        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
-        renderAuthExperience("setup-mfa", "", { enroll });
+        state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: res.username, vault_locked: false, kek_mode: modeVal, db_encrypted: Boolean(res.db_encrypted) };
+        if (res.recovery_key) {
+          renderAuthExperience("save-recovery", "", { recoveryKey: res.recovery_key, recoveryFp: res.recovery_fingerprint });
+        } else {
+          const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
+          renderAuthExperience("setup-mfa", "", { enroll });
+        }
       } catch (err) {
         renderAuthExperience("setup", err.message);
       }
@@ -2676,6 +2798,31 @@ function renderAccounts() {
         </div>`).join("")}
       </div>` : ""}
 
+      <div class="card" data-no-i18n>
+        <div class="card-head">
+          <div>
+            <h2>${esc(t("enc.card_title"))}</h2>
+            <p class="tx-sub" style="margin:4px 0 0">${esc(state.vaultStatus?.db_encrypted ? t("enc.card_desc_on") : t("enc.card_desc_off"))}</p>
+          </div>
+          <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
+        </div>
+        <div class="tx-sub" style="margin-bottom:12px">
+          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
+          <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          ${!state.vaultStatus?.db_encrypted && auth.auth_configured
+            ? `<button class="ctl primary sm" id="btn-encrypt-db" type="button">${esc(t("enc.btn_encrypt"))}</button>`
+            : ""}
+          ${auth.auth_configured
+            ? `<button class="ctl sm" id="btn-rotate-rk" type="button">${esc(t("enc.btn_rotate_rk"))}</button>`
+            : ""}
+          ${state.vaultStatus?.has_recovery_key
+            ? `<button class="ctl sm" id="btn-verify-rk" type="button">${esc(t("enc.btn_verify_rk"))}</button>`
+            : ""}
+        </div>
+      </div>
+
       <details class="settings-adv">
         <summary>Automatic updates &amp; sync history <span class="tx-sub">(${runs.length} recent)</span></summary>
         <div class="settings-adv-body stack" style="gap:14px">
@@ -3043,6 +3190,31 @@ function renderDevicesSettings() {
         ` : "")}
       </div>
 
+      <div class="card" data-no-i18n>
+        <div class="card-head">
+          <div>
+            <h2>${esc(t("enc.card_title"))}</h2>
+            <p class="tx-sub" style="margin:4px 0 0">${esc(state.vaultStatus?.db_encrypted ? t("enc.card_desc_on") : t("enc.card_desc_off"))}</p>
+          </div>
+          <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
+        </div>
+        <div class="tx-sub" style="margin-bottom:12px">
+          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
+          <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          ${!state.vaultStatus?.db_encrypted && auth.auth_configured
+            ? `<button class="ctl primary sm" id="btn-encrypt-db" type="button">${esc(t("enc.btn_encrypt"))}</button>`
+            : ""}
+          ${auth.auth_configured
+            ? `<button class="ctl sm" id="btn-rotate-rk" type="button">${esc(t("enc.btn_rotate_rk"))}</button>`
+            : ""}
+          ${state.vaultStatus?.has_recovery_key
+            ? `<button class="ctl sm" id="btn-verify-rk" type="button">${esc(t("enc.btn_verify_rk"))}</button>`
+            : ""}
+        </div>
+      </div>
+
       <details class="settings-adv">
         <summary>Advanced: port, encryption &amp; connecting to another host</summary>
         <div class="settings-adv-body stack" style="gap:16px">
@@ -3197,6 +3369,31 @@ function renderWorkspaceSettings() {
           <label class="ctl sm" for="bak-file" style="cursor:pointer">Restore from file…
             <input type="file" id="bak-file" accept=".fosbak,.json" hidden>
           </label>
+        </div>
+      </div>
+
+      <div class="card" data-no-i18n>
+        <div class="card-head">
+          <div>
+            <h2>${esc(t("enc.card_title"))}</h2>
+            <p class="tx-sub" style="margin:4px 0 0">${esc(state.vaultStatus?.db_encrypted ? t("enc.card_desc_on") : t("enc.card_desc_off"))}</p>
+          </div>
+          <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
+        </div>
+        <div class="tx-sub" style="margin-bottom:12px">
+          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
+          <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
+        </div>
+        <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
+          ${!state.vaultStatus?.db_encrypted && auth.auth_configured
+            ? `<button class="ctl primary sm" id="btn-encrypt-db" type="button">${esc(t("enc.btn_encrypt"))}</button>`
+            : ""}
+          ${auth.auth_configured
+            ? `<button class="ctl sm" id="btn-rotate-rk" type="button">${esc(t("enc.btn_rotate_rk"))}</button>`
+            : ""}
+          ${state.vaultStatus?.has_recovery_key
+            ? `<button class="ctl sm" id="btn-verify-rk" type="button">${esc(t("enc.btn_verify_rk"))}</button>`
+            : ""}
         </div>
       </div>
 
@@ -5604,6 +5801,142 @@ function bindEvents() {
       toast("Session revoked"); await loadAll();
     };
   });
+
+  const btnEncDb = document.getElementById("btn-encrypt-db");
+  if (btnEncDb) btnEncDb.onclick = () => openActionDialog(
+    t("enc.mig_title"),
+    t("enc.mig_sub"),
+    `<form id="f-enc-db" class="stack u-gap-10" data-no-i18n>
+      <label class="field">${esc(t("enc.mig_mode"))}
+        <select name="mode" id="enc-mode-sel">
+          <option value="password">${esc(t("enc.mig_mode_pw"))}</option>
+          <option value="managed">${esc(t("enc.mig_mode_mg"))}</option>
+        </select>
+      </label>
+      <label class="field" id="enc-pw-wrap">${esc(t("enc.mig_pw"))}<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="banner warn" style="font-size:12px">${esc(t("enc.rk_warn"))}</div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${esc(t("enc.mig_submit"))}</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      const ms = document.getElementById("enc-mode-sel");
+      const pwW = document.getElementById("enc-pw-wrap");
+      const pwInp = pwW.querySelector("input");
+      ms.onchange = () => {
+        const needPw = ms.value === "password";
+        pwW.hidden = !needPw;
+        pwInp.required = needPw;
+      };
+      document.getElementById("f-enc-db").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          const res = await api("/api/vault/encrypt-db", {
+            method: "POST",
+            body: JSON.stringify({
+              new_mode: ms.value,
+              password: ms.value === "password" ? e.target.password.value : null,
+            }),
+          });
+          openActionDialog(
+            t("enc.mig_done"),
+            `${res.counts?.transactions ?? 0} transactions · ${res.counts?.accounts ?? 0} accounts · ${res.counts?.portfolio_positions ?? 0} holdings`,
+            `<div class="stack u-gap-10" data-no-i18n>
+              <div class="banner warn" style="font-size:12px">${esc(t("enc.rk_warn"))}</div>
+              <div style="background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius);padding:12px">
+                <code style="display:block;font-size:12.5px;line-height:1.6;word-break:break-all;user-select:all">${esc(res.recovery_key)}</code>
+                <div class="tx-sub" style="margin-top:6px">${esc(t("enc.rk_fp"))}: <code>${esc(res.recovery_fingerprint)}</code></div>
+              </div>
+              ${res.backup_file ? `<div class="tx-sub">${esc(t("enc.mig_backup"))}: <code>${esc(res.backup_file)}</code></div>` : ""}
+              <div style="display:flex;gap:8px">
+                <button class="ctl sm" type="button" id="mig-rk-copy" style="flex:1">${esc(t("enc.rk_copy"))}</button>
+                <button class="ctl sm" type="button" id="mig-rk-dl" style="flex:1">${esc(t("enc.rk_dl"))}</button>
+              </div>
+              <button class="ctl primary" type="button" id="mig-rk-done">${esc(t("enc.mig_done_btn"))}</button>
+            </div>`,
+            () => {
+              document.getElementById("mig-rk-copy").onclick = async () => {
+                const ok = await copyTextSafe(res.recovery_key);
+                document.getElementById("mig-rk-copy").textContent = ok ? "Copied ✓" : "Select & copy";
+              };
+              document.getElementById("mig-rk-dl").onclick = () => {
+                downloadRecoveryKeyTxt(res.recovery_key, state.authStatus?.username, res.recovery_fingerprint);
+                document.getElementById("mig-rk-dl").textContent = "Downloaded ✓";
+              };
+              document.getElementById("mig-rk-done").onclick = async () => {
+                closeActionDialog();
+                toast(t("enc.mig_done"));
+                await loadAll();
+              };
+            },
+          );
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
+
+  const btnRotRk = document.getElementById("btn-rotate-rk");
+  if (btnRotRk) btnRotRk.onclick = async () => {
+    const ok = await openConfirmDialog(
+      t("enc.btn_rotate_rk"),
+      "Any previously saved Recovery Key will immediately stop working. Generate a brand-new offline Recovery Key?",
+      { confirmText: t("enc.btn_rotate_rk") },
+    );
+    if (!ok) return;
+    try {
+      const res = await api("/api/vault/recovery-key/rotate", { method: "POST" });
+      openActionDialog(
+        t("enc.rk_title"),
+        t("enc.rk_sub"),
+        `<div class="stack u-gap-10" data-no-i18n>
+          <div class="banner warn" style="font-size:12px">${esc(t("enc.rk_warn"))}</div>
+          <div style="background:var(--surface-2);border:1px solid var(--line);border-radius:var(--radius);padding:12px">
+            <code style="display:block;font-size:12.5px;line-height:1.6;word-break:break-all;user-select:all">${esc(res.recovery_key)}</code>
+            <div class="tx-sub" style="margin-top:6px">${esc(t("enc.rk_fp"))}: <code>${esc(res.recovery_fingerprint)}</code></div>
+          </div>
+          <div style="display:flex;gap:8px">
+            <button class="ctl sm" type="button" id="rot-rk-copy" style="flex:1">${esc(t("enc.rk_copy"))}</button>
+            <button class="ctl sm" type="button" id="rot-rk-dl" style="flex:1">${esc(t("enc.rk_dl"))}</button>
+          </div>
+          <button class="ctl primary" type="button" id="rot-rk-done">${esc(t("enc.mig_done_btn"))}</button>
+        </div>`,
+        () => {
+          document.getElementById("rot-rk-copy").onclick = async () => {
+            const c = await copyTextSafe(res.recovery_key);
+            document.getElementById("rot-rk-copy").textContent = c ? "Copied ✓" : "Select & copy";
+          };
+          document.getElementById("rot-rk-dl").onclick = () => {
+            downloadRecoveryKeyTxt(res.recovery_key, state.authStatus?.username, res.recovery_fingerprint);
+            document.getElementById("rot-rk-dl").textContent = "Downloaded ✓";
+          };
+          document.getElementById("rot-rk-done").onclick = async () => { closeActionDialog(); await loadAll(); };
+        },
+      );
+    } catch (err) { toast(err.message); }
+  };
+
+  const btnVerRk = document.getElementById("btn-verify-rk");
+  if (btnVerRk) btnVerRk.onclick = () => openActionDialog(
+    t("enc.btn_verify_rk"),
+    t("enc.rk_label"),
+    `<form id="f-ver-rk" class="stack u-gap-10" data-no-i18n>
+      <label class="field">${esc(t("enc.rk_label"))}<input name="recovery_key" autocomplete="off" placeholder="finora-rk-XXXX-..." required></label>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${esc(t("enc.btn_verify_rk"))}</button></div>
+    </form>`,
+    () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("f-ver-rk").onsubmit = async e => {
+        e.preventDefault();
+        try {
+          const res = await api("/api/vault/recovery-key/verify", {
+            method: "POST",
+            body: JSON.stringify({ recovery_key: e.target.recovery_key.value.trim() }),
+          });
+          toast(res.valid ? t("enc.verify_ok") : t("enc.verify_bad"));
+          if (res.valid) closeActionDialog();
+        } catch (err) { toast(err.message); }
+      };
+    },
+  );
 
   const alSel = document.getElementById("vault-autolock-sel");
   if (alSel) alSel.onchange = async () => {

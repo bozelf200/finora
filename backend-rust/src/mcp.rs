@@ -1,7 +1,8 @@
 use crate::crypto::{constant_time_eq, sha256_hex};
-use crate::db::open_connection;
+use crate::db::{open_connection, open_vault_connection};
 use crate::error::{AppError, AppResult};
-use crate::vault::load_vault_meta;
+use crate::vault::{keyring_to_dek_hex, load_vault_meta, unwrap_user_dek, VaultKeyCache};
+use crate::crypto::Keyring;
 use crate::wealth::{latest_fx_rate, record_net_worth_snapshot, wealth_dashboard};
 use axum::{
     extract::State,
@@ -102,6 +103,7 @@ pub struct McpServerManager {
     local_port: u16,
     settings: RwLock<McpSettings>,
     active: Mutex<Option<ActiveMcpHandle>>,
+    vault_ctx: RwLock<Option<(Keyring, VaultKeyCache)>>,
 }
 
 #[derive(Clone)]
@@ -532,6 +534,13 @@ impl McpServerManager {
             local_port,
             settings: RwLock::new(loaded),
             active: Mutex::new(None),
+            vault_ctx: RwLock::new(None),
+        }
+    }
+
+    pub fn attach_vault_context(&self, system_kr: Keyring, vault_cache: VaultKeyCache) {
+        if let Ok(mut g) = self.vault_ctx.write() {
+            *g = Some((system_kr, vault_cache));
         }
     }
 
@@ -547,9 +556,8 @@ impl McpServerManager {
         let port = active_ref.map(|a| a.port).unwrap_or(settings.port);
         let url = format!("http://127.0.0.1:{port}/mcp");
         let external_asset_count = self
-            .resolve_target_db(&settings)
+            .open_target_conn(&settings)
             .ok()
-            .and_then(|p| open_connection(&p).ok())
             .and_then(|c| c.query_row("SELECT COUNT(*) FROM external_assets", [], |r| r.get::<_, i64>(0)).ok())
             .unwrap_or(0);
         McpStatus {
@@ -595,7 +603,12 @@ impl McpServerManager {
         Ok(())
     }
 
-    fn resolve_target_db(&self, settings: &McpSettings) -> AppResult<PathBuf> {
+    fn open_target_conn(&self, settings: &McpSettings) -> AppResult<Connection> {
+        let (path, dek_hex) = self.resolve_target_db(settings)?;
+        open_vault_connection(&path, dek_hex.as_deref().map(|z| z.as_str()))
+    }
+
+    fn resolve_target_db(&self, settings: &McpSettings) -> AppResult<(PathBuf, Option<zeroize::Zeroizing<String>>)> {
         if let Some(uid) = settings.user_id {
             if let Ok(auth_conn) = open_connection(&self.auth_db_path) {
                 if let Some(meta) = load_vault_meta(&auth_conn, uid) {
@@ -605,14 +618,37 @@ impl McpServerManager {
                             "BYOK vaults cannot be read via MCP",
                         ));
                     }
-                    let path = PathBuf::from(meta.vault_path);
-                    if path.exists() {
-                        return Ok(path);
+                    let dek_opt = if let Ok(ctx) = self.vault_ctx.read() {
+                        if let Some((sys_kr, cache)) = ctx.as_ref() {
+                            cache
+                                .get(uid, meta.auto_lock_minutes)
+                                .or_else(|| {
+                                    if meta.kek_mode == "managed" {
+                                        unwrap_user_dek(&meta, sys_kr, None, None).ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .map(|kr| keyring_to_dek_hex(&kr))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if meta.db_encrypted && dek_opt.is_none() {
+                        return Err(AppError::new(
+                            StatusCode::LOCKED,
+                            "Encrypted vault is locked. Unlock Finora to use MCP.",
+                        ));
+                    }
+                    if meta.vault_path.exists() {
+                        return Ok((meta.vault_path, dek_opt));
                     }
                 }
             }
         }
-        Ok(self.auth_db_path.clone())
+        Ok((self.auth_db_path.clone(), None))
     }
 
     /// Starts, restarts, or stops the dedicated loopback-only MCP server (`127.0.0.1:<port>/mcp`).
@@ -887,25 +923,13 @@ async fn handle_mcp_post(
             if name.is_empty() {
                 return rpc_err(id, -32602, "Missing tool name");
             }
-            let db_path = match state.manager.resolve_target_db(&settings) {
-                Ok(p) => p,
-                Err(e) => {
-                    return rpc_ok(
-                        id,
-                        json!({
-                            "content": [{ "type": "text", "text": e.message }],
-                            "isError": true
-                        }),
-                    );
-                }
-            };
-            let conn = match open_connection(&db_path) {
+            let conn = match state.manager.open_target_conn(&settings) {
                 Ok(c) => c,
                 Err(e) => {
                     return rpc_ok(
                         id,
                         json!({
-                            "content": [{ "type": "text", "text": format!("Database error: {}", e.message) }],
+                            "content": [{ "type": "text", "text": e.message }],
                             "isError": true
                         }),
                     );

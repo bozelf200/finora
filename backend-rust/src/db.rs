@@ -1,7 +1,82 @@
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use rusqlite::{params, Connection};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+use zeroize::Zeroizing;
+
+const SQLITE_PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+pub const AUTH_ONLY_TABLES: &[&str] = &[
+    "users",
+    "auth_sessions",
+    "biometric_unlock_devices",
+    "auth_challenges",
+    "mfa_recovery_codes",
+    "user_vaults",
+];
+
+pub const FINANCIAL_TABLES: &[&str] = &[
+    "receivables",
+    "sync_conflicts",
+    "sync_peers",
+    "sync_meta",
+    "external_assets",
+    "savings_goal_entries",
+    "savings_goals",
+    "pending_bank_accounts",
+    "account_external_links",
+    "integration_settings",
+    "sync_runs",
+    "provider_sessions",
+    "rejected_refund_pairs",
+    "page_access_log",
+    "net_worth_history",
+    "investment_events",
+    "allocation_targets",
+    "asset_class_overrides",
+    "asset_classes",
+    "liabilities",
+    "portfolio_positions",
+    "cash_balance_snapshots",
+    "fx_rates",
+    "integration_credentials",
+    "user_settings",
+    "category_pattern_rules",
+    "merchant_category_rules",
+    "transaction_splits",
+    "transactions",
+    "events",
+    "categories",
+    "accounts",
+];
+
+/// Returns `true` if `path` exists, is non-empty, and does NOT begin with the plaintext SQLite header.
+pub fn is_sqlite_encrypted(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if meta.len() < 100 {
+        return false;
+    }
+    let Ok(mut f) = fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 16];
+    if f.read_exact(&mut header).is_err() {
+        return false;
+    }
+    &header != SQLITE_PLAIN_HEADER
+}
+
+/// Validates and normalizes a 64-character hex raw DEK for SQLCipher `PRAGMA key = "x'...'"`.
+fn validate_dek_hex(dek_hex: &str) -> AppResult<Zeroizing<String>> {
+    let clean = Zeroizing::new(dek_hex.trim().to_ascii_lowercase());
+    if clean.len() != 64 || !clean.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(AppError::internal("Invalid SQLCipher DEK format"));
+    }
+    Ok(clean)
+}
 
 pub const DEFAULT_CATEGORIES: &[(&str, &str, &str, i64, bool)] = &[
     ("housing", "Housing", "#132b52", 10, false),
@@ -21,7 +96,7 @@ pub const DEFAULT_CATEGORIES: &[(&str, &str, &str, i64, bool)] = &[
 pub fn open_connection(path: &Path) -> AppResult<Connection> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
-            .map_err(|e| crate::error::AppError::internal(format!("mkdir failed: {e}")))?;
+            .map_err(|e| AppError::internal(format!("mkdir failed: {e}")))?;
     }
     let conn = Connection::open(path)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
@@ -30,8 +105,136 @@ pub fn open_connection(path: &Path) -> AppResult<Connection> {
     Ok(conn)
 }
 
+/// Opens a SQLCipher-encrypted database using a raw 256-bit hex DEK (`PRAGMA key = "x'...'"`).
+/// Immediately verifies decryption by reading `sqlite_master`.
+pub fn open_encrypted_connection(path: &Path, dek_hex: &str) -> AppResult<Connection> {
+    let key = validate_dek_hex(dek_hex)?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| AppError::internal(format!("mkdir failed: {e}")))?;
+        harden_dir_permissions(parent);
+    }
+    let conn = Connection::open(path)?;
+    conn.pragma_update(None, "key", format!("x'{}'", key.as_str()))
+        .map_err(|e| AppError::internal(format!("SQLCipher key setup failed: {e}")))?;
+    conn.pragma_update(None, "cipher_memory_security", "ON")?;
+    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
+        .map_err(|_| AppError::unauthorized("Unable to decrypt vault database — invalid key"))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// Opens a user's vault DB transparently: uses SQLCipher when the file is encrypted (or `force_encrypt` is requested),
+/// or falls back to standard SQLite for legacy unmigrated vaults.
+pub fn open_vault_connection(path: &Path, dek_hex: Option<&str>) -> AppResult<Connection> {
+    if is_sqlite_encrypted(path) {
+        let key = dek_hex
+            .ok_or_else(|| AppError::unauthorized("Vault is locked. Unlock with your password or key."))?;
+        open_encrypted_connection(path, key)
+    } else {
+        open_connection(path)
+    }
+}
+
+/// Atomically exports a plaintext SQLite database into a brand-new SQLCipher-encrypted file.
+pub fn export_plaintext_to_sqlcipher(src_path: &Path, dst_path: &Path, dek_hex: &str) -> AppResult<()> {
+    let key = validate_dek_hex(dek_hex)?;
+    if let Some(parent) = dst_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| AppError::internal(format!("mkdir failed: {e}")))?;
+        harden_dir_permissions(parent);
+    }
+    if dst_path.exists() {
+        let _ = fs::remove_file(dst_path);
+    }
+    let src = open_connection(src_path)?;
+    let _ = src.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let dst_escaped = dst_path.to_string_lossy().replace('\'', "''");
+    let sql = format!(
+        "ATTACH DATABASE '{dst_escaped}' AS encrypted KEY \"x'{}'\";
+         SELECT sqlcipher_export('encrypted');
+         DETACH DATABASE encrypted;",
+        key.as_str()
+    );
+    src.execute_batch(&sql)
+        .map_err(|e| AppError::internal(format!("SQLCipher export failed: {e}")))?;
+    harden_db_permissions(dst_path);
+    Ok(())
+}
+
+/// Exports a SQLCipher-encrypted database to a temporary plaintext SQLite file (e.g. for portable `.fosbak` export).
+/// Caller MUST remove `dst_path` immediately after reading!
+pub fn export_sqlcipher_to_plaintext(src_path: &Path, dek_hex: &str, dst_path: &Path) -> AppResult<()> {
+    if dst_path.exists() {
+        let _ = fs::remove_file(dst_path);
+    }
+    let src = open_encrypted_connection(src_path, dek_hex)?;
+    let _ = src.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+    let dst_escaped = dst_path.to_string_lossy().replace('\'', "''");
+    let sql = format!(
+        "ATTACH DATABASE '{dst_escaped}' AS plaintext KEY '';
+         SELECT sqlcipher_export('plaintext');
+         DETACH DATABASE plaintext;"
+    );
+    src.execute_batch(&sql)
+        .map_err(|e| AppError::internal(format!("SQLCipher plaintext export failed: {e}")))?;
+    harden_db_permissions(dst_path);
+    Ok(())
+}
+
+/// Drops auth-only tables from an encrypted financial vault copy.
+pub fn drop_auth_tables(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    for tbl in AUTH_ONLY_TABLES {
+        let _ = conn.execute(&format!("DROP TABLE IF EXISTS {tbl}"), []);
+    }
+    conn.execute_batch("PRAGMA foreign_keys = ON; VACUUM;")?;
+    Ok(())
+}
+
+/// Drops financial tables from the auth index DB after verified migration into SQLCipher, then VACUUMs.
+pub fn scrub_financial_tables(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    for tbl in FINANCIAL_TABLES {
+        let _ = conn.execute(&format!("DROP TABLE IF EXISTS {tbl}"), []);
+    }
+    conn.execute_batch("PRAGMA foreign_keys = ON; VACUUM;")?;
+    Ok(())
+}
+
+/// Checks whether a plaintext DB already contains user financial data (used to prevent silent adoption on `users == 0`).
+pub fn has_existing_financial_data(path: &Path) -> bool {
+    let Ok(conn) = open_connection(path) else {
+        return false;
+    };
+    let tx_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))
+        .unwrap_or(0);
+    let acct_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM accounts", [], |r| r.get(0))
+        .unwrap_or(0);
+    let pos_cnt: i64 = conn
+        .query_row("SELECT COUNT(*) FROM portfolio_positions", [], |r| r.get(0))
+        .unwrap_or(0);
+    tx_cnt > 0 || acct_cnt > 0 || pos_cnt > 0
+}
+
+pub fn initialize_encrypted(path: &Path, dek_hex: &str) -> AppResult<()> {
+    let conn = open_encrypted_connection(path, dek_hex)?;
+    initialize_conn(&conn)?;
+    drop_auth_tables(&conn)?;
+    harden_db_permissions(path);
+    Ok(())
+}
+
 pub fn initialize(path: &Path) -> AppResult<()> {
     let conn = open_connection(path)?;
+    initialize_conn(&conn)
+}
+
+pub fn initialize_conn(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(
         r#"
         CREATE TABLE IF NOT EXISTS accounts (
@@ -471,6 +674,15 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         "ALTER TABLE user_settings ADD COLUMN backup_public_key TEXT NOT NULL DEFAULT ''",
         [],
     );
+    for ddl in [
+        "ALTER TABLE user_vaults ADD COLUMN db_encrypted INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE user_vaults ADD COLUMN recovery_wrapped_dek TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_vaults ADD COLUMN recovery_salt TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_vaults ADD COLUMN recovery_fingerprint TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE user_vaults ADD COLUMN recovery_created_at TEXT NOT NULL DEFAULT ''",
+    ] {
+        let _ = conn.execute(ddl, []);
+    }
     let _ = conn.execute(
         "ALTER TABLE auth_sessions ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
         [],
@@ -621,6 +833,16 @@ pub fn stable_slug(value: &str, fallback_prefix: &str) -> String {
 }
 
 /// Set restrictive permissions on SQLite database file (0600 on Unix).
+pub fn harden_dir_permissions(dir: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if dir.is_dir() {
+            let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
 pub fn harden_db_permissions(path: &Path) {
     #[cfg(unix)]
     {

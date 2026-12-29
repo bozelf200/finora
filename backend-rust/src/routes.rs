@@ -17,7 +17,7 @@ use crate::crypto::{
     BACKUP_PUB_PREFIX,
 };
 use crate::csv_import::{commit_csv, preview_csv};
-use crate::db::{normalize_key, open_connection, stable_slug};
+use crate::db::{has_existing_financial_data, normalize_key, open_connection, open_vault_connection, stable_slug};
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
@@ -31,7 +31,9 @@ use crate::rules::{count_pattern_hits, is_statistically_recurring, match_categor
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
 use crate::trip_report::generate_trip_pdf;
 use crate::vault::{
-    load_vault_meta, provision_user_vault, rotate_user_kek, unwrap_user_dek, VaultKeyCache,
+    keyring_to_dek_hex, load_vault_meta, migrate_vault_to_sqlcipher, provision_user_vault,
+    rotate_recovery_key, rotate_user_kek, unwrap_dek_with_recovery, unwrap_user_dek,
+    verify_recovery_key, VaultKeyCache,
 };
 use crate::wealth::{
     compute_yearly_tax_summary, fetch_ecb_xml, record_net_worth_snapshot, store_ecb_xml,
@@ -55,7 +57,7 @@ use std::sync::Arc;
 use tower_http::limit::RequestBodyLimitLayer;
 
 tokio::task_local! {
-    static ACTIVE_VAULT: (PathBuf, Keyring);
+    static ACTIVE_VAULT: (PathBuf, Keyring, bool);
 }
 
 #[derive(Clone)]
@@ -75,12 +77,27 @@ impl AppState {
         open_connection(&self.config.database_path)
     }
 
-    /// Opens the currently authenticated user's isolated SQLite vault (or primary DB in pre-auth local mode).
+    /// Opens the currently authenticated user's isolated SQLite vault (SQLCipher AES-256 when encrypted).
     fn conn(&self) -> AppResult<Connection> {
-        let path = ACTIVE_VAULT
-            .try_with(|v| v.0.clone())
-            .unwrap_or_else(|_| self.config.database_path.clone());
-        open_connection(&path)
+        let res = ACTIVE_VAULT.try_with(|v| (v.0.clone(), v.1.clone(), v.2));
+        match res {
+            Ok((path, kr, enc)) => {
+                if enc {
+                    let dek_hex = keyring_to_dek_hex(&kr);
+                    open_vault_connection(&path, Some(&dek_hex))
+                } else {
+                    open_vault_connection(&path, None)
+                }
+            }
+            Err(_) => open_connection(&self.config.database_path),
+        }
+    }
+
+    fn active_dek_hex(&self) -> Option<zeroize::Zeroizing<String>> {
+        ACTIVE_VAULT
+            .try_with(|v| if v.2 { Some(keyring_to_dek_hex(&v.1)) } else { None })
+            .ok()
+            .flatten()
     }
 
     fn active_keyring(&self) -> Keyring {
@@ -210,6 +227,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/auth/register", post(auth_register))
         .route("/auth/login", post(auth_login))
         .route("/auth/login/mfa", post(auth_login_mfa))
+        .route("/auth/reset-with-recovery", post(auth_reset_with_recovery))
         .route("/auth/logout", post(auth_logout))
         .route("/auth/lock", post(auth_screen_lock))
         .route("/auth/unlock", post(auth_screen_unlock))
@@ -228,6 +246,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/vault/unlock", post(vault_unlock))
         .route("/vault/lock", post(vault_lock))
         .route("/vault/rotate-kek", post(vault_rotate_kek))
+        .route("/vault/encrypt-db", post(vault_encrypt_db))
+        .route("/vault/recovery-key/rotate", post(vault_rotate_recovery_key))
+        .route("/vault/recovery-key/verify", post(vault_verify_recovery_key))
         .route("/vault/settings", put(vault_update_settings))
         .route_layer(middleware::from_fn_with_state(state.clone(), optional_auth_middleware));
 
@@ -457,6 +478,7 @@ fn is_public_api_path(path: &str) -> bool {
             | "/api/auth/register"
             | "/api/auth/login"
             | "/api/auth/login/mfa"
+            | "/api/auth/reset-with-recovery"
             | "/api/auth/logout"
             | "/health"
             | "/auth/status"
@@ -464,6 +486,7 @@ fn is_public_api_path(path: &str) -> bool {
             | "/auth/register"
             | "/auth/login"
             | "/auth/login/mfa"
+            | "/auth/reset-with-recovery"
             | "/auth/logout"
     )
 }
@@ -534,8 +557,9 @@ async fn optional_auth_middleware(
                             });
                         if let Some(dek_kr) = maybe_dek {
                             let vault_path = meta.vault_path.clone();
+                            let db_enc = meta.db_encrypted;
                             return ACTIVE_VAULT
-                                .scope((vault_path, dek_kr), next.run(req))
+                                .scope((vault_path, dek_kr, db_enc), next.run(req))
                                 .await;
                         }
                         if is_vault_control_path(&req_path) || req_path.starts_with("/api/auth/") || req_path.starts_with("/auth/") {
@@ -640,6 +664,7 @@ async fn auth_status(
     let conn = state.auth_conn()?;
     let configured = user_count(&conn) > 0;
     if !configured {
+        let legacy_data = has_existing_financial_data(&state.config.database_path);
         return Ok(Json(json!({
             "auth_configured": false,
             "authenticated": true,
@@ -649,19 +674,29 @@ async fn auth_status(
             "api_token_lock": state.config.api_token.is_some(),
             "vault_locked": false,
             "kek_mode": "managed",
+            "db_encrypted": false,
+            "has_recovery_key": false,
+            "legacy_unlinked_data": legacy_data,
         })));
     }
     match current_authenticated_user(&state, &headers) {
         Ok((u, tok)) => {
             let screen_locked = tok.as_deref().map(|t| is_session_locked(&conn, t)).unwrap_or(false);
             let meta = load_vault_meta(&conn, u.id);
-            let (vault_locked, kek_mode, auto_lock_minutes) = match &meta {
+            let (vault_locked, kek_mode, auto_lock_minutes, db_encrypted, has_rk, rk_fp) = match &meta {
                 Some(m) => {
                     let unlocked = m.kek_mode == "managed"
                         || state.vault_cache.get(u.id, m.auto_lock_minutes).is_some();
-                    (!unlocked, m.kek_mode.clone(), m.auto_lock_minutes)
+                    (
+                        !unlocked,
+                        m.kek_mode.clone(),
+                        m.auto_lock_minutes,
+                        m.db_encrypted,
+                        !m.recovery_wrapped_dek.is_empty(),
+                        m.recovery_fingerprint.clone(),
+                    )
                 }
-                None => (false, "managed".to_string(), 0),
+                None => (false, "managed".to_string(), 0, false, false, String::new()),
             };
             Ok(Json(json!({
                 "auth_configured": true,
@@ -674,6 +709,9 @@ async fn auth_status(
                 "vault_locked": vault_locked,
                 "kek_mode": kek_mode,
                 "auto_lock_minutes": auto_lock_minutes,
+                "db_encrypted": db_encrypted,
+                "has_recovery_key": has_rk,
+                "recovery_fingerprint": rk_fp,
             })))
         }
         Err(_) => Ok(Json(json!({
@@ -722,7 +760,7 @@ async fn create_user_and_vault(state: &AppState, p: AuthCredsInput, require_empt
     let uid = conn.last_insert_rowid();
     let mode = p.kek_mode.as_deref().unwrap_or("managed");
     let is_first = existing == 0;
-    let (_meta, dek_kr) = match provision_user_vault(
+    let (meta, dek_kr, recovery_key) = match provision_user_vault(
         &conn,
         &state.config.database_path,
         &state.keyring,
@@ -740,7 +778,21 @@ async fn create_user_and_vault(state: &AppState, p: AuthCredsInput, require_empt
     };
     state.vault_cache.store(uid, dek_kr);
     let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("primary"))?;
-    Ok(session_json_response(&username, false, token, state.is_tls_listener))
+    let mut res = Json(json!({
+        "authenticated": true,
+        "username": username,
+        "mfa_enabled": false,
+        "session_token": token,
+        "db_encrypted": meta.db_encrypted,
+        "recovery_key": recovery_key,
+        "recovery_fingerprint": meta.recovery_fingerprint,
+    }))
+    .into_response();
+    res.headers_mut().insert(
+        header::SET_COOKIE,
+        build_session_cookie(&token, 14 * 86400, state.is_tls_listener),
+    );
+    Ok(res)
 }
 
 async fn auth_setup(State(state): State<Arc<AppState>>, Json(p): Json<AuthCredsInput>) -> AppResult<Response> {
@@ -1212,6 +1264,7 @@ async fn vault_status(
     };
     let unlocked = meta.kek_mode == "managed" || state.vault_cache.get(user.id, meta.auto_lock_minutes).is_some();
     let sz = std::fs::metadata(&meta.vault_path).map(|m| m.len()).unwrap_or(0);
+    let auth_has_fin = has_existing_financial_data(&state.config.database_path);
     Ok(Json(json!({
         "vault_file": meta.vault_path.file_name().and_then(|n| n.to_str()).unwrap_or("vault.sqlite"),
         "kek_mode": meta.kek_mode,
@@ -1219,6 +1272,11 @@ async fn vault_status(
         "unlocked": unlocked,
         "auto_lock_minutes": meta.auto_lock_minutes,
         "vault_bytes": sz,
+        "db_encrypted": meta.db_encrypted,
+        "has_recovery_key": !meta.recovery_wrapped_dek.is_empty(),
+        "recovery_fingerprint": meta.recovery_fingerprint,
+        "recovery_created_at": meta.recovery_created_at,
+        "auth_db_has_financial_data": auth_has_fin,
     })))
 }
 
@@ -1297,6 +1355,178 @@ async fn vault_rotate_kek(
     )?;
     state.vault_cache.store(user.id, unlocked);
     Ok(Json(json!({ "rotated": true, "kek_mode": mode, "dek_fingerprint": meta.dek_fingerprint })))
+}
+
+#[derive(Deserialize)]
+struct ResetWithRecoveryInput {
+    username: String,
+    recovery_key: String,
+    new_password: String,
+    device_label: Option<String>,
+}
+
+async fn auth_reset_with_recovery(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<ResetWithRecoveryInput>,
+) -> AppResult<Response> {
+    let username = p.username.trim().to_lowercase();
+    if p.new_password.len() < 8 {
+        return Err(AppError::bad_request("New password must be at least 8 characters"));
+    }
+    let conn = state.auth_conn()?;
+    let (uid, db_user, mfa_enabled): (i64, String, i64) = conn
+        .query_row(
+            "SELECT id, username, mfa_enabled FROM users WHERE lower(username) = ?1",
+            [&username],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|_| AppError::unauthorized("Invalid username or recovery key"))?;
+    check_lockout(&conn, uid)?;
+    let meta = load_vault_meta(&conn, uid)
+        .ok_or_else(|| AppError::bad_request("No offline recovery key is configured for this account"))?;
+    let unlocked_dek = match unwrap_dek_with_recovery(&meta, &p.recovery_key) {
+        Ok(kr) => kr,
+        Err(_) => {
+            record_failed_attempt(&conn, uid);
+            return Err(AppError::unauthorized("Invalid username or recovery key"));
+        }
+    };
+    clear_failed_attempts(&conn, uid);
+
+    let new_hash = hash_password(&p.new_password)?;
+    conn.execute(
+        "UPDATE users SET password_hash = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+        params![new_hash, uid],
+    )?;
+    if meta.kek_mode == "password" {
+        rotate_user_kek(
+            &conn,
+            &meta,
+            &unlocked_dek,
+            &state.keyring,
+            "password",
+            Some(&p.new_password),
+            None,
+        )?;
+    }
+    revoke_other_sessions(&conn, uid, None);
+    state.vault_cache.store(uid, unlocked_dek);
+    let token = create_session(&conn, uid, p.device_label.as_deref().unwrap_or("recovery"))?;
+    Ok(session_json_response(&db_user, mfa_enabled != 0, token, state.is_tls_listener))
+}
+
+#[derive(Deserialize)]
+struct EncryptDbInput {
+    new_mode: Option<String>,
+    password: Option<String>,
+    byok_key: Option<String>,
+}
+
+async fn vault_encrypt_db(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<EncryptDbInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    let meta = load_vault_meta(&auth_conn, user.id)
+        .ok_or_else(|| AppError::bad_request("Vault metadata not found"))?;
+    let unlocked = state
+        .vault_cache
+        .get(user.id, meta.auto_lock_minutes)
+        .or_else(|| {
+            if meta.kek_mode == "managed" {
+                unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| AppError::unauthorized("Unlock your vault before encrypting the database"))?;
+
+    let target_mode = p.new_mode.as_deref().unwrap_or(&meta.kek_mode);
+    // Verify current password when switching to/confirming password mode
+    if target_mode == "password" {
+        let pw = p.password.as_deref().unwrap_or("");
+        let hash: String = auth_conn
+            .query_row("SELECT password_hash FROM users WHERE id = ?1", [user.id], |r| r.get(0))?;
+        if !verify_password(pw, &hash) {
+            return Err(AppError::unauthorized("Current password is incorrect"));
+        }
+    }
+
+    let (report, dek_out) = migrate_vault_to_sqlcipher(
+        &auth_conn,
+        &state.config.database_path,
+        &meta,
+        &unlocked,
+        &state.keyring,
+        Some(target_mode),
+        p.password.as_deref(),
+        p.byok_key.as_deref(),
+    )?;
+    state.vault_cache.store(user.id, dek_out);
+    Ok(Json(json!({
+        "db_encrypted": true,
+        "vault_file": report.vault_path.file_name().and_then(|n| n.to_str()).unwrap_or("vault.sqlite"),
+        "kek_mode": report.kek_mode,
+        "dek_fingerprint": report.dek_fingerprint,
+        "recovery_key": report.recovery_key,
+        "recovery_fingerprint": report.recovery_fingerprint,
+        "backup_file": report.backup_path.and_then(|b| b.file_name().and_then(|n| n.to_str()).map(|s| s.to_string())),
+        "counts": {
+            "accounts": report.accounts,
+            "transactions": report.transactions,
+            "categories": report.categories,
+            "portfolio_positions": report.portfolio_positions,
+        }
+    })))
+}
+
+async fn vault_rotate_recovery_key(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    let meta = load_vault_meta(&auth_conn, user.id)
+        .ok_or_else(|| AppError::bad_request("Vault metadata not found"))?;
+    let unlocked = state
+        .vault_cache
+        .get(user.id, meta.auto_lock_minutes)
+        .or_else(|| {
+            if meta.kek_mode == "managed" {
+                unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| AppError::unauthorized("Unlock your vault before rotating your recovery key"))?;
+    let (rk, fp) = rotate_recovery_key(&auth_conn, &meta, &unlocked)?;
+    Ok(Json(json!({
+        "recovery_key": rk,
+        "recovery_fingerprint": fp,
+    })))
+}
+
+#[derive(Deserialize)]
+struct VerifyRecoveryInput {
+    recovery_key: String,
+}
+
+async fn vault_verify_recovery_key(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Json(p): Json<VerifyRecoveryInput>,
+) -> AppResult<Json<Value>> {
+    let (user, _) = current_authenticated_user(&state, &headers)?;
+    let auth_conn = state.auth_conn()?;
+    let meta = load_vault_meta(&auth_conn, user.id)
+        .ok_or_else(|| AppError::bad_request("Vault metadata not found"))?;
+    let valid = verify_recovery_key(&meta, &p.recovery_key);
+    Ok(Json(json!({
+        "valid": valid,
+        "recovery_fingerprint": meta.recovery_fingerprint,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -4815,9 +5045,9 @@ async fn backup_export(
                 "No backup public key configured. Generate or paste an X25519 public key first.",
             ));
         }
-        export_encrypted_backup_asymmetric(&state.active_db_path(), &pub_key, &dek_fp)?
+        export_encrypted_backup_asymmetric(&state.active_db_path(), state.active_dek_hex().as_deref().map(|z| z.as_str()), &pub_key, &dek_fp)?
     } else {
-        export_encrypted_backup(&state.active_db_path(), &p.passphrase, &dek_fp)?
+        export_encrypted_backup(&state.active_db_path(), state.active_dek_hex().as_deref().map(|z| z.as_str()), &p.passphrase, &dek_fp)?
     };
     Ok(Json(env))
 }
@@ -4865,6 +5095,7 @@ async fn backup_restore(
 ) -> AppResult<Json<Value>> {
     let (accts, txs) = restore_encrypted_backup(
         &state.active_db_path(),
+        state.active_dek_hex().as_deref().map(|z| z.as_str()),
         &p.envelope,
         p.passphrase.as_deref(),
         p.private_key.as_deref(),

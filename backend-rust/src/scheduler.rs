@@ -1,9 +1,10 @@
-use crate::db::open_connection;
+use crate::db::{open_connection, open_vault_connection};
 use crate::integrations::{
     eb_fetch_balances, eb_fetch_transactions, fetch_etoro_portfolio, load_enable_banking_creds,
     load_etoro_creds, replace_etoro_positions, store_eb_balance, store_eb_transactions,
 };
 use crate::routes::AppState;
+use crate::vault::{keyring_to_dek_hex, load_vault_meta, unwrap_user_dek};
 use crate::wealth::{fetch_ecb_xml, record_net_worth_snapshot, store_ecb_xml};
 use chrono::{DateTime, Duration, Utc};
 use rusqlite::{params, Connection};
@@ -87,10 +88,38 @@ fn is_due(conn: &Connection, provider: &str) -> Option<i64> {
     Some(lookback)
 }
 
+/// Resolves the target vault connection & keyring for background sync jobs.
+/// For SQLCipher-encrypted vaults in `password` / `byok` mode, returns `None` while locked (true zero-trust).
+fn open_scheduler_vault(state: &Arc<AppState>) -> Option<(rusqlite::Connection, crate::crypto::Keyring)> {
+    let auth_conn = open_connection(&state.config.database_path).ok()?;
+    let uid_opt: Option<i64> = auth_conn
+        .query_row("SELECT user_id FROM user_vaults ORDER BY user_id ASC LIMIT 1", [], |r| r.get(0))
+        .ok();
+    if let Some(uid) = uid_opt {
+        if let Some(meta) = load_vault_meta(&auth_conn, uid) {
+            let kr = state.vault_cache.get(uid, meta.auto_lock_minutes).or_else(|| {
+                if meta.kek_mode == "managed" {
+                    unwrap_user_dek(&meta, &state.keyring, None, None).ok()
+                } else {
+                    None
+                }
+            })?;
+            let dek_hex = keyring_to_dek_hex(&kr);
+            let conn = open_vault_connection(&meta.vault_path, Some(&dek_hex)).ok()?;
+            return Some((conn, kr));
+        }
+    }
+    if crate::db::has_existing_financial_data(&state.config.database_path) {
+        let conn = open_connection(&state.config.database_path).ok()?;
+        return Some((conn, state.keyring.clone()));
+    }
+    None
+}
+
 /// Runs a single scheduler tick checking ECB FX, Enable Banking, and eToro independently.
 pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
-    let (ecb_due, eb_due, et_due) = match open_connection(&state.config.database_path) {
-        Ok(conn) => {
+    let (ecb_due, eb_due, et_due) = match open_scheduler_vault(state) {
+        Some((conn, _)) => {
             seed_default_integration_settings(&conn);
             (
                 is_due(&conn, "ecb_fx"),
@@ -98,13 +127,13 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
                 is_due(&conn, "etoro"),
             )
         }
-        Err(_) => return,
+        None => return,
     };
 
     if ecb_due.is_some() {
         match fetch_ecb_xml(&state.config.ecb_fx_url).await {
             Ok(xml) => {
-                if let Ok(conn) = open_connection(&state.config.database_path) {
+                if let Some((conn, _)) = open_scheduler_vault(state) {
                     if let Ok(n) = store_ecb_xml(&conn, &xml) {
                         let _ = conn.execute(
                             "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('ecb_fx', 'success', ?1, 'Scheduled FX refresh')",
@@ -118,8 +147,10 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
     }
 
     if let Some(lookback_days) = eb_due {
-        let eb_creds_and_accts = open_connection(&state.config.database_path).ok().and_then(|conn| {
-            let creds = load_enable_banking_creds(&conn, &state.keyring).ok()?;
+        let eb_creds_and_accts = open_scheduler_vault(state).and_then(|(conn, kr)| {
+            let creds = load_enable_banking_creds(&conn, &kr)
+                .or_else(|_| load_enable_banking_creds(&conn, &state.keyring))
+                .ok()?;
             let accts = crate::integrations::active_eb_sync_targets(&conn);
             if accts.is_empty() { None } else { Some((creds, accts)) }
         });
@@ -131,7 +162,7 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
             for (aid, uid, name) in accts {
                 if let Ok(txs) = eb_fetch_transactions(&creds, &uid, Some(&date_from)).await {
                     let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
-                    if let Ok(conn) = open_connection(&state.config.database_path) {
+                    if let Some((conn, _)) = open_scheduler_vault(state) {
                         if let Ok((ins, _)) = store_eb_transactions(&conn, &aid, &txs) {
                             ins_total += ins;
                         }
@@ -139,7 +170,7 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
                     }
                 }
             }
-            if let Ok(conn) = open_connection(&state.config.database_path) {
+            if let Some((conn, _)) = open_scheduler_vault(state) {
                 let _ = record_net_worth_snapshot(&conn, &Utc::now().format("%Y-%m-%d").to_string());
                 let _ = conn.execute(
                     "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('enablebanking', 'success', ?1, 'Scheduled bank sync')",
@@ -150,13 +181,15 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
     }
 
     if et_due.is_some() {
-        let creds = open_connection(&state.config.database_path)
-            .ok()
-            .and_then(|conn| load_etoro_creds(&conn, &state.keyring).ok());
+        let creds = open_scheduler_vault(state).and_then(|(conn, kr)| {
+            load_etoro_creds(&conn, &kr)
+                .or_else(|_| load_etoro_creds(&conn, &state.keyring))
+                .ok()
+        });
         if let Some(creds) = creds {
             match fetch_etoro_portfolio(&creds).await {
                 Ok(pos) => {
-                    if let Ok(conn) = open_connection(&state.config.database_path) {
+                    if let Some((conn, _)) = open_scheduler_vault(state) {
                         let _ = replace_etoro_positions(&conn, &pos);
                     }
                 }

@@ -74,11 +74,13 @@ pub async fn run_server(config: config::AppConfig) -> Result<(), String> {
 
     let lan_manager = Arc::new(lan::LanSyncManager::new(&config.database_path, config.port));
     let mcp_manager = Arc::new(mcp::McpServerManager::new(&config.database_path, config.port));
+    let vault_cache = vault::VaultKeyCache::default();
+    mcp_manager.attach_vault_context(keyring.clone(), vault_cache.clone());
     let is_lan_listener = !config.is_loopback_bind();
     let state = Arc::new(routes::AppState {
         config,
         keyring,
-        vault_cache: vault::VaultKeyCache::default(),
+        vault_cache,
         lan_manager: lan_manager.clone(),
         mcp_manager: mcp_manager.clone(),
         is_lan_listener,
