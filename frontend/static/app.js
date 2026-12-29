@@ -2864,16 +2864,86 @@ function render() {
   };
 }
 
+function openCashAccountModal() {
+  const baseCur = state.settings?.base_currency || "EUR";
+  openActionDialog(t("conn.cash_title"), t("conn.cash_sub"), `
+    <form id="f-new-cash-acct" class="stack" style="gap:10px" data-no-i18n>
+      <label class="field">${esc(t("tx.new_acct_name"))}<input name="name" required placeholder="${esc(t("tx.new_acct_ph"))}"></label>
+      <div class="grid-2">
+        <label class="field">${esc(t("tx.acct_type"))}
+          <select name="account_type">
+            <option value="cash" selected>${esc(t("tx.acct_cash"))}</option>
+            <option value="current">${esc(t("tx.acct_current"))}</option>
+            <option value="savings">${esc(t("tx.acct_savings"))}</option>
+          </select>
+        </label>
+        <label class="field">${esc(t("tx.currency"))}
+          <select name="currency">
+            ${["EUR", "USD", "GBP", "CNY", "CHF", "JPY"].map(c => `<option value="${c}" ${c === baseCur ? "selected" : ""}>${c}</option>`).join("")}
+          </select>
+        </label>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px">
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+        <button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button>
+      </div>
+    </form>`, () => {
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("f-new-cash-acct").onsubmit = async e => {
+      e.preventDefault();
+      const f = e.target;
+      try {
+        await api("/api/accounts", {
+          method: "POST",
+          body: JSON.stringify({
+            name: f.name.value.trim(),
+            account_type: f.account_type.value,
+            currency: f.currency.value,
+          }),
+        });
+        closeActionDialog();
+        toast(t("conn.cash_created"));
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
+}
+
+function goToConnectionsAdd() {
+  closeActionDialog();
+  state.page = "accounts";
+  render();
+  setTimeout(() => document.getElementById("btn-add-connection")?.click(), 0);
+}
+
 function openAddTxModal() {
   const allActive = (state.accountsList?.length ? state.accountsList : (state.dashboard?.accounts || []))
     .filter(a => a.is_active !== false);
   const manualAccts = allActive.filter(a => !a.provider || a.provider === "manual");
   const hidSynced = allActive.length > manualAccts.length;
+  const baseCur = state.settings?.base_currency || "EUR";
+
+  if (!manualAccts.length) {
+    openActionDialog(t("tx.add_title"), t("tx.add_sub"), `
+      <div class="stack" style="gap:12px" data-no-i18n>
+        <div class="guide-box">
+          <strong>${esc(t("tx.no_manual_title"))}</strong>
+          <p class="tx-sub" style="margin:4px 0 0">${esc(t("tx.no_manual_desc"))}</p>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px">
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button>
+          <button class="ctl primary" type="button" id="tx-go-conn">${esc(t("tx.go_connections"))}</button>
+        </div>
+      </div>`, () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      document.getElementById("tx-go-conn").onclick = goToConnectionsAdd;
+    });
+    return;
+  }
+
   const defaultAcctId = (state.account && state.account !== "all" && manualAccts.some(a => a.id === state.account))
     ? state.account
-    : (manualAccts[0]?.id || "__new__");
-  const baseCur = state.settings?.base_currency || "EUR";
-  const showNewInitially = defaultAcctId === "__new__";
+    : manualAccts[0].id;
 
   openActionDialog(t("tx.add_title"), t("tx.add_sub"), `
     <form id="f-add-tx" class="stack" style="gap:10px" data-no-i18n>
@@ -2887,60 +2957,35 @@ function openAddTxModal() {
         <label class="field">${esc(t("tx.account"))}
           <select name="acct_id" id="tx-acct-select">
             ${manualAccts.map(a => `<option value="${esc(a.id)}" ${a.id === defaultAcctId ? "selected" : ""}>${esc(a.name)} (${esc(a.currency || baseCur)})</option>`).join("")}
-            <option value="__new__" ${showNewInitially ? "selected" : ""}>${esc(t("tx.new_acct_opt"))}</option>
+            <option value="__connections__">${esc(t("tx.new_acct_conn_opt"))}</option>
           </select>
         </label>
         <label class="field">${esc(t("tx.category_auto"))}<select name="cat"><option value="">${esc(getLang() === "zh" ? "自动匹配规则" : (getLang() === "nl" ? "Automatische regels" : "Auto-match rules"))}</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
-      </div>
-      <div id="tx-new-acct-row" class="grid-3" style="${showNewInitially ? "" : "display:none;"}gap:8px;padding:10px;border-radius:9px;background:var(--bg);border:1px solid var(--line-soft)">
-        <label class="field" style="grid-column:span 1">${esc(t("tx.new_acct_name"))}<input name="new_acct_name" id="tx-new-acct-name" placeholder="${esc(t("tx.new_acct_ph"))}" ${showNewInitially ? "required" : ""}></label>
-        <label class="field">${esc(t("tx.acct_type"))}
-          <select name="new_acct_type">
-            <option value="cash" selected>${esc(t("tx.acct_cash"))}</option>
-            <option value="current">${esc(t("tx.acct_current"))}</option>
-            <option value="savings">${esc(t("tx.acct_savings"))}</option>
-          </select>
-        </label>
-        <label class="field">${esc(t("tx.currency"))}
-          <select name="new_acct_currency">
-            ${["EUR", "USD", "GBP", "CNY", "CHF", "JPY"].map(c => `<option value="${c}" ${c === baseCur ? "selected" : ""}>${c}</option>`).join("")}
-          </select>
-        </label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     const sel = document.getElementById("tx-acct-select");
-    const newRow = document.getElementById("tx-new-acct-row");
-    const newName = document.getElementById("tx-new-acct-name");
-    const syncNewVis = () => {
-      const isNew = sel.value === "__new__";
-      newRow.style.display = isNew ? "" : "none";
-      newName.required = isNew;
-      if (isNew) newName.focus();
+    sel.onchange = () => {
+      if (sel.value === "__connections__") goToConnectionsAdd();
     };
-    sel.onchange = syncNewVis;
     document.getElementById("f-add-tx").onsubmit = async e => {
       e.preventDefault();
       const f = e.target;
-      const isNew = sel.value === "__new__";
-      const payload = {
-        booked_at: f.date.value,
-        merchant_name: f.merchant.value,
-        amount: Number(f.amount.value),
-        category_id: f.cat.value || null,
-      };
-      if (isNew) {
-        payload.account_name = f.new_acct_name.value.trim();
-        payload.account_type = f.new_acct_type.value;
-        payload.currency = f.new_acct_currency.value;
-      } else {
-        payload.account_id = sel.value;
+      if (sel.value === "__connections__") {
+        goToConnectionsAdd();
+        return;
       }
       try {
         await api("/api/transactions", {
           method: "POST",
-          body: JSON.stringify(payload),
+          body: JSON.stringify({
+            account_id: sel.value,
+            booked_at: f.date.value,
+            merchant_name: f.merchant.value,
+            amount: Number(f.amount.value),
+            category_id: f.cat.value || null,
+          }),
         });
         closeActionDialog();
         state.month = f.date.value.slice(0, 7);
@@ -3774,12 +3819,17 @@ function bindEvents() {
         <strong>eToro portfolio (read-only)</strong>
         <div class="tx-sub">Sync stock, ETF, and crypto holdings</div>
       </button>
+      <button type="button" class="event-card" id="pick-conn-cash" style="text-align:left;padding:12px 14px" data-no-i18n>
+        <strong>${esc(t("conn.cash_title"))}</strong>
+        <div class="tx-sub">${esc(t("conn.cash_sub"))}</div>
+      </button>
       <button type="button" class="event-card" id="pick-conn-csv" style="text-align:left;padding:12px 14px">
         <strong>Upload CSV file (manual)</strong>
         <div class="tx-sub">Optional fallback if your bank isn't supported</div>
       </button>
     </div>`,
     () => {
+      document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
       document.getElementById("pick-conn-csv").onclick = openCsvModal;
       document.getElementById("pick-conn-eb").onclick = openEbModal;
       document.getElementById("pick-conn-et").onclick = openEtModal;

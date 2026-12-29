@@ -110,7 +110,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/transactions/:id", put(update_transaction).delete(delete_transaction))
         .route("/transactions/:id/splits", put(set_transaction_splits))
         // Accounts management
-        .route("/accounts", get(list_accounts))
+        .route("/accounts", get(list_accounts).post(create_account))
         .route("/accounts/:id", put(rename_account))
         .route("/accounts/:id/archive", post(archive_account))
         .route("/accounts/:id/sync", post(sync_single_account))
@@ -2591,6 +2591,63 @@ async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct CreateAccountInput {
+    name: String,
+    #[serde(default)]
+    account_type: Option<String>,
+    #[serde(default)]
+    currency: Option<String>,
+}
+
+async fn create_account(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CreateAccountInput>,
+) -> AppResult<(StatusCode, Json<Value>)> {
+    let name = p.name.trim();
+    if name.is_empty() {
+        return Err(AppError::bad_request("Account name is required"));
+    }
+    let slug = slugify(name);
+    if slug.is_empty() {
+        return Err(AppError::bad_request("Account name must contain letters or digits"));
+    }
+    let id = format!("manual-{slug}");
+    let account_type = p
+        .account_type
+        .as_deref()
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| matches!(s.as_str(), "cash" | "current" | "savings"))
+        .unwrap_or_else(|| "cash".into());
+    let currency = p
+        .currency
+        .as_deref()
+        .map(|s| s.trim().to_uppercase())
+        .filter(|s| s.len() == 3 && s.chars().all(|c| c.is_ascii_alphabetic()))
+        .unwrap_or_else(|| "EUR".into());
+
+    let conn = state.conn()?;
+    let now = crate::sync::now_rfc3339_ms();
+    let sync_id = uuid::Uuid::new_v4().to_string();
+    conn.execute(
+        "INSERT INTO accounts(id, sync_id, provider, external_id, name, currency, account_type, is_active, updated_at)
+         VALUES (?1, ?2, 'manual', ?1, ?3, ?4, ?5, 1, ?6)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, currency = excluded.currency, account_type = excluded.account_type, is_active = 1, updated_at = excluded.updated_at",
+        params![id, sync_id, name, currency, account_type, now],
+    )?;
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "id": id,
+            "name": name,
+            "provider": "manual",
+            "account_type": account_type,
+            "currency": currency,
+            "is_active": true,
+        })),
+    ))
 }
 
 #[derive(Deserialize)]
