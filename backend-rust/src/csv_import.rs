@@ -151,6 +151,8 @@ pub fn commit_csv(
             params![acct_id, r.external_id, r.booked_at, r.merchant_name, r.description, r.amount, r.currency, cat],
         )?;
         if inserted > 0 {
+            let new_tx_id = conn.last_insert_rowid();
+            let _ = crate::rules::apply_transfer_rules_to_tx(conn, new_tx_id);
             imported += 1;
         } else {
             skipped += 1;

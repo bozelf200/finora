@@ -8,7 +8,7 @@ use finance_os_server::{
     crypto::{Keyring, ENC_PREFIX},
     db,
     integrations::{has_cross_source_duplicate, store_eb_session_pending},
-    rules::{is_statistically_recurring, match_category},
+    rules::{self, is_statistically_recurring, match_category},
     routes::{compute_goal_pace, resolve_cycle_dates},
     scheduler::list_integration_settings,
     trip_report::generate_trip_pdf,
@@ -1244,4 +1244,74 @@ async fn receivables_split_loan_exclusion_and_repayment_link() {
     let recs_after: serde_json::Value = client.get(format!("{base}/api/receivables")).send().await.unwrap().json().await.unwrap();
     assert_eq!(recs_after["receivables"][0]["status"], "repaid");
     assert_eq!(recs_after["receivables"][0]["repaid_transaction_id"], repay_id);
+}
+
+#[test]
+fn generic_transfer_rules_mirror_and_conserve_balance() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("xfer.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    // Synced bank account + generic manual wallet account (zero bank hardcoding)
+    conn.execute(
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank-a', 'enablebanking', 'uid-a', 'Bank A', 'EUR')",
+        [],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('wallet-b', 'manual', 'w-b', 'Wallet B', 'EUR')",
+        [],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider) VALUES ('wallet-b', 'Wallet B', '2026-12-01', 100.0, 'EUR', 'manual')",
+        [],
+    ).unwrap();
+
+    // First transfer linked manually: -50 from Bank A -> +50 mirrored into Wallet B (balance 100 -> 150)
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id)
+         VALUES ('bank-a', 'tx-1', '2026-12-10', 'Wallet Topup', 'Card top-up', -50.0, 'EUR', 'other')",
+        [],
+    ).unwrap();
+    let tx1 = conn.last_insert_rowid();
+    let mid1 = rules::link_transfer_mirror(&conn, tx1, "wallet-b").unwrap();
+
+    let (is_t, link1): (i64, i64) = conn.query_row("SELECT is_transfer, linked_transfer_tx_id FROM transactions WHERE id = ?1", [tx1], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(is_t, 1);
+    assert_eq!(link1, mid1);
+
+    let (m_amt, m_t): (f64, i64) = conn.query_row("SELECT amount, is_transfer FROM transactions WHERE id = ?1", [mid1], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert!((m_amt - 50.0).abs() < 0.001);
+    assert_eq!(m_t, 1);
+
+    let bal1: f64 = conn.query_row("SELECT balance FROM cash_balance_snapshots WHERE account_name = 'Wallet B' ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert!((bal1 - 150.0).abs() < 0.001);
+
+    // Idempotent re-link does NOT double-count balance!
+    assert_eq!(rules::link_transfer_mirror(&conn, tx1, "wallet-b").unwrap(), mid1);
+    let bal_idem: f64 = conn.query_row("SELECT balance FROM cash_balance_snapshots WHERE account_name = 'Wallet B' ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert!((bal_idem - 150.0).abs() < 0.001);
+
+    // Save generic transfer rule -> auto-applies on future imports (balance 150 -> 175)
+    conn.execute(
+        "INSERT INTO transfer_rules(pattern, pattern_key, is_regex, target_account_id, is_enabled) VALUES ('Wallet Topup', 'wallet topup', 0, 'wallet-b', 1)",
+        [],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, amount, currency, category_id)
+         VALUES ('bank-a', 'tx-2', '2026-12-12', 'Wallet Topup', 'Second top-up', -25.0, 'EUR', 'other')",
+        [],
+    ).unwrap();
+    let tx2 = conn.last_insert_rowid();
+    assert!(rules::apply_transfer_rules_to_tx(&conn, tx2).unwrap());
+    let bal2: f64 = conn.query_row("SELECT balance FROM cash_balance_snapshots WHERE account_name = 'Wallet B' ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert!((bal2 - 175.0).abs() < 0.001);
+
+    // Unlink cleanly reverts mirror row & balance (175 -> 150)
+    rules::unlink_transfer_mirror(&conn, tx2).unwrap();
+    let bal3: f64 = conn.query_row("SELECT balance FROM cash_balance_snapshots WHERE account_name = 'Wallet B' ORDER BY id DESC LIMIT 1", [], |r| r.get(0)).unwrap();
+    assert!((bal3 - 150.0).abs() < 0.001);
+    let (is_t2, link2): (i64, Option<i64>) = conn.query_row("SELECT is_transfer, linked_transfer_tx_id FROM transactions WHERE id = ?1", [tx2], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+    assert_eq!(is_t2, 0);
+    assert!(link2.is_none());
 }

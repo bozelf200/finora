@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#132b52">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <title>Finora — Local-First Encrypted Ledger</title>
-  <script src="/theme-init.js?v=2.26.30"></script>
-  <link rel="stylesheet" href="/cobalt.css?v=2.26.30">
+  <script src="/theme-init.js?v=2.26.31"></script>
+  <link rel="stylesheet" href="/cobalt.css?v=2.26.31">
 </head>
 <body>
   <div id="auth-root" hidden></div>
@@ -35,6 +35,7 @@
       <label class="field"><span id="lbl-tx-trip">Trip or event</span><select id="tx-trip"></select><small id="tx-trip-hint" class="tx-sub"></small></label>
       <label class="switch"><input id="tx-rec" type="checkbox"> <span id="lbl-tx-rec">Track in monthly recurring floor</span></label>
       <div id="tx-refund-container" class="split-panel" style="display:none"></div>
+      <div id="tx-transfer-container" class="split-panel"></div>
       <div id="tx-split-container" class="split-panel"></div>
     </form>
     <div class="drawer-foot">
@@ -63,6 +64,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status"></div>
-  <script type="module" src="/app.js?v=2.26.30"></script>
+  <script type="module" src="/app.js?v=2.26.31"></script>
 </body>
 </html>

@@ -127,6 +127,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/transactions", get(list_transactions).post(create_transaction))
         .route("/transactions/:id", put(update_transaction).delete(delete_transaction))
         .route("/transactions/:id/splits", put(set_transaction_splits))
+        .route("/transactions/:id/link-transfer", post(link_transaction_transfer).delete(unlink_transaction_transfer))
+        .route("/transfer-rules", get(list_transfer_rules).post(create_transfer_rule))
+        .route("/transfer-rules/:id", put(update_transfer_rule).delete(delete_transfer_rule))
         // Accounts management
         .route("/accounts", get(list_accounts).post(create_account))
         .route("/accounts/:id", put(rename_account))
@@ -2595,10 +2598,13 @@ async fn list_transactions(
     let mut stmt = conn.prepare(
         "SELECT t.id, t.account_id, a.name, t.booked_at, t.merchant_name, t.description, t.note,
                 t.amount, t.currency, t.category_id, t.event_id, e.name, t.is_recurring,
-                t.is_transfer, t.refund_of_transaction_id
+                t.is_transfer, t.refund_of_transaction_id,
+                t.linked_transfer_tx_id, lt.account_id, la.name
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN events e ON e.id = t.event_id
+         LEFT JOIN transactions lt ON lt.id = t.linked_transfer_tx_id AND lt.deleted_at IS NULL
+         LEFT JOIN accounts la ON la.id = lt.account_id
          WHERE t.deleted_at IS NULL AND t.booked_at >= ?1 AND t.booked_at <= ?2
            AND (?3 IS NULL OR t.account_id = ?3)
            AND (?4 IS NULL OR coalesce(t.category_id, 'other') = ?4)
@@ -2624,6 +2630,9 @@ async fn list_transactions(
                 "is_recurring": r.get::<_, i64>(12)? != 0,
                 "is_transfer": r.get::<_, i64>(13)? != 0,
                 "refund_of_transaction_id": r.get::<_, Option<i64>>(14)?,
+                "linked_transfer_tx_id": r.get::<_, Option<i64>>(15)?,
+                "linked_transfer_account_id": r.get::<_, Option<String>>(16)?,
+                "linked_transfer_account_name": r.get::<_, Option<String>>(17)?,
                 "splits": splits_map.get(&id).cloned().unwrap_or_default(),
                 "repaid_receivables": repaid_by_tx.get(&id).cloned().unwrap_or_default(),
             }))
@@ -2832,6 +2841,8 @@ async fn delete_transaction(
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
+    // Revert any mirrored transfer & manual cash balance snapshot before deleting.
+    let _ = crate::rules::unlink_transfer_mirror(&conn, id);
     let now = crate::sync::now_rfc3339_ms();
     let dev_id = crate::sync::ensure_device_id(&conn)?;
     // Soft-delete tombstone so synced devices don't resurrect deleted transactions.
@@ -2840,6 +2851,222 @@ async fn delete_transaction(
         params![now, dev_id, id],
     )?;
     Ok(Json(json!({ "deleted": id, "deleted_at": now })))
+}
+
+/* ================= Generic User-Defined Transfer Rules & Mirroring ================= */
+
+async fn list_transfer_rules(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
+    let conn = state.conn()?;
+    let mut stmt = conn.prepare(
+        "SELECT r.id, r.pattern, r.is_regex, r.target_account_id, a.name, a.currency, r.is_enabled, r.created_at
+         FROM transfer_rules r
+         JOIN accounts a ON a.id = r.target_account_id
+         ORDER BY r.id DESC",
+    )?;
+    let rows: Vec<Value> = stmt
+        .query_map([], |r| {
+            let pat: String = r.get(1)?;
+            let is_re: bool = r.get::<_, i64>(2)? != 0;
+            Ok((
+                r.get::<_, i64>(0)?,
+                pat,
+                is_re,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)? != 0,
+                r.get::<_, String>(7)?,
+            ))
+        })?
+        .filter_map(|r| r.ok())
+        .map(|(id, pat, is_re, target_id, target_name, target_cur, enabled, created_at)| {
+            let hits = count_pattern_hits(&conn, &pat, is_re).unwrap_or(0);
+            json!({
+                "id": id,
+                "pattern": pat,
+                "is_regex": is_re,
+                "target_account_id": target_id,
+                "target_account_name": target_name,
+                "target_currency": target_cur,
+                "is_enabled": enabled,
+                "hit_count": hits,
+                "created_at": created_at,
+            })
+        })
+        .collect();
+    Ok(Json(rows))
+}
+
+#[derive(Deserialize)]
+struct CreateTransferRuleInput {
+    pattern: String,
+    #[serde(default)]
+    is_regex: bool,
+    target_account_id: String,
+    #[serde(default)]
+    apply_existing: bool,
+}
+
+async fn create_transfer_rule(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CreateTransferRuleInput>,
+) -> AppResult<Json<Value>> {
+    let pat = p.pattern.trim();
+    if pat.is_empty() {
+        return Err(AppError::bad_request("Pattern is required"));
+    }
+    if p.is_regex {
+        regex::Regex::new(&format!("(?i){pat}"))
+            .map_err(|e| AppError::bad_request(format!("Invalid regex: {e}")))?;
+    }
+    let conn = state.conn()?;
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(*) FROM accounts WHERE id = ?1", [&p.target_account_id], |r| r.get(0))
+        .unwrap_or(0);
+    if exists == 0 {
+        return Err(AppError::not_found("Target account not found"));
+    }
+    let key = normalize_key(pat);
+    conn.execute(
+        "INSERT INTO transfer_rules(pattern, pattern_key, is_regex, target_account_id, is_enabled)
+         VALUES (?1, ?2, ?3, ?4, 1)
+         ON CONFLICT(pattern_key) DO UPDATE SET
+           pattern = excluded.pattern,
+           is_regex = excluded.is_regex,
+           target_account_id = excluded.target_account_id,
+           is_enabled = 1",
+        params![pat, key, if p.is_regex { 1 } else { 0 }, p.target_account_id],
+    )?;
+    let rule_id: i64 = conn
+        .query_row("SELECT id FROM transfer_rules WHERE pattern_key = ?1", [&key], |r| r.get(0))?;
+
+    let mut applied = 0usize;
+    if p.apply_existing {
+        let candidates: Vec<i64> = conn
+            .prepare(
+                "SELECT id, account_id, external_id, merchant_name, description
+                 FROM transactions
+                 WHERE deleted_at IS NULL AND linked_transfer_tx_id IS NULL",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                ))
+            })?
+            .filter_map(|r| r.ok())
+            .filter(|(_, acct_id, ext_id, merch, desc)| {
+                if acct_id == &p.target_account_id || ext_id.starts_with("mirror-tx-") {
+                    return false;
+                }
+                let mk = normalize_key(merch);
+                let comb = format!("{mk} {}", normalize_key(desc));
+                crate::rules::pattern_matches(&mk, &comb, pat, p.is_regex)
+            })
+            .map(|(id, _, _, _, _)| id)
+            .collect();
+        for tid in candidates {
+            if crate::rules::link_transfer_mirror(&conn, tid, &p.target_account_id).is_ok() {
+                applied += 1;
+            }
+        }
+    }
+    Ok(Json(json!({ "id": rule_id, "applied_count": applied })))
+}
+
+#[derive(Deserialize)]
+struct ToggleTransferRuleInput {
+    is_enabled: bool,
+}
+
+async fn update_transfer_rule(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<ToggleTransferRuleInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let n = conn.execute(
+        "UPDATE transfer_rules SET is_enabled = ?1 WHERE id = ?2",
+        params![if p.is_enabled { 1 } else { 0 }, id],
+    )?;
+    if n == 0 {
+        return Err(AppError::not_found("Transfer rule not found"));
+    }
+    Ok(Json(json!({ "id": id, "is_enabled": p.is_enabled })))
+}
+
+async fn delete_transfer_rule(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    conn.execute("DELETE FROM transfer_rules WHERE id = ?1", [id])?;
+    Ok(Json(json!({ "deleted": id })))
+}
+
+#[derive(Deserialize)]
+struct LinkTransferInput {
+    target_account_id: String,
+    #[serde(default)]
+    save_rule: bool,
+    #[serde(default)]
+    pattern: Option<String>,
+    #[serde(default)]
+    is_regex: bool,
+}
+
+async fn link_transaction_transfer(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<LinkTransferInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let mirror_id = crate::rules::link_transfer_mirror(&conn, id, &p.target_account_id)?;
+    let mut rule_saved = false;
+    if p.save_rule {
+        let pat = p
+            .pattern
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| {
+                conn.query_row("SELECT merchant_name FROM transactions WHERE id = ?1", [id], |r| r.get::<_, String>(0))
+                    .unwrap_or_default()
+            });
+        if !pat.trim().is_empty() {
+            let key = normalize_key(&pat);
+            conn.execute(
+                "INSERT INTO transfer_rules(pattern, pattern_key, is_regex, target_account_id, is_enabled)
+                 VALUES (?1, ?2, ?3, ?4, 1)
+                 ON CONFLICT(pattern_key) DO UPDATE SET
+                   pattern = excluded.pattern,
+                   is_regex = excluded.is_regex,
+                   target_account_id = excluded.target_account_id,
+                   is_enabled = 1",
+                params![pat.trim(), key, if p.is_regex { 1 } else { 0 }, p.target_account_id],
+            )?;
+            rule_saved = true;
+        }
+    }
+    Ok(Json(json!({
+        "source_tx_id": id,
+        "mirror_tx_id": mirror_id,
+        "target_account_id": p.target_account_id,
+        "rule_saved": rule_saved,
+    })))
+}
+
+async fn unlink_transaction_transfer(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    crate::rules::unlink_transfer_mirror(&conn, id)?;
+    Ok(Json(json!({ "unlinked": id })))
 }
 
 #[derive(Deserialize)]

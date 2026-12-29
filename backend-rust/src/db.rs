@@ -44,6 +44,7 @@ pub const FINANCIAL_TABLES: &[&str] = &[
     "user_settings",
     "category_pattern_rules",
     "merchant_category_rules",
+    "transfer_rules",
     "transaction_splits",
     "transactions",
     "events",
@@ -320,6 +321,19 @@ pub fn initialize_conn(conn: &Connection) -> AppResult<()> {
             pattern_key TEXT NOT NULL UNIQUE,
             is_regex INTEGER NOT NULL DEFAULT 0,
             category_id TEXT NOT NULL REFERENCES categories(id),
+            is_enabled INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        -- Generic user-defined transfer rules (zero bank/merchant hardcoding).
+        -- When a synced/imported tx matches, marks it is_transfer=1 and mirrors an opposite-sign
+        -- entry into target_account_id (updating cash_balance_snapshots for manual/csv accounts).
+        CREATE TABLE IF NOT EXISTS transfer_rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pattern TEXT NOT NULL,
+            pattern_key TEXT NOT NULL UNIQUE,
+            is_regex INTEGER NOT NULL DEFAULT 0,
+            target_account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
             is_enabled INTEGER NOT NULL DEFAULT 1,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
@@ -693,6 +707,10 @@ pub fn initialize_conn(conn: &Connection) -> AppResult<()> {
     );
     let _ = conn.execute(
         "ALTER TABLE transaction_splits ADD COLUMN borrower_name TEXT NOT NULL DEFAULT ''",
+        [],
+    );
+    let _ = conn.execute(
+        "ALTER TABLE transactions ADD COLUMN linked_transfer_tx_id INTEGER REFERENCES transactions(id) ON DELETE SET NULL",
         [],
     );
     for table in crate::sync::SYNC_ENTITIES {

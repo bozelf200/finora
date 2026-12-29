@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.30";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.31";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -98,6 +98,7 @@ const state = {
   txData: { transactions: [], total: 0 },
   categories: [],
   rules: { merchant_rules: [], pattern_rules: [] },
+  transferRules: [],
   transfers: [],
   refunds: [],
   events: [],
@@ -1160,7 +1161,7 @@ async function loadAll() {
     }
 
     const [
-      health, security, dashboard, txData, analytics, categories, rules,
+      health, security, dashboard, txData, analytics, categories, rules, transferRules,
       transfers, refunds, events, goalsData, receivablesData, wealth, tax, mcpStatus, externalAssetsData, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
@@ -1171,6 +1172,7 @@ async function loadAll() {
       api(`/api/analytics?${anq}`).catch(() => null),
       api("/api/categories"),
       api("/api/rules"),
+      api("/api/transfer-rules").catch(() => []),
       api("/api/transfers/candidates"),
       api("/api/refunds/candidates"),
       api("/api/events"),
@@ -1193,7 +1195,7 @@ async function loadAll() {
     ]);
 
     Object.assign(state, {
-      health, security, dashboard, txData, analytics, categories, rules,
+      health, security, dashboard, txData, analytics, categories, rules, transferRules: Array.isArray(transferRules) ? transferRules : [],
       transfers, refunds, events, goalsData, receivablesData, wealth, tax, settings,
       externalAssetsData: externalAssetsData || { count: 0, account_count: 0, accounts: [], items: [] },
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
@@ -2863,6 +2865,26 @@ function renderCategorySettings() {
           </div>`}
         </div>
       </details>
+
+      <details class="settings-adv" ${(state.transferRules || []).length ? "open" : ""}>
+        <summary data-no-i18n>${esc(t("xfer.rules_title"))} <span class="tx-sub">(${(state.transferRules || []).length})</span></summary>
+        <div class="settings-adv-body" data-no-i18n>
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+            <p class="tx-sub" style="margin:0;flex:1;min-width:200px">${esc(t("xfer.rules_desc"))}</p>
+            <button class="ctl sm primary" type="button" id="btn-add-trule" style="flex:0 0 auto">${esc(t("xfer.add_rule"))}</button>
+          </div>
+          ${(state.transferRules || []).length ? (state.transferRules || []).map(r => `<div class="list-row u-gap-10" style="align-items:center;flex-wrap:wrap">
+            <label class="switch" style="flex:1;min-width:220px;margin:0">
+              <input type="checkbox" data-toggle-trule="${r.id}" ${r.is_enabled ? "checked" : ""}>
+              <span class="tx-sub" style="color:var(--ink)">${esc(t("xfer.when_contains"))} <strong>“${esc(r.pattern)}”</strong> ${r.is_regex ? `<span class="tag">regex</span>` : ""} → <span class="tag ok">${esc(r.target_account_name)}</span> <span class="tx-sub">(${esc(t("xfer.hits", { n: r.hit_count || 0 }))})</span></span>
+            </label>
+            <button class="icon-btn" data-del-trule="${r.id}" type="button" aria-label="Delete rule" style="font-size:16px">×</button>
+          </div>`).join("") : `<div class="guide-box" style="background:var(--card)">
+            <strong>${esc(t("xfer.rules_empty"))}</strong>
+            <p class="tx-sub" style="margin:3px 0 0">${esc(t("xfer.rules_example"))}</p>
+          </div>`}
+        </div>
+      </details>
     </div>
   `;
 }
@@ -3855,6 +3877,69 @@ function openTxDrawer(id) {
   document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
   document.getElementById("tx-trip").innerHTML = `<option value="">${esc(t("drawer.no_trip"))}</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
   document.getElementById("tx-rec").checked = !!tx.is_recurring;
+
+  const xferBox = document.getElementById("tx-transfer-container");
+  if (xferBox) {
+    const otherAccts = (state.accountsList || []).filter(a => a.is_active && a.id !== tx.account_id);
+    if (tx.linked_transfer_tx_id) {
+      xferBox.style.display = "";
+      xferBox.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap" data-no-i18n>
+          <strong style="font-size:12.5px;color:var(--good)">⇄ ${esc(t("xfer.linked_to", { acct: tx.linked_transfer_account_name || "Account" }))}</strong>
+          <button type="button" class="ctl sm ghost" id="tx-xfer-unlink">${esc(t("xfer.unlink"))}</button>
+        </div>`;
+      document.getElementById("tx-xfer-unlink").onclick = async () => {
+        try {
+          await api(`/api/transactions/${tx.id}/link-transfer`, { method: "DELETE" });
+          toast(t("xfer.unlinked_toast"));
+          await loadAll();
+          openTxDrawer(tx.id);
+        } catch (err) { toast(err.message); }
+      };
+    } else if (otherAccts.length) {
+      xferBox.style.display = "";
+      xferBox.innerHTML = `
+        <div class="stack" style="gap:8px" data-no-i18n>
+          <div>
+            <strong style="font-size:12.5px">${esc(t("xfer.drawer_title"))}</strong>
+            <div class="tx-sub" style="margin-top:2px">${esc(t("xfer.drawer_sub"))}</div>
+          </div>
+          <label class="field" style="gap:4px">${esc(t("xfer.target_label"))}
+            <select class="mini-select" id="tx-xfer-target" style="width:100%">
+              ${otherAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.provider)} · ${esc(a.currency)})</option>`).join("")}
+            </select>
+          </label>
+          <label class="switch" style="font-size:12px">
+            <input type="checkbox" id="tx-xfer-save-rule">
+            <span>${esc(t("xfer.save_rule"))}</span>
+          </label>
+          <input class="input" id="tx-xfer-pattern" value="${esc(tx.merchant_name)}" style="height:30px;padding:0 8px;display:none">
+          <div style="display:flex;justify-content:flex-end">
+            <button type="button" class="ctl sm primary" id="tx-xfer-link-btn">${esc(t("xfer.link_btn"))}</button>
+          </div>
+        </div>`;
+      const srCb = document.getElementById("tx-xfer-save-rule");
+      const patInp = document.getElementById("tx-xfer-pattern");
+      srCb.onchange = () => { patInp.style.display = srCb.checked ? "" : "none"; };
+      document.getElementById("tx-xfer-link-btn").onclick = async () => {
+        const target_account_id = document.getElementById("tx-xfer-target").value;
+        const save_rule = srCb.checked;
+        const pattern = save_rule ? patInp.value.trim() : "";
+        try {
+          await api(`/api/transactions/${tx.id}/link-transfer`, {
+            method: "POST",
+            body: JSON.stringify({ target_account_id, save_rule, pattern, is_regex: false }),
+          });
+          toast(save_rule ? t("xfer.rule_saved_toast") : t("xfer.linked_toast"));
+          await loadAll();
+          openTxDrawer(tx.id);
+        } catch (err) { toast(err.message); }
+      };
+    } else {
+      xferBox.style.display = "none";
+      xferBox.innerHTML = "";
+    }
+  }
 
   const refundBox = document.getElementById("tx-refund-container");
   if (tx.amount > 0) {
@@ -5992,6 +6077,67 @@ function bindEvents() {
   );
   document.querySelectorAll("[data-del-mrule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/merchant/${b.dataset.delMrule}`, { method: "DELETE" }); toast("Rule deleted"); await loadAll(); }; });
   document.querySelectorAll("[data-del-prule]").forEach(b => { b.onclick = async () => { await api(`/api/rules/pattern/${b.dataset.delPrule}`, { method: "DELETE" }); toast("Rule deleted"); await loadAll(); }; });
+  const btnAddTrule = document.getElementById("btn-add-trule");
+  if (btnAddTrule) btnAddTrule.onclick = () => {
+    const activeAccts = (state.accountsList || []).filter(a => a.is_active);
+    if (!activeAccts.length) return toast("Add an account first");
+    openActionDialog(
+      t("xfer.modal_title"),
+      t("xfer.modal_sub"),
+      `<form id="f-add-trule" class="stack u-gap-10" data-no-i18n>
+        <label class="field">${esc(t("xfer.pattern"))}<input name="pattern" required autofocus></label>
+        <label class="field">${esc(t("xfer.target_label"))}
+          <select name="target_account_id" required>
+            ${activeAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.provider)} · ${esc(a.currency)})</option>`).join("")}
+          </select>
+        </label>
+        <label class="switch"><input type="checkbox" name="is_regex"> ${esc(t("xfer.is_regex"))}</label>
+        <label class="switch"><input type="checkbox" name="apply_existing" checked> ${esc(t("xfer.apply_existing"))}</label>
+        <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("xfer.save"))}</button></div>
+      </form>`,
+      () => {
+        document.getElementById("ad-cancel").onclick = closeActionDialog;
+        document.getElementById("f-add-trule").onsubmit = async e => {
+          e.preventDefault();
+          const f = e.target;
+          try {
+            const res = await api("/api/transfer-rules", {
+              method: "POST",
+              body: JSON.stringify({
+                pattern: f.pattern.value.trim(),
+                target_account_id: f.target_account_id.value,
+                is_regex: f.is_regex.checked,
+                apply_existing: f.apply_existing.checked,
+              }),
+            });
+            closeActionDialog();
+            toast(res.applied_count ? `${t("xfer.rule_saved_toast")} (${res.applied_count})` : t("xfer.save"));
+            await loadAll();
+          } catch (err) { toast(err.message); }
+        };
+      },
+    );
+  };
+  document.querySelectorAll("[data-toggle-trule]").forEach(cb => {
+    cb.onchange = async () => {
+      try {
+        await api(`/api/transfer-rules/${cb.dataset.toggleTrule}`, {
+          method: "PUT",
+          body: JSON.stringify({ is_enabled: cb.checked }),
+        });
+        await loadAll();
+      } catch (err) { toast(err.message); render(); }
+    };
+  });
+  document.querySelectorAll("[data-del-trule]").forEach(btn => {
+    btn.onclick = async () => {
+      try {
+        await api(`/api/transfer-rules/${btn.dataset.delTrule}`, { method: "DELETE" });
+        toast("Rule removed");
+        await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
 
   const wsForm = document.getElementById("ws-settings-form");
   if (wsForm) wsForm.onsubmit = async e => {

@@ -527,7 +527,13 @@ pub fn store_eb_transactions(conn: &Connection, account_id: &str, rows: &[Value]
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?6, ?7, ?8)",
             params![account_id, external_id, booked_at, merchant, description, amount, currency, cat],
         )?;
-        if n > 0 { inserted += 1; } else { skipped += 1; }
+        if n > 0 {
+            let new_tx_id = conn.last_insert_rowid();
+            let _ = crate::rules::apply_transfer_rules_to_tx(conn, new_tx_id);
+            inserted += 1;
+        } else {
+            skipped += 1;
+        }
     }
     Ok((inserted, skipped))
 }
