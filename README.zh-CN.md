@@ -52,12 +52,13 @@
 
 - **默认关闭**：开启前 `17422` 端口完全不监听。
 - **Bearer Token 鉴权**：`mcp.json`（`0600`）仅保存 SHA-256 哈希，明文仅在开启或轮换时显示一次。
-- **12 个工具（3 级权限开关）**：
-  - *只读汇总（开启即用）：* `get_financial_summary`、`get_budget_status`、`get_savings_goals`、`get_wealth_overview`、`get_monthly_trends`、`list_categories`
+- **17 个工具（4 级权限开关）**：
+  - *只读汇总与使用指引（开启即用）：* `get_usage_guide`、`get_financial_summary`、`get_budget_status`、`get_savings_goals`、`get_wealth_overview`、`get_monthly_trends`、`list_categories`、`list_accounts`、`list_external_assets`
   - *交易明细（需开启「允许读取单条交易明细」，默认关）：* `list_transactions`、`list_uncategorized_transactions`
   - *归类与标记（需开启「允许归类交易与创建规则」，默认关）：* `categorize_transaction`、`categorize_transactions_batch`、`create_category_rule`、`update_transaction_flags`（支持 `is_recurring`、`is_transfer`、`category_id`、`note`）
+  - *外部资产（需开启「允许导入外部资产」，默认关）：* `import_external_assets`、`clear_external_assets` — 独立 `external_assets` 表（固定标记 `source = 'external'`），支持 `dry_run` 预览与一键清空
 
-任何 MCP 工具都不会暴露银行凭证、密码、备份私钥或 IBAN。
+任何 MCP 工具都不会暴露银行凭证、密码、备份私钥或 IBAN。接入 JSON、推荐调用流程与提示词模板见 [docs/mcp.md](docs/mcp.md)。
 
 ## Enable Banking 配置
 

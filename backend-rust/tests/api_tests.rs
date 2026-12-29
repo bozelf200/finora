@@ -538,6 +538,9 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
         .unwrap();
     let init_json: serde_json::Value = r_init.json().await.unwrap();
     assert_eq!(init_json["result"]["serverInfo"]["name"], "finora-mcp");
+    let instr = init_json["result"]["instructions"].as_str().unwrap();
+    assert!(instr.contains("get_usage_guide"));
+    assert!(instr.contains("list_accounts"));
 
     let r_list = client
         .post(&url)
@@ -553,6 +556,7 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
+    assert!(names.contains(&"get_usage_guide"));
     assert!(names.contains(&"get_financial_summary"));
     assert!(names.contains(&"get_savings_goals"));
     assert!(names.contains(&"list_accounts"));
@@ -561,6 +565,21 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
     assert!(!names.contains(&"categorize_transaction"));
     assert!(!names.contains(&"import_external_assets"));
     assert!(!names.contains(&"clear_external_assets"));
+
+    // 2a. get_usage_guide dynamically reflects active permissions
+    let r_guide = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": { "name": "get_usage_guide", "arguments": {} } }))
+        .send()
+        .await
+        .unwrap();
+    let guide_res: serde_json::Value = r_guide.json().await.unwrap();
+    assert_eq!(guide_res["result"]["isError"], false);
+    let guide_payload: serde_json::Value =
+        serde_json::from_str(guide_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(guide_payload["permissions"]["allow_external_assets"], false);
+    assert!(guide_payload["safety_rules"].as_array().unwrap().len() >= 3);
 
     // 2b. list_accounts exposes safe metadata only (zero IBANs / external_id / session_id)
     let r_accts = client

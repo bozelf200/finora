@@ -52,12 +52,13 @@ Schakel **Instellingen → MCP** in om een lokale **Model Context Protocol (JSON
 
 - **Standaard gesloten** — poort `17422` wordt pas geopend wanneer je deze inschakelt.
 - **Bearer-tokenauthenticatie** — alleen de SHA-256-hash wordt opgeslagen in `mcp.json` (`0600`); het token zelf wordt eenmalig getoond.
-- **12 tools verdeeld over 3 rechtenniveaus:**
-  - *Alleen-lezen samenvatting (altijd actief als MCP aan staat):* `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`
+- **17 tools verdeeld over 4 rechtenniveaus:**
+  - *Samenvatting & handleiding (altijd actief als MCP aan staat):* `get_usage_guide`, `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`, `list_accounts`, `list_external_assets`
   - *Individuele transacties (`Individuele transacties mogen lezen`, standaard UIT):* `list_transactions`, `list_uncategorized_transactions`
   - *Schrijfacties (`Transacties categoriseren & regels maken toestaan`, standaard UIT):* `categorize_transaction`, `categorize_transactions_batch`, `create_category_rule`, `update_transaction_flags` (`is_recurring`, `is_transfer`, `category_id`, `note`)
+  - *Externe bezittingen (`Externe bezittingen importeren toestaan`, standaard UIT):* `import_external_assets`, `clear_external_assets` — aparte `external_assets`-tabel met label `source = 'external'`, `dry_run`-voorbeeld en wissen in één klik
 
-Bankgegevens, wachtwoorden, back-upsleutels en IBAN's worden nooit door een MCP-tool blootgegeven.
+Bankgegevens, wachtwoorden, back-upsleutels en IBAN's worden nooit door een MCP-tool blootgegeven. Zie [docs/mcp.md](docs/mcp.md) voor client-JSON, workflows en promptvoorbeelden.
 
 ## Enable Banking instellen
 

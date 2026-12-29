@@ -2359,7 +2359,10 @@ function renderMcpSettings() {
             <summary>Client setup JSON (Claude / Cursor / MCP)</summary>
             <div style="margin-top:8px">
               <pre class="json-box" style="margin:0 0 8px">${esc(clientConfig)}</pre>
-              <button class="ctl sm" type="button" id="btn-mcp-copy-json">Copy JSON</button>
+              <div style="display:flex;gap:8px;flex-wrap:wrap">
+                <button class="ctl sm" type="button" id="btn-mcp-copy-json">Copy JSON</button>
+                <button class="ctl sm" type="button" id="btn-mcp-copy-prompt" data-no-i18n>${esc(t("mcp.copy_prompt"))}</button>
+              </div>
             </div>
           </details>
 
@@ -3680,6 +3683,12 @@ function bindEvents() {
     }, null, 2);
     const ok = await copyTextSafe(cfg);
     toast(ok ? "Client JSON copied" : "Copy failed");
+  };
+  const btnMcpCopyPrompt = document.getElementById("btn-mcp-copy-prompt");
+  if (btnMcpCopyPrompt) btnMcpCopyPrompt.onclick = async () => {
+    const url = state.mcpStatus?.url || `http://127.0.0.1:${state.mcpStatus?.port || 17422}/mcp`;
+    const ok = await copyTextSafe(t("mcp.prompt_text", { url }));
+    toast(ok ? t("mcp.prompt_copied") : "Copy failed");
   };
   const mcpPortForm = document.getElementById("mcp-port-form");
   if (mcpPortForm) mcpPortForm.onsubmit = async e => {

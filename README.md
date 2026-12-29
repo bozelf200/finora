@@ -52,12 +52,13 @@ Toggle **Settings → MCP** to expose a private, loopback-only **Model Context P
 
 - **Closed by default** — port `17422` is not opened until you enable it.
 - **Bearer token auth** — only the SHA-256 hash is persisted in `mcp.json` (`0600`); plaintext token is shown once on enable/rotate.
-- **12 tools across 3 permission tiers:**
-  - *Read-only summary (always on when MCP is enabled):* `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`
+- **17 tools across 4 permission tiers:**
+  - *Summary & guide (always on when MCP is enabled):* `get_usage_guide`, `get_financial_summary`, `get_budget_status`, `get_savings_goals`, `get_wealth_overview`, `get_monthly_trends`, `list_categories`, `list_accounts`, `list_external_assets`
   - *Individual transactions (`Allow reading individual transactions`, default OFF):* `list_transactions`, `list_uncategorized_transactions`
   - *Write actions (`Allow categorizing transactions & creating rules`, default OFF):* `categorize_transaction`, `categorize_transactions_batch`, `create_category_rule`, `update_transaction_flags` (`is_recurring`, `is_transfer`, `category_id`, `note`)
+  - *External assets (`Allow importing external assets`, default OFF):* `import_external_assets`, `clear_external_assets` — isolated `external_assets` table tagged `source = 'external'` with `dry_run` preview and one-click clear
 
-Credentials, passwords, backup keys, and IBANs are never exposed by any MCP tool.
+Credentials, passwords, backup keys, and IBANs are never exposed by any MCP tool. See [docs/mcp.md](docs/mcp.md) for client JSON configs, recommended workflows, and prompt templates.
 
 ## Enable Banking Setup
 

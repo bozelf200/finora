@@ -122,6 +122,15 @@ fn generate_mcp_token() -> (String, String, String) {
 pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_assets: bool) -> Vec<McpToolInfo> {
     vec![
         McpToolInfo {
+            name: "get_usage_guide".into(),
+            description: "Dynamic usage playbook tailored to currently enabled permissions: recommended workflows, anti-duplication rules, and safety constraints.".into(),
+            category: "Guide".into(),
+            requires_raw: false,
+            requires_write: false,
+            requires_external_assets: false,
+            active: true,
+        },
+        McpToolInfo {
             name: "get_financial_summary".into(),
             description: "Aggregated income, spending, trip spend, recurring floor, budget cap, categories, and net worth summary.".into(),
             category: "Summary".into(),
@@ -270,6 +279,11 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool, allow_external_ass
 
 fn tool_definitions_json(allow_raw: bool, allow_write: bool, allow_external_assets: bool) -> Vec<Value> {
     let mut defs = vec![
+        json!({
+            "name": "get_usage_guide",
+            "description": "Returns Finora's live usage playbook based on currently enabled permissions, including recommended step-by-step workflows for reading summaries, categorizing transactions, and safely importing external assets without duplicating native accounts.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
         json!({
             "name": "get_financial_summary",
             "description": "Returns an aggregated, privacy-safe financial summary (cashflow, budget cap, recurring floor, categories, and wealth totals). Never includes raw transactions, IBANs, or credentials.",
@@ -769,6 +783,7 @@ async fn handle_mcp_get(
             "allow_raw_transactions": settings.allow_raw_transactions,
             "allow_write": settings.allow_write,
             "allow_external_assets": settings.allow_external_assets,
+            "guide_tool": "get_usage_guide",
         })),
     )
         .into_response()
@@ -853,7 +868,7 @@ async fn handle_mcp_post(
                         "title": "财序 · Finora",
                         "version": env!("CARGO_PKG_VERSION"),
                     },
-                    "instructions": "Local-first personal finance ledger. Never ask for or output bank credentials. Respect the user's configured privacy toggles."
+                    "instructions": "Local-first personal finance ledger (Finora). Call get_usage_guide first if unsure which tools or workflows apply. Always call list_categories before categorizing transactions, and always call list_accounts first + run dry_run=true before import_external_assets so you never duplicate native bank/broker accounts. Never ask for or output bank credentials, IBANs, or backup keys."
                 }),
             )
         }
@@ -922,6 +937,7 @@ async fn handle_mcp_post(
 
 fn execute_tool(conn: &Connection, name: &str, args: &Value, settings: &McpSettings) -> AppResult<Value> {
     match name {
+        "get_usage_guide" => Ok(tool_usage_guide(settings)),
         "get_financial_summary" => tool_financial_summary(conn, args),
         "get_budget_status" => tool_budget_status(conn, args),
         "get_savings_goals" => tool_savings_goals(conn),
@@ -996,6 +1012,86 @@ fn execute_tool(conn: &Connection, name: &str, args: &Value, settings: &McpSetti
         }
         _ => Err(AppError::bad_request(format!("Unknown tool: {name}"))),
     }
+}
+
+fn tool_usage_guide(settings: &McpSettings) -> Value {
+    let mut workflows = vec![
+        json!({
+            "id": "analyze_finances",
+            "available": true,
+            "steps": [
+                "get_financial_summary (optional month: 'YYYY-MM')",
+                "get_budget_status / get_monthly_trends (months: 6 or 12)",
+                "get_savings_goals / get_wealth_overview"
+            ]
+        }),
+        json!({
+            "id": "inspect_accounts",
+            "available": true,
+            "steps": [
+                "list_accounts (returns safe metadata only: no IBANs, session IDs, or credentials)",
+                "list_external_assets (optional source_label filter)"
+            ]
+        }),
+    ];
+
+    if settings.allow_raw_transactions && settings.allow_write {
+        workflows.push(json!({
+            "id": "categorize_uncategorized",
+            "available": true,
+            "steps": [
+                "list_categories (use only active category IDs)",
+                "list_uncategorized_transactions (limit up to 100)",
+                "Group merchants and propose categories to the user for ambiguous items (transfers, loans, reimbursements, BNPL)",
+                "create_category_rule (exact/contains/regex, apply_existing: true only updates currently uncategorized rows)",
+                "categorize_transactions_batch (max 100) and update_transaction_flags (is_recurring, is_transfer, category_id, note)"
+            ]
+        }));
+    } else {
+        workflows.push(json!({
+            "id": "categorize_uncategorized",
+            "available": false,
+            "requires": "Enable 'Allow reading individual transactions' and/or 'Allow categorizing transactions & creating rules' in Finora Settings → MCP."
+        }));
+    }
+
+    if settings.allow_external_assets {
+        workflows.push(json!({
+            "id": "import_external_assets",
+            "available": true,
+            "steps": [
+                "1. Call list_accounts to inspect existing native bank & broker accounts (do NOT duplicate them).",
+                "2. Call import_external_assets with dry_run: true and a stable source_label (e.g. 'IBKR', 'ColdWallet') and unique external_key per item.",
+                "3. Review created_count / updated_count with the user before writing.",
+                "4. Call import_external_assets with dry_run: false. Re-importing with the same (source_label, external_key) updates in place.",
+                "5. To remove external data later, call clear_external_assets (dry_run: true first; optional source_label)."
+            ]
+        }));
+    } else {
+        workflows.push(json!({
+            "id": "import_external_assets",
+            "available": false,
+            "requires": "Enable 'Allow importing external assets' in Finora Settings → MCP."
+        }));
+    }
+
+    json!({
+        "server": "finora-mcp",
+        "protocol": "JSON-RPC 2.0 over HTTP (POST /mcp)",
+        "permissions": {
+            "allow_raw_transactions": settings.allow_raw_transactions,
+            "allow_write": settings.allow_write,
+            "allow_external_assets": settings.allow_external_assets
+        },
+        "safety_rules": [
+            "Never ask for, store, or output bank passwords, API keys, IBANs, or backup keys.",
+            "External assets live in an isolated external_assets table tagged source='external'. Native bank/broker tables are never modified by external import/clear tools.",
+            "Always run dry_run=true before writing or clearing external assets.",
+            "Always include as_of_date (YYYY-MM-DD) and ISO 3-letter currency when importing external valuations.",
+            "Ask the user before categorizing ambiguous transactions (P2P transfers, BNPL, reimbursements, shared bills)."
+        ],
+        "workflows": workflows
+    })
 }
 
 fn month_window(conn: &Connection, month_opt: Option<&str>) -> Option<(String, String)> {
