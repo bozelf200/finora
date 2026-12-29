@@ -183,6 +183,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/wealth/fx-rates/sync-ecb", post(sync_ecb))
         .route("/wealth/investment-events", post(create_investment_event))
         .route("/wealth/tax-summary", get(get_tax_summary))
+        .route("/investments/trends", get(get_investments_trends))
         // Local MCP Server (opt-in, loopback-only, Bearer token auth)
         .route("/mcp/status", get(get_mcp_status))
         .route("/mcp/settings", put(update_mcp_settings))
@@ -4275,6 +4276,15 @@ async fn create_investment_event(State(state): State<Arc<AppState>>, Json(p): Js
         ],
     )?;
     Ok((StatusCode::CREATED, Json(json!({ "id": conn.last_insert_rowid() }))))
+}
+
+async fn get_investments_trends(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let range = q.get("range").map(|s| s.as_str()).unwrap_or("1m");
+    Ok(Json(crate::wealth::investments_trends(&conn, range)?))
 }
 
 async fn get_tax_summary(

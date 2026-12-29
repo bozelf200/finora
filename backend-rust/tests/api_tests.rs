@@ -1315,3 +1315,47 @@ fn generic_transfer_rules_mirror_and_conserve_balance() {
     assert_eq!(is_t2, 0);
     assert!(link2.is_none());
 }
+
+#[test]
+fn investments_daily_snapshots_include_native_and_external_positions_only() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("inv.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    // Native stock position
+    conn.execute(
+        "INSERT INTO portfolio_positions(symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency)
+         VALUES ('MSFT', 'Microsoft', 'Stock', 'eToro', 2.0, 300.0, 400.0, 'EUR')",
+        [],
+    ).unwrap();
+    // External investment (kind='position') -> MUST be included!
+    conn.execute(
+        "INSERT INTO external_assets(source_label, external_key, kind, asset_class, account_name, symbol, name, quantity, avg_cost, current_price, value, currency, as_of_date)
+         VALUES ('IBKR', 'vusa', 'position', 'ETF', 'IBKR Account', 'VUSA', 'Vanguard S&P 500', 10.0, 80.0, 100.0, 1000.0, 'EUR', '2026-12-29')",
+        [],
+    ).unwrap();
+    // External cash deposit (kind='cash') -> MUST NOT be included in investments!
+    conn.execute(
+        "INSERT INTO external_assets(source_label, external_key, kind, asset_class, account_name, symbol, name, quantity, value, currency, as_of_date)
+         VALUES ('Savings', 'sav1', 'cash', 'Cash', 'High Yield', '', 'Deposit EUR', 1.0, 5000.0, 'EUR', '2026-12-29')",
+        [],
+    ).unwrap();
+
+    let res = finance_os_server::wealth::investments_trends(&conn, "1m").unwrap();
+    let pos = res["positions"].as_array().unwrap();
+    assert_eq!(pos.len(), 2);
+    assert_eq!(res["summary"]["external_count"].as_i64().unwrap(), 1);
+    assert!((res["summary"]["total_value"].as_f64().unwrap() - 1800.0).abs() < 0.01);
+    assert!(res["snapshot_days"].as_i64().unwrap() >= 1);
+
+    // Seed a previous day snapshot and verify multi-day trend returns 2 sorted dates
+    conn.execute(
+        "INSERT INTO position_daily_snapshots(snapshot_date, position_key, symbol, name, asset_class, account_name, source, source_label, quantity, avg_cost, current_price, currency, value_base, cost_base, base_currency)
+         VALUES ('2026-12-20', 'native|etoro|MSFT', 'MSFT', 'Microsoft', 'Stock', 'eToro', 'native', '', 2.0, 300.0, 380.0, 'EUR', 760.0, 600.0, 'EUR')",
+        [],
+    ).unwrap();
+    let res2 = finance_os_server::wealth::investments_trends(&conn, "1m").unwrap();
+    assert_eq!(res2["dates"].as_array().unwrap().len(), 2);
+    assert_eq!(res2["dates"][0].as_str().unwrap(), "2026-12-20");
+}

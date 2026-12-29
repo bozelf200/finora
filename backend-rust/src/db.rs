@@ -32,6 +32,7 @@ pub const FINANCIAL_TABLES: &[&str] = &[
     "rejected_refund_pairs",
     "page_access_log",
     "net_worth_history",
+    "position_daily_snapshots",
     "investment_events",
     "allocation_targets",
     "asset_class_overrides",
@@ -452,6 +453,28 @@ pub fn initialize_conn(conn: &Connection) -> AppResult<()> {
             net_worth REAL NOT NULL,
             currency TEXT NOT NULL DEFAULT 'EUR'
         );
+
+        -- Per-position daily snapshots (Plan A: 100% local, zero external market API calls).
+        -- Captures both native portfolio_positions and external_assets where kind = 'position'.
+        CREATE TABLE IF NOT EXISTS position_daily_snapshots (
+            snapshot_date TEXT NOT NULL,
+            position_key TEXT NOT NULL,
+            symbol TEXT NOT NULL DEFAULT '',
+            name TEXT NOT NULL DEFAULT '',
+            asset_class TEXT NOT NULL DEFAULT 'Stock',
+            account_name TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT 'native',
+            source_label TEXT NOT NULL DEFAULT '',
+            quantity REAL NOT NULL DEFAULT 0,
+            avg_cost REAL NOT NULL DEFAULT 0,
+            current_price REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'EUR',
+            value_base REAL NOT NULL DEFAULT 0,
+            cost_base REAL NOT NULL DEFAULT 0,
+            base_currency TEXT NOT NULL DEFAULT 'EUR',
+            PRIMARY KEY (snapshot_date, position_key)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pos_snap_date ON position_daily_snapshots(snapshot_date);
 
         CREATE TABLE IF NOT EXISTS page_access_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,

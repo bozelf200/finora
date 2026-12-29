@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.31";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.32";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -111,6 +111,11 @@ const state = {
   analyticsIncludeTrips: false,
   analyticsHoverCat: null,
   wealth: null,
+  investmentsData: null,
+  invRange: "1m",
+  invMode: "stacked",
+  invSelectedKeys: null,
+  invHoverKey: null,
   tax: null,
   mcpStatus: { enabled: false, running: false, port: 17422, url: "http://127.0.0.1:17422/mcp", token_configured: false, token_prefix: "", allow_raw_transactions: false, allow_write: false, allow_external_assets: false, external_asset_count: 0, is_lan_listener: false, tools: [] },
   mcpNewToken: "",
@@ -165,6 +170,7 @@ const PAGE_META = {
   travel: ["Plan", "Isolate trip spending (pre-trip bookings supported)"],
   goals: ["Plan", "Savings goals & sinking funds — set money aside for future plans"],
   wealth: ["Wealth", "Multi-asset stacked trend with liabilities below €0"],
+  investments: ["Investments", "Daily investment trends across native holdings and external AI positions"],
   holdings: ["Wealth", "ETF, stock, and crypto positions with live FX P&L"],
   wealthAccounts: ["Wealth", "Cash snapshots, liabilities/debt, and ECB FX rates"],
   receivables: ["Wealth", "Money lent to others — tracked separately outside gross assets & net worth"],
@@ -1162,7 +1168,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules, transferRules,
-      transfers, refunds, events, goalsData, receivablesData, wealth, tax, mcpStatus, externalAssetsData, settings,
+      transfers, refunds, events, goalsData, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -1179,6 +1185,7 @@ async function loadAll() {
       api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
       api("/api/receivables").catch(() => ({ receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } })),
       api("/api/wealth"),
+      api(`/api/investments/trends?range=${encodeURIComponent(state.invRange || "1m")}`).catch(() => null),
       api(`/api/wealth/tax-summary?year=${state.taxYear}`),
       api("/api/mcp/status").catch(err => (err.status === 403 ? { __blocked: true } : state.mcpStatus)),
       api("/api/mcp/external-assets").catch(() => ({ count: 0, account_count: 0, accounts: [], items: [] })),
@@ -1196,7 +1203,7 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules, transferRules: Array.isArray(transferRules) ? transferRules : [],
-      transfers, refunds, events, goalsData, receivablesData, wealth, tax, settings,
+      transfers, refunds, events, goalsData, receivablesData, wealth, investmentsData, tax, settings,
       externalAssetsData: externalAssetsData || { count: 0, account_count: 0, accounts: [], items: [] },
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
       syncConflicts: syncConflictsResp?.conflicts || [],
@@ -1610,6 +1617,7 @@ function renderChrome() {
     { id: "transactions", match: ["transactions", "analytics", "review"], label: t("nav.activity"), badge: uncat || "" },
     { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: t("nav.plan") },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"], label: t("nav.wealth") },
+    { id: "investments", match: ["investments"], label: t("nav.investments") },
     { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
   ];
 
@@ -1669,7 +1677,7 @@ function renderChrome() {
   `;
 
   const [h1Raw, sub] = PAGE_META[state.page];
-  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Settings: "nav.settings" };
+  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Investments: "nav.investments", Settings: "nav.settings" };
   const h1 = h1Map[h1Raw] ? t(h1Map[h1Raw]) : h1Raw;
   const isSettingsPage = ws === "settings";
   const showFilters = ["dashboard", "transactions", "review", "analytics", "budget", "subscriptions"].includes(state.page);
@@ -2465,6 +2473,252 @@ function renderGoals() {
       <p>Set aside money every month for an emergency fund, new laptop, vacation, or down payment. Each deposit tracks progress and shows the monthly pace needed to hit your target date.</p>
       <button class="ctl primary" id="empty-goal-btn" type="button">+ New savings goal</button>
     </div>`}
+  `;
+}
+
+const INV_PALETTE = [
+  "#1d4ed8", "#0e7c5a", "#6366f1", "#d97706", "#0284c7",
+  "#be123c", "#0f766e", "#7c3aed", "#c2410c", "#334155",
+  "#059669", "#2563eb", "#9333ea", "#b45309", "#dc2626",
+];
+
+function invColorFor(idx) {
+  return INV_PALETTE[idx % INV_PALETTE.length];
+}
+
+function buildInvestmentsChartSvg(data, selectedPositions, mode) {
+  const dates = data.dates || [];
+  const points = data.points || [];
+  const cur = data.base_currency || "EUR";
+  const W = 820, H = 260, padL = 62, padR = 20, padT = 18, padB = 34;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+  if (!dates.length || !selectedPositions.length) return "";
+
+  const isSingleDay = dates.length === 1;
+  const xAt = i => isSingleDay ? padL + innerW / 2 : padL + (i / (dates.length - 1)) * innerW;
+
+  const seriesValues = selectedPositions.map(p => points.map(pt => Number(pt.values?.[p.key] ?? 0)));
+  let yMin = 0, yMax = 100;
+  let plotSeries = seriesValues;
+
+  if (mode === "stacked") {
+    const stackedTop = dates.map((_, di) => seriesValues.reduce((sum, sv) => sum + Math.max(0, sv[di]), 0));
+    yMax = Math.max(10, ...stackedTop) * 1.12;
+    yMin = 0;
+  } else if (mode === "pct") {
+    plotSeries = seriesValues.map(sv => {
+      const base = sv.find(v => Math.abs(v) > 0.0001) ?? 0;
+      return sv.map(v => base > 0 ? ((v - base) / base) * 100 : 0);
+    });
+    const allP = plotSeries.flat();
+    const mn = Math.min(0, ...allP);
+    const mx = Math.max(0, ...allP);
+    const span = Math.max(2, mx - mn);
+    yMin = mn - span * 0.15;
+    yMax = mx + span * 0.15;
+  } else {
+    const allV = seriesValues.flat();
+    yMax = Math.max(10, ...allV) * 1.12;
+    yMin = 0;
+  }
+
+  const yAt = v => padT + innerH - ((v - yMin) / Math.max(1e-6, yMax - yMin)) * innerH;
+  const hide = isAmountsHidden();
+  const fmtAxis = v => {
+    if (mode === "pct") return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+    if (hide) return "€••";
+    if (Math.abs(v) >= 1000) return `${fmt(v, false, cur).replace(/\.00$/, "")}`;
+    return fmt(v, false, cur);
+  };
+
+  let gridSvg = "";
+  for (let i = 0; i <= 4; i++) {
+    const v = yMin + ((yMax - yMin) * i) / 4;
+    const y = yAt(v);
+    gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="var(--line-soft)" stroke-width="1"/>`;
+    gridSvg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="var(--ink-3)" font-size="11">${esc(fmtAxis(v))}</text>`;
+  }
+  if (mode === "pct") {
+    const zy = yAt(0);
+    gridSvg += `<line x1="${padL}" y1="${zy.toFixed(1)}" x2="${W - padR}" y2="${zy.toFixed(1)}" stroke="var(--ink-3)" stroke-dasharray="4 4" stroke-width="1"/>`;
+  }
+
+  const tickStep = Math.max(1, Math.ceil(dates.length / 6));
+  let xLabelsSvg = "";
+  for (let i = 0; i < dates.length; i += tickStep) {
+    const d = dates[i];
+    const lbl = d.length >= 10 ? d.slice(5) : d;
+    xLabelsSvg += `<text x="${xAt(i).toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="var(--ink-3)" font-size="11">${esc(lbl)}</text>`;
+  }
+  if (!isSingleDay && (dates.length - 1) % tickStep !== 0) {
+    const li = dates.length - 1;
+    xLabelsSvg += `<text x="${xAt(li).toFixed(1)}" y="${H - 10}" text-anchor="end" fill="var(--ink-3)" font-size="11">${esc(dates[li].slice(5))}</text>`;
+  }
+
+  let bodySvg = "";
+  const hoverKey = state.invHoverKey;
+
+  if (mode === "stacked") {
+    if (isSingleDay) {
+      const barW = 84;
+      let acc = 0;
+      selectedPositions.forEach((p, si) => {
+        const val = Math.max(0, seriesValues[si][0]);
+        const yBottom = yAt(acc);
+        const yTop = yAt(acc + val);
+        acc += val;
+        const dim = hoverKey && hoverKey !== p.key;
+        bodySvg += `<rect x="${(xAt(0) - barW / 2).toFixed(1)}" y="${yTop.toFixed(1)}" width="${barW}" height="${Math.max(2, yBottom - yTop).toFixed(1)}" fill="${p._color}" fill-opacity="${dim ? 0.25 : 0.85}" stroke="var(--surface)" stroke-width="1.2" rx="2"/>`;
+      });
+    } else {
+      const cumPrev = dates.map(() => 0);
+      selectedPositions.forEach((p, si) => {
+        const cumNext = dates.map((_, di) => cumPrev[di] + Math.max(0, seriesValues[si][di]));
+        const upperPts = cumNext.map((v, di) => `${xAt(di).toFixed(1)},${yAt(v).toFixed(1)}`);
+        const lowerPts = cumPrev.slice().reverse().map((v, rdi) => `${xAt(dates.length - 1 - rdi).toFixed(1)},${yAt(v).toFixed(1)}`);
+        const dim = hoverKey && hoverKey !== p.key;
+        bodySvg += `<polygon points="${upperPts.concat(lowerPts).join(" ")}" fill="${p._color}" fill-opacity="${dim ? 0.14 : 0.72}" stroke="${p._color}" stroke-width="${hoverKey === p.key ? 2.4 : 0.8}"/>`;
+        for (let di = 0; di < dates.length; di++) cumPrev[di] = cumNext[di];
+      });
+      const topPts = cumPrev.map((v, di) => `${xAt(di).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+      bodySvg += `<polyline points="${topPts}" fill="none" stroke="var(--ink)" stroke-opacity="0.45" stroke-width="1.2"/>`;
+    }
+  } else {
+    plotSeries.forEach((sv, si) => {
+      const p = selectedPositions[si];
+      const dim = hoverKey && hoverKey !== p.key;
+      if (isSingleDay) {
+        bodySvg += `<circle cx="${xAt(0).toFixed(1)}" cy="${yAt(sv[0]).toFixed(1)}" r="${dim ? 4 : 6.5}" fill="${p._color}" fill-opacity="${dim ? 0.3 : 1}" stroke="var(--surface)" stroke-width="2"/>`;
+      } else {
+        const pts = sv.map((v, di) => `${xAt(di).toFixed(1)},${yAt(v).toFixed(1)}`).join(" ");
+        bodySvg += `<polyline points="${pts}" fill="none" stroke="${p._color}" stroke-width="${hoverKey === p.key ? 3 : 2}" stroke-opacity="${dim ? 0.2 : 1}" stroke-linejoin="round" stroke-linecap="round"/>`;
+        const last = dates.length - 1;
+        bodySvg += `<circle cx="${xAt(last).toFixed(1)}" cy="${yAt(sv[last]).toFixed(1)}" r="3.5" fill="${p._color}" fill-opacity="${dim ? 0.2 : 1}"/>`;
+      }
+    });
+  }
+
+  let hitSvg = `<line id="inv-crosshair" x1="0" y1="${padT}" x2="0" y2="${H - padB}" stroke="var(--ink-3)" stroke-dasharray="3 3" stroke-width="1" style="display:none;pointer-events:none"/>`;
+  const sliceW = isSingleDay ? innerW : innerW / Math.max(1, dates.length - 1);
+  dates.forEach((_, di) => {
+    const cx = xAt(di);
+    const sx = isSingleDay ? padL : Math.max(padL, cx - sliceW / 2);
+    const sw = isSingleDay ? innerW : Math.min(W - padR - sx, sliceW);
+    hitSvg += `<rect data-inv-idx="${di}" x="${sx.toFixed(1)}" y="${padT}" width="${sw.toFixed(1)}" height="${innerH}" fill="transparent" style="cursor:crosshair"/>`;
+  });
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="inv-svg" style="width:100%;height:auto;display:block" role="img" aria-label="Investment trend chart">${gridSvg}${xLabelsSvg}${bodySvg}${hitSvg}</svg>`;
+}
+
+function renderInvestments() {
+  const data = state.investmentsData || { base_currency: "EUR", snapshot_days: 0, summary: {}, dates: [], positions: [], points: [] };
+  const cur = data.base_currency || "EUR";
+  const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
+
+  if (state.invSelectedKeys === null) {
+    state.invSelectedKeys = new Set(allPos.map(p => p.key));
+  } else {
+    const valid = new Set(allPos.map(p => p.key));
+    state.invSelectedKeys = new Set([...state.invSelectedKeys].filter(k => valid.has(k)));
+  }
+
+  const selectedPos = allPos.filter(p => state.invSelectedKeys.has(p.key));
+  const sum = data.summary || {};
+  const selTotal = selectedPos.reduce((acc, p) => acc + Number(p.latest_value || 0), 0);
+  const pnlPos = Number(sum.total_pnl || 0);
+  const pnlPct = Number(sum.total_pnl_pct || 0);
+
+  if (!allPos.length) {
+    return `
+      <div class="card">
+        <div class="guide-box" data-no-i18n>
+          <strong>${esc(t("inv.empty_title"))}</strong>
+          <p class="tx-sub" style="margin:4px 0 0">${esc(t("inv.empty_desc"))}</p>
+        </div>
+      </div>`;
+  }
+
+  const ranges = [["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"], ["ytd", "YTD"], ["1y", "1Y"], ["all", "All"]];
+  const modes = [["stacked", t("inv.mode_stacked")], ["line", t("inv.mode_line")], ["pct", t("inv.mode_pct")]];
+
+  return `
+    <div class="grid-3" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));margin-bottom:14px" data-no-i18n>
+      <div class="card kpi-card">
+        <div class="tx-sub">${esc(t("inv.total_value"))}</div>
+        <div class="kpi num">${fmt(sum.total_value || 0, false, cur)}</div>
+        <div class="tx-sub">${esc(t("inv.snap_badge", { n: data.snapshot_days || 1 }))}</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="tx-sub">${esc(t("inv.selected_total"))}</div>
+        <div class="kpi num">${fmt(selTotal, false, cur)}</div>
+        <div class="tx-sub">${esc(t("inv.selected_count", { sel: selectedPos.length, total: allPos.length }))}</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="tx-sub">${esc(t("inv.cost_basis"))}</div>
+        <div class="kpi num">${fmt(sum.total_cost || 0, false, cur)}</div>
+        <div class="tx-sub">${Number(sum.external_count || 0) > 0 ? `+${sum.external_count} ${esc(t("inv.external_tag"))}` : "native"}</div>
+      </div>
+      <div class="card kpi-card">
+        <div class="tx-sub">${esc(t("inv.unrealized_pnl"))}</div>
+        <div class="kpi num ${pnlPos >= 0 ? "good" : "bad"}">${pnlPos >= 0 ? "+" : ""}${fmt(pnlPos, false, cur)}</div>
+        <div class="tx-sub num ${pnlPct >= 0 ? "good" : "bad"}">${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}%</div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-bottom:14px" data-no-i18n>
+      <div class="card-head" style="gap:10px;flex-wrap:wrap">
+        <div class="seg" role="group" aria-label="Chart mode">
+          ${modes.map(([m, lbl]) => `<button type="button" data-inv-mode="${m}" class="${state.invMode === m ? "active" : ""}">${esc(lbl)}</button>`).join("")}
+        </div>
+        <div class="seg" role="group" aria-label="Time range">
+          ${ranges.map(([r, lbl]) => `<button type="button" data-inv-range="${r}" class="${state.invRange === r ? "active" : ""}">${lbl}</button>`).join("")}
+        </div>
+      </div>
+      <div class="chart-wrap" id="inv-chart-wrap" style="position:relative;margin-top:8px">
+        ${selectedPos.length
+          ? `${buildInvestmentsChartSvg(data, selectedPos, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`
+          : `<div class="guide-box" style="margin:12px 0">${esc(t("inv.none_selected"))}</div>`}
+      </div>
+      <div class="tx-sub" style="margin-top:8px">${esc(t("inv.snap_tip"))}</div>
+    </div>
+
+    <div class="card" data-no-i18n>
+      <div class="card-head" style="gap:10px;flex-wrap:wrap">
+        <div>
+          <h2>${esc(t("inv.checklist_title"))}</h2>
+          <p class="tx-sub" style="margin:2px 0 0">${esc(t("inv.selected_count", { sel: selectedPos.length, total: allPos.length }))}</p>
+        </div>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="ctl sm" id="inv-sel-all">${esc(t("inv.select_all"))}</button>
+          <button type="button" class="ctl sm ghost" id="inv-sel-none">${esc(t("inv.clear_all"))}</button>
+        </div>
+      </div>
+      <div class="stack" style="gap:2px">
+        ${allPos.map(p => {
+          const checked = state.invSelectedKeys.has(p.key);
+          const pPnl = Number(p.pnl_base || 0);
+          const pPct = Number(p.pnl_pct || 0);
+          const label = p.symbol ? p.symbol : p.name;
+          return `<label class="list-row" data-inv-row="${esc(p.key)}" style="cursor:pointer;gap:12px;align-items:center;${checked ? "" : "opacity:0.55"}">
+            <input type="checkbox" data-inv-check="${esc(p.key)}" ${checked ? "checked" : ""}>
+            <span style="width:10px;height:10px;border-radius:50%;background:${p._color};flex:0 0 auto"></span>
+            <div style="flex:1;min-width:160px">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <strong>${esc(label)}</strong>
+                ${p.source === "external" ? `<span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)">${esc(t("inv.external_tag"))}</span>` : ""}
+                <span class="tx-sub">${esc(p.account_name || p.asset_class)}</span>
+              </div>
+              <div class="tx-sub">${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${fmtQty(p.quantity)} sh` : ""}</div>
+            </div>
+            <div style="text-align:right">
+              <strong class="num">${fmt(p.latest_value || 0, false, cur)}</strong>
+              <div class="tx-sub num ${pPnl >= 0 ? "good" : "bad"}">${pPnl >= 0 ? "+" : ""}${pPct.toFixed(2)}%</div>
+            </div>
+          </label>`;
+        }).join("")}
+      </div>
+    </div>
   `;
 }
 
@@ -3418,6 +3672,7 @@ function render() {
     travel: renderTravel,
     goals: renderGoals,
     wealth: renderWealth,
+    investments: renderInvestments,
     holdings: renderHoldings,
     wealthAccounts: renderWealthAccounts,
     receivables: renderReceivables,
@@ -6009,6 +6264,120 @@ function bindEvents() {
     } catch (err) { toast(err.message); }
   };
   document.querySelectorAll("[data-del-cat]").forEach(b => { b.onclick = async () => { await api(`/api/categories/${encodeURIComponent(b.dataset.delCat)}`, { method: "DELETE" }); toast("Category deleted"); await loadAll(); }; });
+  document.querySelectorAll("[data-inv-mode]").forEach(btn => {
+    btn.onclick = () => {
+      state.invMode = btn.dataset.invMode;
+      render();
+    };
+  });
+  document.querySelectorAll("[data-inv-range]").forEach(btn => {
+    btn.onclick = async () => {
+      state.invRange = btn.dataset.invRange;
+      try {
+        state.investmentsData = await api(`/api/investments/trends?range=${encodeURIComponent(state.invRange)}`);
+      } catch (err) { toast(err.message); }
+      render();
+    };
+  });
+  document.querySelectorAll("[data-inv-check]").forEach(cb => {
+    cb.onchange = () => {
+      const k = cb.dataset.invCheck;
+      if (!state.invSelectedKeys) state.invSelectedKeys = new Set();
+      if (cb.checked) state.invSelectedKeys.add(k);
+      else state.invSelectedKeys.delete(k);
+      render();
+    };
+  });
+  const invAllBtn = document.getElementById("inv-sel-all");
+  if (invAllBtn) invAllBtn.onclick = () => {
+    state.invSelectedKeys = new Set((state.investmentsData?.positions || []).map(p => p.key));
+    render();
+  };
+  const invNoneBtn = document.getElementById("inv-sel-none");
+  if (invNoneBtn) invNoneBtn.onclick = () => {
+    state.invSelectedKeys = new Set();
+    render();
+  };
+  document.querySelectorAll("[data-inv-row]").forEach(row => {
+    row.onmouseenter = () => {
+      state.invHoverKey = row.dataset.invRow;
+      const wrap = document.getElementById("inv-chart-wrap");
+      const data = state.investmentsData;
+      if (wrap && data) {
+        const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
+        const sel = allPos.filter(p => state.invSelectedKeys?.has(p.key));
+        if (sel.length) {
+          wrap.innerHTML = `${buildInvestmentsChartSvg(data, sel, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`;
+          bindInvHover();
+        }
+      }
+    };
+    row.onmouseleave = () => {
+      state.invHoverKey = null;
+      const wrap = document.getElementById("inv-chart-wrap");
+      const data = state.investmentsData;
+      if (wrap && data) {
+        const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
+        const sel = allPos.filter(p => state.invSelectedKeys?.has(p.key));
+        if (sel.length) {
+          wrap.innerHTML = `${buildInvestmentsChartSvg(data, sel, state.invMode)}<div class="chart-tip" id="inv-chart-tip" hidden></div>`;
+          bindInvHover();
+        }
+      }
+    };
+  });
+  const bindInvHover = () => {
+    const wrap = document.getElementById("inv-chart-wrap");
+    const tip = document.getElementById("inv-chart-tip");
+    const line = document.getElementById("inv-crosshair");
+    const data = state.investmentsData;
+    if (!wrap || !tip || !data) return;
+    const allPos = (data.positions || []).map((p, idx) => ({ ...p, _color: invColorFor(idx) }));
+    const sel = allPos.filter(p => state.invSelectedKeys?.has(p.key));
+    const cur = data.base_currency || "EUR";
+    const points = data.points || [];
+    wrap.querySelectorAll("[data-inv-idx]").forEach(rect => {
+      rect.onmousemove = ev => {
+        const di = Number(rect.dataset.invIdx);
+        const pt = points[di];
+        if (!pt) return;
+        const rectBox = wrap.getBoundingClientRect();
+        const xSvg = Number(rect.getAttribute("x")) + Number(rect.getAttribute("width")) / 2;
+        if (line) {
+          line.setAttribute("x1", String(xSvg));
+          line.setAttribute("x2", String(xSvg));
+          line.style.display = "";
+        }
+        let totalSel = 0;
+        const rowsHtml = sel.map(p => {
+          const val = Number(pt.values?.[p.key] ?? 0);
+          totalSel += val;
+          let txt = fmt(val, false, cur);
+          if (state.invMode === "pct") {
+            const firstPt = points.find(x => Math.abs(Number(x.values?.[p.key] ?? 0)) > 0.0001);
+            const base = firstPt ? Number(firstPt.values[p.key]) : 0;
+            const pct = base > 0 ? ((val - base) / base) * 100 : 0;
+            txt = `${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%`;
+          }
+          return `<div style="display:flex;justify-content:space-between;gap:14px;align-items:center"><span style="display:flex;align-items:center;gap:6px"><i style="width:8px;height:8px;border-radius:50%;background:${p._color};display:inline-block"></i>${esc(p.symbol || p.name)}</span><strong class="num">${esc(txt)}</strong></div>`;
+        }).join("");
+        tip.innerHTML = `<div style="font-weight:600;margin-bottom:4px">${esc(pt.date)}</div>${rowsHtml}${state.invMode !== "pct" && sel.length > 1 ? `<div style="border-top:1px solid var(--line-soft);margin-top:4px;padding-top:4px;display:flex;justify-content:space-between;gap:14px"><span>${esc(t("inv.total_lbl"))}</span><strong class="num">${fmt(totalSel, false, cur)}</strong></div>` : ""}`;
+        tip.hidden = false;
+        const mx = ev.clientX - rectBox.left;
+        const my = ev.clientY - rectBox.top;
+        const flip = mx > rectBox.width * 0.62;
+        tip.style.left = flip ? "auto" : `${Math.min(rectBox.width - 180, mx + 14)}px`;
+        tip.style.right = flip ? `${Math.max(8, rectBox.width - mx + 14)}px` : "auto";
+        tip.style.top = `${Math.max(6, Math.min(rectBox.height - 60, my - 12))}px`;
+      };
+      rect.onmouseleave = () => {
+        tip.hidden = true;
+        if (line) line.style.display = "none";
+      };
+    });
+  };
+  bindInvHover();
+
   const addRuleBtn = document.getElementById("btn-add-rule");
   if (addRuleBtn) addRuleBtn.onclick = () => openActionDialog(
     "Add auto-categorize rule",

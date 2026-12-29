@@ -1252,7 +1252,7 @@ fn tool_usage_guide(settings: &McpSettings) -> Value {
             "Never ask for, store, or output bank passwords, API keys, IBANs, or backup keys.",
             "External assets live in an isolated external_assets table tagged source='external'. Native bank/broker tables are never modified by external import/clear tools.",
             "Always run dry_run=true before writing or clearing external assets.",
-            "Always include as_of_date (YYYY-MM-DD) and ISO 3-letter currency when importing external valuations.",
+            "Always include as_of_date (YYYY-MM-DD), ISO 3-letter currency, and explicit kind ('position' for investments/stocks/ETF/crypto, 'cash' for bank deposits/savings, 'liability' for debt) when importing external assets.",
             "Ask the user before categorizing ambiguous transactions (P2P transfers, BNPL, reimbursements, shared bills)."
         ],
         "workflows": workflows

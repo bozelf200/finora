@@ -589,8 +589,165 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
     })
 }
 
+/// Builds a stable per-position key across daily snapshots (distinguishing native vs external and accounts).
+pub fn position_snapshot_key(p: &Position) -> String {
+    let id_part = if !p.symbol.trim().is_empty() {
+        p.symbol.trim().to_uppercase()
+    } else {
+        p.name.trim().to_lowercase()
+    };
+    format!("{}|{}|{}", p.source, p.account_name.trim().to_lowercase(), id_part)
+}
+
+/// Records today's per-position snapshot into `position_daily_snapshots` (100% local, Plan A).
+pub fn record_position_daily_snapshots(conn: &Connection, snapshot_date: &str, d: &WealthDashboard) -> AppResult<usize> {
+    let mut count = 0usize;
+    for p in &d.positions {
+        let key = position_snapshot_key(p);
+        conn.execute(
+            "INSERT OR REPLACE INTO position_daily_snapshots(
+                snapshot_date, position_key, symbol, name, asset_class, account_name,
+                source, source_label, quantity, avg_cost, current_price, currency,
+                value_base, cost_base, base_currency
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+            params![
+                snapshot_date,
+                key,
+                p.symbol,
+                p.name,
+                p.asset_class,
+                p.account_name,
+                p.source,
+                p.source_label,
+                p.quantity,
+                p.avg_cost,
+                p.current_price,
+                p.currency,
+                p.value_base,
+                p.cost_base,
+                d.base_currency,
+            ],
+        )?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+/// Returns daily per-position investment trends for the requested window (`1w|1m|3m|6m|ytd|1y|all`).
+/// Always snapshots today's current positions first so Day 1 works immediately.
+pub fn investments_trends(conn: &Connection, range: &str) -> AppResult<serde_json::Value> {
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    let dash = wealth_dashboard(conn)?;
+    let _ = record_position_daily_snapshots(conn, &today, &dash);
+
+    let today_nd = chrono::Utc::now().date_naive();
+    let date_from = match range.to_lowercase().as_str() {
+        "1w" | "7d" => (today_nd - chrono::Duration::days(6)).format("%Y-%m-%d").to_string(),
+        "1m" | "30d" => (today_nd - chrono::Duration::days(29)).format("%Y-%m-%d").to_string(),
+        "3m" | "90d" => (today_nd - chrono::Duration::days(89)).format("%Y-%m-%d").to_string(),
+        "6m" => (today_nd - chrono::Duration::days(179)).format("%Y-%m-%d").to_string(),
+        "ytd" => format!("{}-01-01", today_nd.format("%Y")),
+        "1y" | "12m" => (today_nd - chrono::Duration::days(364)).format("%Y-%m-%d").to_string(),
+        _ => "0000-01-01".to_string(),
+    };
+
+    let mut stmt = conn.prepare(
+        "SELECT snapshot_date, position_key, symbol, name, asset_class, account_name,
+                source, source_label, value_base, cost_base, currency, quantity, current_price
+         FROM position_daily_snapshots
+         WHERE snapshot_date >= ?1
+         ORDER BY snapshot_date ASC, position_key ASC",
+    )?;
+    let rows: Vec<(String, String, String, String, String, String, String, String, f64, f64, String, f64, f64)> = stmt
+        .query_map([&date_from], |r| {
+            Ok((
+                r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?,
+                r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?, r.get(11)?, r.get(12)?,
+            ))
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut dates_set = std::collections::BTreeSet::new();
+    let mut series_meta: std::collections::BTreeMap<String, serde_json::Value> = std::collections::BTreeMap::new();
+    let mut values_by_date: std::collections::BTreeMap<String, HashMap<String, f64>> = std::collections::BTreeMap::new();
+
+    for (d, key, sym, name, cls, acct, src, src_lbl, val_base, cost_base, cur, qty, price) in rows {
+        dates_set.insert(d.clone());
+        values_by_date.entry(d).or_default().insert(key.clone(), val_base);
+        let pnl = val_base - cost_base;
+        let pnl_pct = if cost_base > 0.0001 { (pnl / cost_base) * 100.0 } else { 0.0 };
+        series_meta.insert(
+            key.clone(),
+            serde_json::json!({
+                "key": key,
+                "symbol": sym,
+                "name": name,
+                "asset_class": cls,
+                "account_name": acct,
+                "source": src,
+                "source_label": src_lbl,
+                "currency": cur,
+                "quantity": qty,
+                "current_price": price,
+                "latest_value": val_base,
+                "cost_base": cost_base,
+                "pnl_base": pnl,
+                "pnl_pct": pnl_pct,
+            }),
+        );
+    }
+
+    let mut positions: Vec<serde_json::Value> = series_meta.into_values().collect();
+    positions.sort_by(|a, b| {
+        let av = a.get("latest_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let bv = b.get("latest_value").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        bv.partial_cmp(&av).unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    let dates: Vec<String> = dates_set.into_iter().collect();
+    let points: Vec<serde_json::Value> = dates
+        .iter()
+        .map(|d| {
+            let vals = values_by_date.get(d).cloned().unwrap_or_default();
+            let total: f64 = vals.values().sum();
+            serde_json::json!({
+                "date": d,
+                "total": total,
+                "values": vals,
+            })
+        })
+        .collect();
+
+    let total_value: f64 = dash.positions.iter().map(|p| p.value_base).sum();
+    let total_cost: f64 = dash.positions.iter().map(|p| p.cost_base).sum();
+    let total_pnl = total_value - total_cost;
+    let total_pnl_pct = if total_cost > 0.0001 { (total_pnl / total_cost) * 100.0 } else { 0.0 };
+
+    let total_snapshot_days: i64 = conn
+        .query_row("SELECT COUNT(DISTINCT snapshot_date) FROM position_daily_snapshots", [], |r| r.get(0))
+        .unwrap_or(0);
+
+    Ok(serde_json::json!({
+        "base_currency": dash.base_currency,
+        "range": range,
+        "snapshot_days": total_snapshot_days,
+        "summary": {
+            "total_value": total_value,
+            "total_cost": total_cost,
+            "total_pnl": total_pnl,
+            "total_pnl_pct": total_pnl_pct,
+            "position_count": dash.positions.len(),
+            "external_count": dash.positions.iter().filter(|p| p.source == "external").count(),
+        },
+        "dates": dates,
+        "positions": positions,
+        "points": points,
+    }))
+}
+
 pub fn record_net_worth_snapshot(conn: &Connection, snapshot_date: &str) -> AppResult<StackedPoint> {
     let d = wealth_dashboard(conn)?;
+    let _ = record_position_daily_snapshots(conn, snapshot_date, &d);
     conn.execute(
         "INSERT OR REPLACE INTO net_worth_history(snapshot_date, cash_total, etf_total, stock_total, crypto_total, other_total, liability_total, net_worth, currency)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
