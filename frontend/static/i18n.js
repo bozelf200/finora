@@ -429,9 +429,39 @@ const UI_PHRASES = {
     "Sign-in protection, backups, and advanced security": "登录保护、备份与高级安全设置",
     // Overview & common KPIs
     "Income": "收入",
+    "Income (+ linked refunds)": "收入（含关联退款）",
     "Regular spend": "日常支出",
+    "Regular spending": "日常支出",
+    "Spend (incl. trip)": "总支出（含旅行）",
     "Net cashflow": "净现金流",
     "Fixed recurring floor": "固定周期支出",
+    "Set category caps in Plan": "在「规划」中设置分类预算",
+    "Monthly budget ruler": "月度预算进度",
+    "Simulate incl. trip": "模拟计入旅行",
+    "Cumulative cashflow": "累计现金流",
+    "Edit caps →": "编辑预算 →",
+    "Recent activity": "最近动态",
+    "Categories": "分类",
+    "Manage →": "管理 →",
+    "Manage all →": "管理全部 →",
+    "Trips & events": "旅行与活动",
+    "Trips & events · excluded": "旅行与活动（已排除）",
+    "Open Trips & events →": "打开旅行与活动 →",
+    "Manage trips →": "管理旅行 →",
+    "Savings goals": "小金库",
+    "Portfolio": "投资组合",
+    "Holdings →": "持仓 →",
+    "Flags": "标记",
+    "Splits": "拆分",
+    "Housing": "住房",
+    "Groceries": "餐饮买菜",
+    "Dining": "外食聚餐",
+    "Transport": "交通",
+    "Utilities": "水电网费",
+    "Household": "日用居家",
+    "Health": "健康医疗",
+    "Travel": "旅行",
+    "Transfer": "转账",
     "Flexible headroom": "灵活可用额度",
     "Trip spend (isolated)": "旅行支出（已隔离）",
     "Net worth": "净资产",
@@ -454,6 +484,27 @@ const UI_PHRASES = {
     "Connect bank": "连接银行",
     "Add cash / debt": "录入现金 / 负债",
     "Add holding": "添加持仓",
+    "Dynamic usage playbook tailored to currently enabled permissions: recommended workflows, anti-duplication rules, and safety constraints.": "根据当前权限动态生成的使用指南：推荐流程、防重复规则与安全约束。",
+    "Configured bank, broker, and external sources (names, providers, currencies, counts — zero IBANs or credentials) so AI can avoid duplicate accounts.": "查看已配置的银行、券商与外部来源（脱敏元数据，不含 IBAN 或凭证），帮助 AI 避免重复账户。",
+    "List all assets currently stored in the isolated external_assets table (tagged source='external').": "列出独立 external_assets 表中已导入的外部资产（固定标记 source='external'）。",
+    "Upsert cash, holdings, or liabilities into the isolated external_assets table (source='external'). Supports dry_run preview (max 100 items).": "将现金、持仓或负债导入独立的 external_assets 表（source='external'），支持 dry_run 预览（最多 100 项）。",
+    "Clear rows from external_assets (optionally filtered by source_label, supports dry_run). Never touches native bank or broker tables.": "清空 external_assets 表（可按 source_label 筛选，支持 dry_run），不影响原生银行或券商表。",
+    "Devices": "设备",
+    "This computer only": "仅限本机",
+    "Online": "在线",
+    "Synced": "已同步",
+    "Host": "主机",
+    "Offline-capable": "支持离线",
+    "Show pairing QR": "显示配对二维码",
+    "Show QR": "显示二维码",
+    "Wi-Fi pairing active": "局域网配对已开启",
+    "No extra devices paired yet": "尚未配对其他设备",
+    "By default everything stays on this computer. Pair a phone or tablet only when you want to sync on the go.": "默认所有数据仅保存在本机。仅在需要随身同步时配对手机或平板。",
+    "Advanced: port, encryption & connecting to another host": "高级：端口、加密与连接其他主机",
+    "Phone access settings": "手机访问设置",
+    "Save & apply": "保存并应用",
+    "Connect": "连接",
+    "Use local": "使用本机",
     "Aggregated income, spending, trip spend, recurring floor, budget cap, categories, and net worth summary.": "汇总收入、支出、旅行开销、固定支出、预算上限、分类及净资产。",
     "Monthly budget caps, actual spend, remaining headroom, and percent used per category.": "按分类查看月度预算上限、已支出、剩余额度与使用占比。",
     "Savings goals / sinking funds with target amounts, saved totals, and monthly pace.": "小金库/储蓄目标的目标金额、已存金额及每月存钱进度。",
@@ -609,9 +660,52 @@ const UI_PHRASES = {
     "Sign-in protection, backups, and advanced security": "Inlogbeveiliging, back-ups en geavanceerde beveiliging",
     // Overview & common KPIs
     "Income": "Inkomsten",
+    "Income (+ linked refunds)": "Inkomsten (+ gekoppelde terugbetalingen)",
     "Regular spend": "Reguliere uitgaven",
+    "Regular spending": "Reguliere uitgaven",
+    "Spend (incl. trip)": "Uitgaven (incl. reis)",
     "Net cashflow": "Netto cashflow",
     "Fixed recurring floor": "Vaste terugkerende lasten",
+    "Set category caps in Plan": "Stel categoriebudgetten in bij Plan",
+    "Monthly budget ruler": "Maandelijkse budgetbalk",
+    "Simulate incl. trip": "Simuleer incl. reis",
+    "Cumulative cashflow": "Cumulatieve cashflow",
+    "Edit caps →": "Budget aanpassen →",
+    "Recent activity": "Recente activiteit",
+    "Categories": "Categorieën",
+    "Manage →": "Beheren →",
+    "Manage all →": "Alles beheren →",
+    "Trips & events": "Reizen & events",
+    "Trips & events · excluded": "Reizen & events · uitgesloten",
+    "Open Trips & events →": "Open Reizen & events →",
+    "Manage trips →": "Reizen beheren →",
+    "Savings goals": "Spaardoelen",
+    "Portfolio": "Portefeuille",
+    "Holdings →": "Beleggingen →",
+    "Flags": "Labels",
+    "Splits": "Splits",
+    "Housing": "Wonen",
+    "Groceries": "Boodschappen",
+    "Dining": "Uit eten",
+    "Transport": "Vervoer",
+    "Utilities": "Energie & water",
+    "Household": "Huishouden",
+    "Health": "Gezondheid",
+    "Travel": "Reizen",
+    "Transfer": "Overboeking",
+    "Devices": "Apparaten",
+    "This computer only": "Alleen deze computer",
+    "Online": "Online",
+    "Synced": "Gesynchroniseerd",
+    "Host": "Host",
+    "Offline-capable": "Offline beschikbaar",
+    "Show pairing QR": "Koppel-QR tonen",
+    "Show QR": "QR tonen",
+    "Wi-Fi pairing active": "Wifi-koppeling actief",
+    "No extra devices paired yet": "Nog geen extra apparaten gekoppeld",
+    "Save & apply": "Opslaan & toepassen",
+    "Connect": "Verbinden",
+    "Use local": "Lokaal gebruiken",
     "Flexible headroom": "Vrije ruimte",
     "Trip spend (isolated)": "Reisuitgaven (apart)",
     "Net worth": "Nettovermogen",
@@ -769,9 +863,61 @@ const UI_PHRASES = {
   },
 };
 
+// Dynamic regex patterns for live numeric / date UI text (never touches merchant names or code).
+const DYNAMIC_PHRASES = {
+  zh: [
+    [/^(\d+)\s+rows\s+in\s+range$/, "$1 条记录（区间内）"],
+    [/^(\d+)\s+rows\s+in\s+(\d{4}-\d{2})$/, "$2 共 $1 条记录"],
+    [/^([€$£¥\-\d,.\s]+)\s+over cap$/, "超出预算 $1"],
+    [/^([€$£¥\-\d,.\s]+)\s+left under cap$/, "预算剩余 $1"],
+    [/^(\d+)%\s+of budget cap$/, "占预算上限 $1%"],
+    [/^Fixed\s+([€$£¥\-\d,.]+)$/, "固定 $1"],
+    [/^Flexible\s+([€$£¥\-\d,.]+)$/, "灵活 $1"],
+    [/^Left\s+([€$£¥\-\d,.]+)$/, "剩余 $1"],
+    [/^Cap\s+([€$£¥\-\d,.]+)$/, "上限 $1"],
+    [/^Trip\s+([€$£¥\-\d,.]+)$/, "旅行 $1"],
+    [/^None in\s+(\d{4}-\d{2})$/, "$1 暂无"],
+    [/^(\d+)\s+total event\(s\)\.\s+Pre-trip flight\/hotel bookings can be tagged any time\.$/, "共 $1 个活动，行前机票/酒店可随时标记。"],
+    [/^(\d+)\s+charge\(s\)\s+kept outside monthly caps\.$/, "$1 笔开支已独立于月度预算之外。"],
+    [/^No transactions in\s+(\d{4}-\d{2})\.$/, "$1 暂无交易记录。"],
+    [/^No activity recorded in\s+(\d{4}-\d{2})\s+yet\.$/, "$1 暂无流水记录。"],
+    [/^All\s+\((\d+)\)$/, "全部 ($1)"],
+    [/^Split\s*·\s*(\d+)$/, "拆分 · $1"],
+    [/^(\d+)\s+cash\s*·\s*(\d+)\s+holdings$/, "$1 现金 · $2 持仓"],
+  ],
+  nl: [
+    [/^(\d+)\s+rows\s+in\s+range$/, "$1 regels in periode"],
+    [/^(\d+)\s+rows\s+in\s+(\d{4}-\d{2})$/, "$1 regels in $2"],
+    [/^([€$£¥\-\d,.\s]+)\s+over cap$/, "$1 boven budget"],
+    [/^([€$£¥\-\d,.\s]+)\s+left under cap$/, "$1 over onder budget"],
+    [/^(\d+)%\s+of budget cap$/, "$1% van maandbudget"],
+    [/^Fixed\s+([€$£¥\-\d,.]+)$/, "Vast $1"],
+    [/^Flexible\s+([€$£¥\-\d,.]+)$/, "Flexibel $1"],
+    [/^Left\s+([€$£¥\-\d,.]+)$/, "Over $1"],
+    [/^Cap\s+([€$£¥\-\d,.]+)$/, "Limiet $1"],
+    [/^Trip\s+([€$£¥\-\d,.]+)$/, "Reis $1"],
+    [/^None in\s+(\d{4}-\d{2})$/, "Geen in $1"],
+    [/^(\d+)\s+total event\(s\)\.\s+Pre-trip flight\/hotel bookings can be tagged any time\.$/, "$1 event(s) totaal. Boekingen vooraf kunnen altijd worden gelabeld."],
+    [/^No transactions in\s+(\d{4}-\d{2})\.$/, "Geen transacties in $1."],
+    [/^No activity recorded in\s+(\d{4}-\d{2})\s+yet\.$/, "Nog geen activiteit in $1."],
+    [/^All\s+\((\d+)\)$/, "Alles ($1)"],
+  ],
+};
+
+function matchPhraseOrDynamic(trimmed, map, dynList) {
+  if (map[trimmed]) return map[trimmed];
+  if (dynList) {
+    for (const [rx, rep] of dynList) {
+      if (rx.test(trimmed)) return trimmed.replace(rx, rep);
+    }
+  }
+  return null;
+}
+
 export function translateUiText(root = document.body) {
   if (!root || currentLang === "en") return;
   const map = UI_PHRASES[currentLang];
+  const dynList = DYNAMIC_PHRASES[currentLang];
   if (!map) return;
 
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
@@ -784,7 +930,7 @@ export function translateUiText(root = document.body) {
       }
       if (parent.closest("[data-no-i18n], .tx-merchant")) return NodeFilter.FILTER_REJECT;
       const trimmed = node.nodeValue.trim();
-      if (!trimmed || !map[trimmed]) return NodeFilter.FILTER_REJECT;
+      if (!trimmed || !matchPhraseOrDynamic(trimmed, map, dynList)) return NodeFilter.FILTER_REJECT;
       return NodeFilter.FILTER_ACCEPT;
     },
   });
@@ -794,14 +940,16 @@ export function translateUiText(root = document.body) {
   for (const node of nodes) {
     const raw = node.nodeValue;
     const trimmed = raw.trim();
-    const translated = map[trimmed];
+    const translated = matchPhraseOrDynamic(trimmed, map, dynList);
     if (translated) {
       node.nodeValue = raw.replace(trimmed, translated);
     }
   }
 
   root.querySelectorAll("input[placeholder], textarea[placeholder]").forEach(el => {
-    const ph = el.getAttribute("placeholder");
-    if (ph && map[ph]) el.setAttribute("placeholder", map[ph]);
+    if (el.closest("[data-no-i18n]")) return;
+    const ph = el.getAttribute("placeholder") || "";
+    const tr = map[ph] || map[ph.replace("...", "…")];
+    if (tr) el.setAttribute("placeholder", tr);
   });
 }
