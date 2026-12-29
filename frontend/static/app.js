@@ -98,7 +98,7 @@ const state = {
   receivablesData: { receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } },
   recFilter: "open",
   analytics: null,
-  analyticsRange: "6m",
+  analyticsRange: "period",
   analyticsIncludeTrips: false,
   analyticsHoverCat: null,
   wealth: null,
@@ -999,6 +999,19 @@ async function loadAll() {
     if (state.account !== "all") { q.set("account_id", state.account); txq.set("account_id", state.account); }
     if (state.txSearch.trim()) txq.set("search", state.txSearch.trim());
 
+    const anq = new URLSearchParams();
+    anq.set("range", state.analyticsRange);
+    anq.set("include_trips", state.analyticsIncludeTrips ? "1" : "0");
+    if (state.account !== "all") anq.set("account_id", state.account);
+    if (state.analyticsRange === "period") {
+      if (state.dateMode === "custom" && (state.dateFrom || state.dateTo)) {
+        if (state.dateFrom) anq.set("date_from", state.dateFrom);
+        if (state.dateTo) anq.set("date_to", state.dateTo);
+      } else {
+        anq.set("month", state.month);
+      }
+    }
+
     const [
       health, security, dashboard, txData, analytics, categories, rules,
       transfers, refunds, events, goalsData, receivablesData, wealth, tax, mcpStatus, settings,
@@ -1008,7 +1021,7 @@ async function loadAll() {
       api("/api/security/status"),
       api(`/api/dashboard?${q}`),
       api(`/api/transactions?${txq}`),
-      api(`/api/analytics?range=${encodeURIComponent(state.analyticsRange)}&include_trips=${state.analyticsIncludeTrips ? "1" : "0"}${state.account !== "all" ? `&account_id=${encodeURIComponent(state.account)}` : ""}`).catch(() => null),
+      api(`/api/analytics?${anq}`).catch(() => null),
       api("/api/categories"),
       api("/api/rules"),
       api("/api/transfers/candidates"),
@@ -1479,7 +1492,7 @@ function renderChrome() {
   const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Settings: "nav.settings" };
   const h1 = h1Map[h1Raw] ? t(h1Map[h1Raw]) : h1Raw;
   const isSettingsPage = ws === "settings";
-  const showFilters = ["dashboard", "transactions", "review", "budget", "subscriptions"].includes(state.page);
+  const showFilters = ["dashboard", "transactions", "review", "analytics", "budget", "subscriptions"].includes(state.page);
   const accounts = state.dashboard?.accounts || [];
   const period = state.dashboard?.period || {};
   const startDay = state.settings?.month_start_day || period.month_start_day || 1;
@@ -2070,8 +2083,8 @@ function renderAnalytics() {
   return `
     <div class="analytics-toolbar">
       <div class="seg-toggle" role="group" aria-label="Analytics range">
-        ${[["6m", "6M"], ["12m", "12M"], ["ytd", "YTD"], ["all", "All"]].map(([k, lbl]) =>
-          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}">${lbl}</button>`
+        ${[["period", t("analytics.current_period")], ["6m", "6M"], ["12m", "12M"], ["ytd", "YTD"], ["all", "All"]].map(([k, lbl]) =>
+          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}" data-no-i18n>${esc(lbl)}</button>`
         ).join("")}
       </div>
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
@@ -3675,6 +3688,7 @@ function bindEvents() {
     state.monthPickerYear = d.getFullYear();
     state.monthPickerOpen = false;
     state.dateMode = "cycle";
+    if (state.page === "analytics") state.analyticsRange = "period";
     loadAll();
   };
   const mpPrev = document.getElementById("btn-month-prev");
@@ -3700,6 +3714,7 @@ function bindEvents() {
     state.monthPickerYear = Number(cur.slice(0, 4));
     state.monthPickerOpen = false;
     state.dateMode = "cycle";
+    if (state.page === "analytics") state.analyticsRange = "period";
     loadAll();
   };
   document.querySelectorAll("[data-mp-select]").forEach(btn => {
@@ -3708,6 +3723,7 @@ function bindEvents() {
       state.monthPickerYear = Number(state.month.slice(0, 4));
       state.monthPickerOpen = false;
       state.dateMode = "cycle";
+      if (state.page === "analytics") state.analyticsRange = "period";
       loadAll();
     };
   });
@@ -3718,6 +3734,7 @@ function bindEvents() {
       const next = btn.dataset.dmode;
       if (next === state.dateMode) return;
       state.dateMode = next;
+      if (state.page === "analytics") state.analyticsRange = "period";
       if (next === "custom" && !state.dateFrom && !state.dateTo) {
         const p = state.dashboard?.period || {};
         state.dateFrom = p.date_from || `${state.month}-01`;
@@ -3727,9 +3744,9 @@ function bindEvents() {
     };
   });
   const rf = document.getElementById("range-from");
-  if (rf) rf.onchange = () => { state.dateFrom = rf.value; if (state.dateFrom && state.dateTo && state.dateFrom <= state.dateTo) loadAll(); };
+  if (rf) rf.onchange = () => { state.dateFrom = rf.value; if (state.page === "analytics") state.analyticsRange = "period"; if (state.dateFrom && state.dateTo && state.dateFrom <= state.dateTo) loadAll(); };
   const rt = document.getElementById("range-to");
-  if (rt) rt.onchange = () => { state.dateTo = rt.value; if (state.dateFrom && state.dateTo && state.dateFrom <= state.dateTo) loadAll(); };
+  if (rt) rt.onchange = () => { state.dateTo = rt.value; if (state.page === "analytics") state.analyticsRange = "period"; if (state.dateFrom && state.dateTo && state.dateFrom <= state.dateTo) loadAll(); };
   document.querySelectorAll("[data-preset]").forEach(btn => {
     btn.onclick = () => {
       const now = new Date();
@@ -3755,6 +3772,7 @@ function bindEvents() {
         toast("Start date must be on or before end date");
         return;
       }
+      if (state.page === "analytics") state.analyticsRange = "period";
       loadAll();
     };
   });

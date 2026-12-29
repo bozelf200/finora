@@ -1704,15 +1704,41 @@ async fn get_analytics(
     use chrono::Datelike;
 
     let conn = state.conn()?;
-    let range = q.get("range").map(|s| s.as_str()).unwrap_or("6m");
+    let range = q.get("range").map(|s| s.as_str()).unwrap_or("period");
     let include_trips = q.get("include_trips").map(|s| s == "1" || s == "true").unwrap_or(false);
     let account_id = q.get("account_id").filter(|s| !s.is_empty() && *s != "all").cloned();
     let base_currency: String = conn
         .query_row("SELECT base_currency FROM user_settings WHERE id = 1", [], |r| r.get(0))
         .unwrap_or_else(|_| "EUR".into());
 
-    let today = chrono::Utc::now().date_naive();
+    let today = chrono::Local::now().date_naive();
+    let mut single_cycle_label: Option<String> = None;
     let (date_from, date_to, month_keys): (String, String, Vec<String>) = match range {
+        "period" => {
+            let (mode, label, df, dt, _start_day) = resolve_query_period(&conn, &q)?;
+            if mode == "cycle" {
+                single_cycle_label = Some(label.clone());
+                (df, dt, vec![label])
+            } else {
+                let start_ym = if df.len() >= 7 { df[..7].to_string() } else { today.format("%Y-%m").to_string() };
+                let end_ym = if dt.len() >= 7 { dt[..7].to_string() } else { today.format("%Y-%m").to_string() };
+                let sp: Vec<&str> = start_ym.split('-').collect();
+                let ep: Vec<&str> = end_ym.split('-').collect();
+                let mut y: i32 = sp.first().and_then(|s| s.parse().ok()).unwrap_or(today.year());
+                let mut m: i32 = sp.get(1).and_then(|s| s.parse().ok()).unwrap_or(today.month() as i32);
+                let end_y: i32 = ep.first().and_then(|s| s.parse().ok()).unwrap_or(today.year());
+                let end_m: i32 = ep.get(1).and_then(|s| s.parse().ok()).unwrap_or(today.month() as i32);
+                let mut keys = Vec::new();
+                for _ in 0..120 {
+                    keys.push(format!("{y:04}-{m:02}"));
+                    if (y, m) >= (end_y, end_m) { break; }
+                    m += 1;
+                    if m > 12 { m = 1; y += 1; }
+                }
+                if keys.is_empty() { keys.push(start_ym); }
+                (df, dt, keys)
+            }
+        }
         "12m" => {
             let mut keys = Vec::with_capacity(12);
             let mut y = today.year();
@@ -1736,7 +1762,7 @@ async fn get_analytics(
         }
         "all" => {
             let min_date: Option<String> = conn
-                .query_row("SELECT MIN(booked_at) FROM transactions WHERE is_transfer = 0", [], |r| r.get(0))
+                .query_row("SELECT MIN(booked_at) FROM transactions WHERE deleted_at IS NULL AND is_transfer = 0", [], |r| r.get(0))
                 .ok()
                 .flatten();
             let start_ym = min_date
@@ -1901,7 +1927,13 @@ async fn get_analytics(
     for (id, date, merchant, amt, cat_id, ev_id, is_transfer, refund_of) in &rows {
         if *is_transfer { continue; }
         if *amt > 0.0 && repaid_tx_ids.contains(id) { continue; }
-        let ym = if date.len() >= 7 { &date[..7] } else { continue };
+        let ym = if let Some(lbl) = single_cycle_label.as_deref() {
+            lbl
+        } else if date.len() >= 7 {
+            &date[..7]
+        } else {
+            continue
+        };
         tx_count += 1;
 
         if let Some(splits) = splits_map.get(id) {
