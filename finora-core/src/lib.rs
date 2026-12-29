@@ -11,7 +11,7 @@ use aes_gcm::{
     Aes256Gcm, Nonce,
 };
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use rand::RngCore;
 use regex::Regex;
 use rusqlite::{params, Connection};
@@ -604,13 +604,117 @@ pub fn resolve_conflict(conn: &Connection, conflict_id: i64, resolution: &str) -
     Ok(json!({ "ok": true, "conflict_id": conflict_id, "resolution": resolution }))
 }
 
+pub fn upsert_accounts(conn: &Connection, rows: &[Value]) -> Result<usize, String> {
+    let now = now_rfc3339_ms();
+    let mut n = 0usize;
+    for a in rows {
+        let Some(id) = a.get("id").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let name = a.get("name").and_then(|v| v.as_str()).unwrap_or(id).trim();
+        let provider = a.get("provider").and_then(|v| v.as_str()).unwrap_or("synced");
+        let currency = a.get("currency").and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
+        let atype = a.get("account_type").and_then(|v| v.as_str()).unwrap_or("current");
+        let ext = a.get("external_id").and_then(|v| v.as_str()).unwrap_or(id);
+        let active = if a.get("is_active").and_then(|v| v.as_bool()).unwrap_or(true) { 1 } else { 0 };
+        conn.execute(
+            "INSERT INTO accounts(id, sync_id, provider, external_id, name, currency, account_type, is_active, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               provider = excluded.provider,
+               currency = excluded.currency,
+               account_type = excluded.account_type,
+               is_active = excluded.is_active,
+               updated_at = excluded.updated_at",
+            params![id, Uuid::new_v4().to_string(), provider, ext, name, currency, atype, active, now],
+        )
+        .map_err(|e| format!("upsert account: {e}"))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+pub fn upsert_categories(conn: &Connection, rows: &[Value]) -> Result<usize, String> {
+    let now = now_rfc3339_ms();
+    let mut n = 0usize;
+    for c in rows {
+        let Some(id) = c.get("id").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let name = c.get("name").and_then(|v| v.as_str()).unwrap_or(id).trim();
+        let color = c.get("color").and_then(|v| v.as_str()).unwrap_or("#64748b");
+        let order = c.get("sort_order").and_then(|v| v.as_i64()).unwrap_or(100);
+        let budget = c.get("monthly_budget").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let is_sys = if c.get("is_system").and_then(|v| v.as_bool()).unwrap_or(false) { 1 } else { 0 };
+        let _ = conn.execute(
+            "DELETE FROM categories WHERE name = ?1 AND id != ?2",
+            params![name, id],
+        );
+        conn.execute(
+            "INSERT INTO categories(id, sync_id, name, color, sort_order, monthly_budget, is_system, is_active, updated_at, deleted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               color = excluded.color,
+               sort_order = excluded.sort_order,
+               monthly_budget = excluded.monthly_budget,
+               updated_at = excluded.updated_at",
+            params![id, Uuid::new_v4().to_string(), name, color, order, budget, is_sys, now],
+        )
+        .map_err(|e| format!("upsert category: {e}"))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+pub fn cycle_bounds_for_month(month: &str, start_day: u32) -> (String, String, String) {
+    let sd = start_day.clamp(1, 28);
+    let parsed = NaiveDate::parse_from_str(&format!("{}-01", month.trim().get(..7).unwrap_or("2026-12")), "%Y-%m-%d")
+        .unwrap_or_else(|_| Utc::now().date_naive());
+    let ym = parsed.format("%Y-%m").to_string();
+    if sd == 1 {
+        let from = format!("{ym}-01");
+        let next = if parsed.month() == 12 {
+            NaiveDate::from_ymd_opt(parsed.year() + 1, 1, 1).unwrap()
+        } else {
+            NaiveDate::from_ymd_opt(parsed.year(), parsed.month() + 1, 1).unwrap()
+        };
+        let to = next.format("%Y-%m-%d").to_string();
+        return (ym, from, to);
+    }
+    let prev = if parsed.month() == 1 {
+        NaiveDate::from_ymd_opt(parsed.year() - 1, 12, sd).unwrap()
+    } else {
+        NaiveDate::from_ymd_opt(parsed.year(), parsed.month() - 1, sd).unwrap()
+    };
+    let end = NaiveDate::from_ymd_opt(parsed.year(), parsed.month(), sd).unwrap();
+    (ym, prev.format("%Y-%m-%d").to_string(), end.format("%Y-%m-%d").to_string())
+}
+
+pub fn active_cycle_month(conn: &Connection) -> String {
+    let sd: u32 = get_meta(conn, "month_start_day").parse().unwrap_or(1).clamp(1, 28);
+    let today = Utc::now().date_naive();
+    if sd > 1 && today.day() >= sd {
+        let next = if today.month() == 12 {
+            NaiveDate::from_ymd_opt(today.year() + 1, 1, 1).unwrap()
+        } else {
+            NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1).unwrap()
+        };
+        next.format("%Y-%m").to_string()
+    } else {
+        today.format("%Y-%m").to_string()
+    }
+}
+
 pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value, String> {
-    let prefix = if month.trim().len() >= 7 {
+    let sd: u32 = get_meta(conn, "month_start_day").parse().unwrap_or(1).clamp(1, 28);
+    let target_month = if month.trim().len() >= 7 {
         month.trim()[..7].to_string()
     } else {
-        Utc::now().format("%Y-%m").to_string()
+        active_cycle_month(conn)
     };
-    let like = format!("{prefix}%");
+    let (ym, date_from, date_to) = cycle_bounds_for_month(&target_month, sd);
 
     let (income, spend, tx_count, uncat): (f64, f64, i64, i64) = conn
         .query_row(
@@ -620,8 +724,8 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
                 COUNT(*),
                 SUM(CASE WHEN COALESCE(category_id, 'other') = 'other' AND is_transfer = 0 THEN 1 ELSE 0 END)
              FROM transactions
-             WHERE deleted_at IS NULL AND booked_at LIKE ?1",
-            params![like],
+             WHERE deleted_at IS NULL AND substr(booked_at, 1, 10) >= ?1 AND substr(booked_at, 1, 10) < ?2",
+            params![date_from, date_to],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0))),
         )
         .unwrap_or((0.0, 0.0, 0, 0));
@@ -635,14 +739,15 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
                     COUNT(*) AS cnt
              FROM transactions t
              LEFT JOIN categories c ON c.id = COALESCE(t.category_id, 'other')
-             WHERE t.deleted_at IS NULL AND t.is_transfer = 0 AND t.amount < 0 AND t.booked_at LIKE ?1
+             WHERE t.deleted_at IS NULL AND t.is_transfer = 0 AND t.amount < 0
+               AND substr(t.booked_at, 1, 10) >= ?1 AND substr(t.booked_at, 1, 10) < ?2
              GROUP BY cid
              ORDER BY spent DESC
              LIMIT 10",
         )
         .map_err(|e| e.to_string())?;
     let categories: Vec<Value> = cat_stmt
-        .query_map(params![like], |r| {
+        .query_map(params![date_from, date_to], |r| {
             Ok(json!({
                 "id": r.get::<_, String>(0)?,
                 "name": r.get::<_, String>(1)?,
@@ -656,7 +761,10 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
         .collect();
 
     Ok(json!({
-        "month": prefix,
+        "month": ym,
+        "date_from": date_from,
+        "date_to": date_to,
+        "month_start_day": sd,
         "income": income,
         "spending": spend,
         "net_cashflow": income - spend,
@@ -1084,10 +1192,12 @@ pub fn apply_remote_pull(
             params![acc_id, Uuid::new_v4().to_string(), rem.currency, now],
         );
 
-        // Fuzzy duplicate check within ±3 days on same amount/currency
+        // Fuzzy duplicate check ONLY between a manual offline entry and a bank/synced record
+        // (never flag two distinct synced bank transactions from the same desktop server!).
+        let rem_is_manual = rem.external_id.starts_with("manual-");
         let dup_found = if rem.deleted_at.is_none() {
             conn.prepare(
-                "SELECT sync_id, booked_at, merchant_name FROM transactions WHERE account_id=?1 AND currency=?2 AND abs(amount - ?3) < 0.005 AND deleted_at IS NULL",
+                "SELECT sync_id, booked_at, external_id FROM transactions WHERE account_id=?1 AND currency=?2 AND abs(amount - ?3) < 0.005 AND deleted_at IS NULL",
             )
             .ok()
             .and_then(|mut s| {
@@ -1099,7 +1209,11 @@ pub fn apply_remote_pull(
             })
             .unwrap_or_default()
             .into_iter()
-            .find(|(_, dt, _)| date_diff_days(dt, &rem.booked_at).map(|d| d <= 3).unwrap_or(false))
+            .find(|(_, dt, ext)| {
+                let loc_is_manual = ext.starts_with("manual-");
+                loc_is_manual != rem_is_manual
+                    && date_diff_days(dt, &rem.booked_at).map(|d| d <= 3).unwrap_or(false)
+            })
         } else {
             None
         };

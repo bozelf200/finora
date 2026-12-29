@@ -38,6 +38,8 @@
     "allow-mobile-get-config",
     "allow-mobile-set-config",
     "allow-mobile-http-request",
-    "allow-mobile-probe-lan"
+    "allow-mobile-probe-lan",
+    "allow-mobile-upsert-accounts",
+    "allow-mobile-upsert-categories"
   ]
 }

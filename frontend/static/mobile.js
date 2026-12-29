@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.40";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.41";
 
 const mState = {
   tab: "overview",
@@ -18,7 +18,7 @@ const mState = {
   syncing: false,
   search: "",
   filter: "all",
-  month: localIsoMonth(),
+  month: "",
   sheetOpen: false,
   sheetDismiss: null,
 };
@@ -179,7 +179,7 @@ function renderOverviewTab() {
     <div class="m-large-title-row">
       <div>
         <h1 class="m-large-title">${esc(t("mob.tab_overview"))}</h1>
-        <p class="m-subtitle">${esc(mState.month)}</p>
+        <p class="m-subtitle num">${esc(d.date_from && d.date_to ? `${d.month || ""} · ${d.date_from} → ${d.date_to}` : (d.month || ""))}</p>
       </div>
       ${statusPillHtml()}
     </div>
@@ -1035,17 +1035,21 @@ async function runDesktopSync() {
       }
     }
 
-    // 3. Pull updates since cursor (only if push didn't require login)
+    // 3. Pull ALL pages of updates since cursor
     if (!needsLogin) {
-      const cursor = mState.summary.last_cursor || "";
-      const pullRes = await pinnedFetch(
-        "GET",
-        `${base}/api/sync/pull?since=${encodeURIComponent(cursor)}&limit=200`,
-        { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }
-      );
-      if (pullRes.status === 401) {
-        needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
-      } else {
+      let cursor = mState.summary.last_cursor || "";
+      let totalPulled = 0;
+      let totalConflicts = 0;
+      for (let page = 0; page < 50; page++) {
+        const pullRes = await pinnedFetch(
+          "GET",
+          `${base}/api/sync/pull?since=${encodeURIComponent(cursor)}&limit=200`,
+          { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }
+        );
+        if (pullRes.status === 401) {
+          needsLogin = { base, pin: expectedPin || healthRes.peerCertFp };
+          break;
+        }
         if (!pullRes.ok) throw new Error(pullRes.json?.error || `Pull failed (HTTP ${pullRes.status})`);
         const pullData = pullRes.json || {};
         const applied = await invoke("mobile_apply_pull", {
@@ -1053,14 +1057,42 @@ async function runDesktopSync() {
           peerName: mState.summary.paired_host || "Desktop",
           transactions: pullData.transactions || [],
         });
+        totalPulled += Number(applied?.inserted || 0) + Number(applied?.merged || 0);
+        totalConflicts += Number(applied?.conflicts || 0);
         if (pullData.next_cursor) {
-          await invoke("mobile_set_cursor", { cursor: pullData.next_cursor });
+          cursor = pullData.next_cursor;
+          await invoke("mobile_set_cursor", { cursor });
         }
+        if (!pullData.has_more || !(pullData.transactions || []).length) break;
+      }
+
+      if (!needsLogin) {
+        // 4. Sync real account names, categories, and month_start_day cycle setting
+        const [acctsRes, catsRes, setRes] = await Promise.all([
+          pinnedFetch("GET", `${base}/api/accounts`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
+          pinnedFetch("GET", `${base}/api/categories`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
+          pinnedFetch("GET", `${base}/api/settings`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
+        ]);
+        if (acctsRes?.ok && Array.isArray(acctsRes.json?.accounts)) {
+          await invoke("mobile_upsert_accounts", { accounts: acctsRes.json.accounts }).catch(() => {});
+        } else if (acctsRes?.ok && Array.isArray(acctsRes.json)) {
+          await invoke("mobile_upsert_accounts", { accounts: acctsRes.json }).catch(() => {});
+        }
+        if (catsRes?.ok && Array.isArray(catsRes.json?.categories)) {
+          await invoke("mobile_upsert_categories", { categories: catsRes.json.categories }).catch(() => {});
+        } else if (catsRes?.ok && Array.isArray(catsRes.json)) {
+          await invoke("mobile_upsert_categories", { categories: catsRes.json }).catch(() => {});
+        }
+        const msd = setRes?.ok ? (setRes.json?.month_start_day ?? setRes.json?.settings?.month_start_day) : null;
+        if (msd) {
+          await invoke("mobile_set_config", { key: "month_start_day", value: String(msd) }).catch(() => {});
+        }
+
         await invoke("mobile_set_config", { key: "last_sync_at", value: new Date().toISOString() });
         await refreshMobileData();
-        const pulled = Number(applied?.inserted || 0) + Number(applied?.merged || 0);
-        const conflicts = Number(applied?.conflicts || 0);
-        mToast(conflicts > 0 ? t("mob.sync_done_conf", { pushed, pulled, conflicts }) : t("mob.sync_done", { pushed, pulled }));
+        mToast(totalConflicts > 0
+          ? t("mob.sync_done_conf", { pushed, pulled: totalPulled, conflicts: totalConflicts })
+          : t("mob.sync_done", { pushed, pulled: totalPulled }));
       }
     }
   } catch (err) {

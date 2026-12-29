@@ -697,6 +697,36 @@ async fn mobile_probe_lan(port: Option<u16>) -> Result<serde_json::Value, String
     }
 }
 
+#[tauri::command]
+fn mobile_upsert_accounts(app: tauri::AppHandle, accounts: serde_json::Value) -> Result<usize, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let arr = accounts.as_array().ok_or("accounts must be an array")?;
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::upsert_accounts(&conn, arr);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, accounts);
+        Err("mobile_upsert_accounts is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_upsert_categories(app: tauri::AppHandle, categories: serde_json::Value) -> Result<usize, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let arr = categories.as_array().ok_or("categories must be an array")?;
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::upsert_categories(&conn, arr);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, categories);
+        Err("mobile_upsert_categories is only available on mobile".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -728,6 +758,8 @@ pub fn run() {
             mobile_set_config,
             mobile_http_request,
             mobile_probe_lan,
+            mobile_upsert_accounts,
+            mobile_upsert_categories,
         ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

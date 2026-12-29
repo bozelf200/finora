@@ -63,6 +63,8 @@ fn main() {
                 "mobile_set_config",
                 "mobile_http_request",
                 "mobile_probe_lan",
+                "mobile_upsert_accounts",
+                "mobile_upsert_categories",
             ]),
         ),
     )
