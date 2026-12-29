@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.16";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.17";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -341,27 +341,9 @@ let authSlideTimer = null;
 let authSlideIdx = 0;
 
 const AUTH_SLIDES = [
-  {
-    eyebrow: "01 · Local-First Vault",
-    title: "Your ledger stays strictly yours.",
-    desc: "Encrypted at rest with AES-256-GCM (AAD-bound) and Argon2id key derivation. Zero third-party cloud tracking.",
-    stat: "AES-256-GCM",
-    statLbl: "Hardware-local encryption · zero cloud lock-in",
-  },
-  {
-    eyebrow: "02 · Budget & Cashflow",
-    title: "Plan by your real payday cycle.",
-    desc: "Custom month start days, split transactions, isolated trip reports (PDF), and live fixed-vs-flexible budget rulers.",
-    stat: "Day 1–28",
-    statLbl: "Payday cycles, custom ranges & PDF reports",
-  },
-  {
-    eyebrow: "03 · Wealth & Sync",
-    title: "Mac & Android, synced privately.",
-    desc: "Stacked multi-asset trends with liabilities below €0, FIFO tax summary foundation, and private LAN / Tailscale sync.",
-    stat: "Tauri 2 + Rust",
-    statLbl: "Native macOS app & lightweight Android client",
-  },
+  { eye: "auth.s1_eye", title: "auth.s1_title", desc: "auth.s1_desc", stat: "auth.s1_stat", lbl: "auth.s1_lbl" },
+  { eye: "auth.s2_eye", title: "auth.s2_title", desc: "auth.s2_desc", stat: "auth.s2_stat", lbl: "auth.s2_lbl" },
+  { eye: "auth.s3_eye", title: "auth.s3_title", desc: "auth.s3_desc", stat: "auth.s3_stat", lbl: "auth.s3_lbl" },
 ];
 
 function passwordScore(pw) {
@@ -416,12 +398,12 @@ function authShowcaseHtml() {
       <div class="auth-slides-wrap">
         <div class="auth-slides-track" id="auth-slides-track" style="transform:translateX(-${authSlideIdx * 100}%)">
           ${AUTH_SLIDES.map(s => `
-            <article class="auth-slide">
-              <div class="auth-slide-eyebrow">${esc(s.eyebrow)}</div>
-              <h2>${esc(s.title)}</h2>
-              <p>${esc(s.desc)}</p>
+            <article class="auth-slide" data-no-i18n>
+              <div class="auth-slide-eyebrow">${esc(t(s.eye))}</div>
+              <h2>${esc(t(s.title))}</h2>
+              <p>${esc(t(s.desc))}</p>
               <div class="auth-mini-visual">
-                <div><strong class="num">${esc(s.stat)}</strong><span>${esc(s.statLbl)}</span></div>
+                <div><strong class="num">${esc(t(s.stat))}</strong><span>${esc(t(s.lbl))}</span></div>
               </div>
             </article>
           `).join("")}
