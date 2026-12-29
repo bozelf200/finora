@@ -893,3 +893,241 @@ fn extract_enable_banking_code_handles_raw_and_full_url() {
     assert_eq!(extract_eb_code(Some(""), Some("https://example.com/cb?error=denied")), None);
     assert_eq!(extract_eb_code(None, None), None);
 }
+
+#[test]
+fn sync_engine_push_pull_lww_and_conflicts() {
+    use finance_os_server::sync::{
+        apply_sync_push, compute_tx_content_hash, list_conflicts, pull_since, resolve_conflict,
+        SyncPushRequest, SyncTransactionPayload,
+    };
+    use std::collections::BTreeMap;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("sync.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+
+    conn.execute(
+        "INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('a1', 'enablebanking', 'ext-a1', 'Main', 'EUR')",
+        [],
+    )
+    .unwrap();
+    let base_hash = compute_tx_content_hash("a1", "2026-12-28", -42.50, "EUR", "Fresh Market", "Groceries");
+    conn.execute(
+        "INSERT INTO transactions(sync_id, account_id, external_id, booked_at, merchant_name, description, note, amount, currency, base_amount, base_currency, category_id, content_hash, updated_at, field_updated_at)
+         VALUES ('sid-1', 'a1', 'bank-1', '2026-12-28', 'Fresh Market', 'Groceries', 'Local note', -42.50, 'EUR', -42.50, 'EUR', 'other', ?1, '2026-12-28T10:00:00.000Z', '{\"note\":\"2026-12-28T12:00:00.000Z\",\"category_id\":\"2026-12-28T10:00:00.000Z\"}')",
+        params![base_hash],
+    )
+    .unwrap();
+
+    // 1. Complementary + LWW merge: remote updates category_id (newer) and note (older) -> BOTH win!
+    let mut remote_ft = BTreeMap::new();
+    remote_ft.insert("category_id".to_string(), "2026-12-28T13:00:00.000Z".to_string());
+    remote_ft.insert("note".to_string(), "2026-12-28T10:05:00.000Z".to_string());
+    let res1 = apply_sync_push(
+        &conn,
+        &SyncPushRequest {
+            device_id: "android-1".into(),
+            device_name: "Pixel 9".into(),
+            transactions: vec![SyncTransactionPayload {
+                sync_id: "sid-1".into(),
+                account_id: "a1".into(),
+                external_id: "bank-1".into(),
+                booked_at: "2026-12-28".into(),
+                merchant_name: "Fresh Market".into(),
+                description: "Groceries".into(),
+                note: "Older phone note".into(),
+                amount: -42.50,
+                currency: "EUR".into(),
+                category_id: Some("groceries".into()),
+                event_id: None,
+                is_recurring: false,
+                is_transfer: false,
+                content_hash: base_hash.clone(),
+                updated_at: "2026-12-28T13:00:00.000Z".into(),
+                deleted_at: None,
+                origin_device_id: "android-1".into(),
+                field_updated_at: remote_ft,
+                splits: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(res1.auto_merged_count, 1);
+    assert_eq!(res1.conflict_count, 0);
+    let (cat, note): (String, String) = conn
+        .query_row("SELECT category_id, note FROM transactions WHERE sync_id = 'sid-1'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!(cat, "groceries");
+    assert_eq!(note, "Local note");
+
+    // 2. Identical push -> skipped
+    let res_skip = apply_sync_push(
+        &conn,
+        &SyncPushRequest {
+            device_id: "android-1".into(),
+            device_name: "Pixel 9".into(),
+            transactions: vec![SyncTransactionPayload {
+                sync_id: "sid-1".into(),
+                account_id: "a1".into(),
+                external_id: "bank-1".into(),
+                booked_at: "2026-12-28".into(),
+                merchant_name: "Fresh Market".into(),
+                description: "Groceries".into(),
+                note: "Local note".into(),
+                amount: -42.50,
+                currency: "EUR".into(),
+                category_id: Some("groceries".into()),
+                event_id: None,
+                is_recurring: false,
+                is_transfer: false,
+                content_hash: base_hash.clone(),
+                updated_at: "2026-12-28T13:05:00.000Z".into(),
+                deleted_at: None,
+                origin_device_id: "android-1".into(),
+                field_updated_at: BTreeMap::new(),
+                splits: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(res_skip.skipped_count, 1);
+
+    // 3. Amount dual-edit -> recorded in sync_conflicts (amount_date), resolved with keep_both
+    let res_amt = apply_sync_push(
+        &conn,
+        &SyncPushRequest {
+            device_id: "android-1".into(),
+            device_name: "Pixel 9".into(),
+            transactions: vec![SyncTransactionPayload {
+                sync_id: "sid-1".into(),
+                account_id: "a1".into(),
+                external_id: "bank-1".into(),
+                booked_at: "2026-12-28".into(),
+                merchant_name: "Fresh Market".into(),
+                description: "Groceries".into(),
+                note: "Local note".into(),
+                amount: -45.20,
+                currency: "EUR".into(),
+                category_id: Some("groceries".into()),
+                event_id: None,
+                is_recurring: false,
+                is_transfer: false,
+                content_hash: String::new(),
+                updated_at: "2026-12-28T14:35:00.000Z".into(),
+                deleted_at: None,
+                origin_device_id: "android-1".into(),
+                field_updated_at: BTreeMap::new(),
+                splits: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(res_amt.conflict_count, 1);
+    let cid = res_amt.conflict_ids[0];
+    assert_eq!(list_conflicts(&conn, false).unwrap()[0].conflict_kind, "amount_date");
+    resolve_conflict(&conn, cid, "keep_both").unwrap();
+    let total_tx: i64 = conn.query_row("SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL", [], |r| r.get(0)).unwrap();
+    assert_eq!(total_tx, 2);
+
+    // 4. Delete vs Edit -> recorded in sync_conflicts (delete_vs_edit), use_remote applies tombstone
+    let res_del = apply_sync_push(
+        &conn,
+        &SyncPushRequest {
+            device_id: "android-1".into(),
+            device_name: "Pixel 9".into(),
+            transactions: vec![SyncTransactionPayload {
+                sync_id: "sid-1".into(),
+                account_id: "a1".into(),
+                external_id: "bank-1".into(),
+                booked_at: "2026-12-28".into(),
+                merchant_name: "Fresh Market".into(),
+                description: "Groceries".into(),
+                note: "Local note".into(),
+                amount: -42.50,
+                currency: "EUR".into(),
+                category_id: Some("groceries".into()),
+                event_id: None,
+                is_recurring: false,
+                is_transfer: false,
+                content_hash: base_hash,
+                updated_at: "2026-12-28T15:00:00.000Z".into(),
+                deleted_at: Some("2026-12-28T15:00:00.000Z".into()),
+                origin_device_id: "android-1".into(),
+                field_updated_at: BTreeMap::new(),
+                splits: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(res_del.conflict_count, 1);
+    assert_eq!(list_conflicts(&conn, false).unwrap()[0].conflict_kind, "delete_vs_edit");
+    resolve_conflict(&conn, res_del.conflict_ids[0], "use_remote").unwrap();
+
+    // 5. pull_since returns tombstone so peer learns about deletion
+    let pulled = pull_since(&conn, "2026-12-28T00:00:00.000Z", 50).unwrap();
+    assert!(pulled.transactions.iter().any(|t| t.sync_id == "sid-1" && t.deleted_at.is_some()));
+
+    // 6. Cross-source manual vs bank auto-merge within ±3 days
+    let res_dup = apply_sync_push(
+        &conn,
+        &SyncPushRequest {
+            device_id: "android-1".into(),
+            device_name: "Pixel 9".into(),
+            transactions: vec![SyncTransactionPayload {
+                sync_id: "sid-manual-cafe".into(),
+                account_id: "a1".into(),
+                external_id: "manual-cafe-1".into(),
+                booked_at: "2026-12-26".into(),
+                merchant_name: "Corner Cafe".into(),
+                description: "".into(),
+                note: "Offline coffee".into(),
+                amount: -8.40,
+                currency: "EUR".into(),
+                category_id: Some("dining".into()),
+                event_id: None,
+                is_recurring: false,
+                is_transfer: false,
+                content_hash: String::new(),
+                updated_at: "2026-12-26T10:00:00.000Z".into(),
+                deleted_at: None,
+                origin_device_id: "android-1".into(),
+                field_updated_at: BTreeMap::new(),
+                splits: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(res_dup.inserted_count, 1);
+    let res_bank = apply_sync_push(
+        &conn,
+        &SyncPushRequest {
+            device_id: "mac-1".into(),
+            device_name: "Mac".into(),
+            transactions: vec![SyncTransactionPayload {
+                sync_id: "sid-bank-cafe".into(),
+                account_id: "a1".into(),
+                external_id: "eb-cafe-99".into(),
+                booked_at: "2026-12-28".into(),
+                merchant_name: "Corner Cafe NL".into(),
+                description: "POS".into(),
+                note: "".into(),
+                amount: -8.40,
+                currency: "EUR".into(),
+                category_id: Some("other".into()),
+                event_id: None,
+                is_recurring: false,
+                is_transfer: false,
+                content_hash: String::new(),
+                updated_at: "2026-12-28T09:00:00.000Z".into(),
+                deleted_at: None,
+                origin_device_id: "mac-1".into(),
+                field_updated_at: BTreeMap::new(),
+                splits: vec![],
+            }],
+        },
+    )
+    .unwrap();
+    assert_eq!(res_bank.auto_merged_count, 1);
+    assert_eq!(res_bank.conflict_count, 0);
+}

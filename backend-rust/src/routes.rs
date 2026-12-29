@@ -157,6 +157,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/mcp/settings", put(update_mcp_settings))
         .route("/mcp/rotate-token", post(rotate_mcp_token))
         .route("/mcp/external-assets", get(list_mcp_external_assets).delete(clear_mcp_external_assets))
+        // Offline Sync & Conflict Management (Phase 1: push/pull, field-level LWW, tombstones)
+        .route("/sync/status", get(get_sync_status_route))
+        .route("/sync/push", post(sync_push_route))
+        .route("/sync/pull", get(sync_pull_route))
+        .route("/sync/conflicts", get(list_sync_conflicts_route))
+        .route("/sync/conflicts/:id/resolve", post(resolve_sync_conflict_route))
         // Settings & Encrypted Integration Credentials
         .route("/settings", get(get_settings).put(update_settings))
         .route("/credentials", get(list_credentials))
@@ -1473,7 +1479,7 @@ async fn get_dashboard(
     let mut stmt = conn.prepare(
         "SELECT id, amount, category_id, event_id, is_recurring, is_transfer, refund_of_transaction_id, booked_at, account_id
          FROM transactions
-         WHERE booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)",
+         WHERE deleted_at IS NULL AND booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)",
     )?;
     let tx_rows: Vec<(i64, f64, String, Option<i64>, bool, bool, Option<i64>, String, String)> = stmt
         .query_map(params![date_from, date_to, account_id], |r| {
@@ -1749,7 +1755,7 @@ async fn get_analytics(
     let mut stmt = conn.prepare(
         "SELECT id, booked_at, merchant_name, amount, category_id, event_id, is_transfer, refund_of_transaction_id
          FROM transactions
-         WHERE booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)
+         WHERE deleted_at IS NULL AND booked_at >= ?1 AND booked_at <= ?2 AND (?3 IS NULL OR account_id = ?3)
          ORDER BY booked_at ASC, id ASC",
     )?;
     let rows: Vec<(i64, String, String, f64, String, Option<i64>, bool, Option<i64>)> = stmt
@@ -2119,7 +2125,7 @@ async fn list_transactions(
          FROM transactions t
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN events e ON e.id = t.event_id
-         WHERE t.booked_at >= ?1 AND t.booked_at <= ?2
+         WHERE t.deleted_at IS NULL AND t.booked_at >= ?1 AND t.booked_at <= ?2
            AND (?3 IS NULL OR t.account_id = ?3)
            AND (?4 IS NULL OR coalesce(t.category_id, 'other') = ?4)
            AND (?5 IS NULL OR lower(t.merchant_name || ' ' || t.note || ' ' || t.description) LIKE ?5)
@@ -2200,26 +2206,42 @@ async fn create_transaction(
         .is_recurring
         .unwrap_or(is_statistically_recurring(&conn, &acct_id, &p.merchant_name, p.amount, tol_pct)?);
 
-    let ext_id = format!("manual-{}", uuid::Uuid::new_v4());
+    let sync_id = uuid::Uuid::new_v4().to_string();
+    let ext_id = format!("manual-{sync_id}");
+    let note_val = p.note.unwrap_or_default();
+    let now_ts = crate::sync::now_rfc3339_ms();
+    let dev_id = crate::sync::ensure_device_id(&conn)?;
+    let chash = crate::sync::compute_tx_content_hash(
+        &acct_id,
+        &p.booked_at,
+        p.amount,
+        &currency,
+        p.merchant_name.trim(),
+        &desc,
+    );
     conn.execute(
-        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, description, note, amount, currency, base_amount, base_currency, category_id, event_id, is_recurring)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?7, ?8, ?9, ?10, ?11)",
+        "INSERT INTO transactions(sync_id, account_id, external_id, booked_at, merchant_name, description, note, amount, currency, base_amount, base_currency, category_id, event_id, is_recurring, content_hash, updated_at, origin_device_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
+            sync_id,
             acct_id,
             ext_id,
             p.booked_at,
             p.merchant_name.trim(),
             desc,
-            p.note.unwrap_or_default(),
+            note_val,
             p.amount,
             currency,
             auto_cat,
             p.event_id,
-            if rec { 1 } else { 0 }
+            if rec { 1 } else { 0 },
+            chash,
+            now_ts,
+            dev_id,
         ],
     )?;
     let id = conn.last_insert_rowid();
-    Ok((StatusCode::CREATED, Json(json!({ "id": id, "category_id": auto_cat, "is_recurring": rec }))))
+    Ok((StatusCode::CREATED, Json(json!({ "id": id, "sync_id": sync_id, "category_id": auto_cat, "is_recurring": rec }))))
 }
 
 #[derive(Deserialize)]
@@ -2237,12 +2259,16 @@ async fn update_transaction(
     Json(p): Json<UpdateTxInput>,
 ) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
+    let dev_id = crate::sync::ensure_device_id(&conn)?;
+    let mut touched: Vec<&str> = Vec::new();
     let mut outside_trip_dates = false;
     if let Some(note) = p.note {
-        conn.execute("UPDATE transactions SET note = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![note.trim(), id])?;
+        conn.execute("UPDATE transactions SET note = ?1 WHERE id = ?2", params![note.trim(), id])?;
+        touched.push("note");
     }
     if let Some(cat) = p.category_id {
-        conn.execute("UPDATE transactions SET category_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![cat, id])?;
+        conn.execute("UPDATE transactions SET category_id = ?1 WHERE id = ?2", params![cat, id])?;
+        touched.push("category_id");
     }
     if let Some(ev_opt) = p.event_id {
         // NO hard date lock: allow pre-trip flight/hotel bookings, only return soft indicator!
@@ -2253,25 +2279,31 @@ async fn update_transaction(
                 }
             }
         }
-        conn.execute("UPDATE transactions SET event_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![ev_opt, id])?;
+        conn.execute("UPDATE transactions SET event_id = ?1 WHERE id = ?2", params![ev_opt, id])?;
+        touched.push("event_id");
     }
     if let Some(rec) = p.is_recurring {
-        conn.execute("UPDATE transactions SET is_recurring = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2", params![if rec { 1 } else { 0 }, id])?;
+        conn.execute("UPDATE transactions SET is_recurring = ?1 WHERE id = ?2", params![if rec { 1 } else { 0 }, id])?;
+        touched.push("is_recurring");
     }
     if let Some(refund_opt) = p.refund_of_transaction_id {
         if let Some(pid) = refund_opt {
             if pid == id {
                 return Err(AppError::bad_request("A transaction cannot be linked as a refund of itself"));
             }
-            let exists: i64 = conn.query_row("SELECT COUNT(*) FROM transactions WHERE id = ?1", [pid], |r| r.get(0))?;
+            let exists: i64 = conn.query_row("SELECT COUNT(*) FROM transactions WHERE id = ?1 AND deleted_at IS NULL", [pid], |r| r.get(0))?;
             if exists == 0 {
                 return Err(AppError::not_found("Target purchase transaction not found"));
             }
         }
         conn.execute(
-            "UPDATE transactions SET refund_of_transaction_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+            "UPDATE transactions SET refund_of_transaction_id = ?1 WHERE id = ?2",
             params![refund_opt, id],
         )?;
+        touched.push("refund_of_transaction_id");
+    }
+    if !touched.is_empty() {
+        let _ = crate::sync::stamp_tx_fields(&conn, id, &touched, &dev_id);
     }
     Ok(Json(json!({ "id": id, "updated": true, "outside_trip_dates": outside_trip_dates })))
 }
@@ -2281,8 +2313,14 @@ async fn delete_transaction(
     Path(id): Path<i64>,
 ) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
-    conn.execute("DELETE FROM transactions WHERE id = ?1", [id])?;
-    Ok(Json(json!({ "deleted": id })))
+    let now = crate::sync::now_rfc3339_ms();
+    let dev_id = crate::sync::ensure_device_id(&conn)?;
+    // Soft-delete tombstone so synced devices don't resurrect deleted transactions.
+    conn.execute(
+        "UPDATE transactions SET deleted_at = ?1, updated_at = ?1, origin_device_id = ?2 WHERE id = ?3",
+        params![now, dev_id, id],
+    )?;
+    Ok(Json(json!({ "deleted": id, "deleted_at": now })))
 }
 
 #[derive(Deserialize)]
@@ -4322,4 +4360,60 @@ async fn list_access_log(State(state): State<Arc<AppState>>) -> AppResult<Json<V
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Json(rows))
+}
+
+/* ================= Phase 1 Offline Sync & Conflict Routes ================= */
+
+async fn get_sync_status_route(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let st = crate::sync::get_sync_status(&conn)?;
+    Ok(Json(serde_json::to_value(st)?))
+}
+
+async fn sync_push_route(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<crate::sync::SyncPushRequest>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let res = crate::sync::apply_sync_push(&conn, &p)?;
+    Ok(Json(serde_json::to_value(res)?))
+}
+
+async fn sync_pull_route(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let since = q.get("since").map(|s| s.as_str()).unwrap_or("");
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(200);
+    let res = crate::sync::pull_since(&conn, since, limit)?;
+    Ok(Json(serde_json::to_value(res)?))
+}
+
+async fn list_sync_conflicts_route(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let include_resolved = q.get("status").map(|s| s.as_str()) == Some("all");
+    let rows = crate::sync::list_conflicts(&conn, include_resolved)?;
+    Ok(Json(json!({ "conflicts": rows, "count": rows.len() })))
+}
+
+#[derive(Deserialize)]
+struct ResolveConflictInput {
+    resolution: String,
+}
+
+async fn resolve_sync_conflict_route(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<ResolveConflictInput>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    let res = crate::sync::resolve_conflict(&conn, id, &p.resolution)?;
+    Ok(Json(res))
 }

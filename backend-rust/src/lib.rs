@@ -12,6 +12,7 @@ pub mod mcp;
 pub mod routes;
 pub mod rules;
 pub mod scheduler;
+pub mod sync;
 pub mod tls;
 pub mod trip_report;
 pub mod vault;

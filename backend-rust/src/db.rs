@@ -396,6 +396,37 @@ pub fn initialize(path: &Path) -> AppResult<()> {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             UNIQUE(source_label, external_key)
         );
+
+        -- Phase 1 offline sync & conflict management metadata
+        CREATE TABLE IF NOT EXISTS sync_meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_peers (
+            device_id TEXT PRIMARY KEY,
+            device_name TEXT NOT NULL DEFAULT '',
+            last_cursor TEXT NOT NULL DEFAULT '',
+            last_pushed_at TEXT,
+            last_pulled_at TEXT,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        CREATE TABLE IF NOT EXISTS sync_conflicts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            entity_type TEXT NOT NULL DEFAULT 'transaction',
+            entity_sync_id TEXT NOT NULL,
+            conflict_kind TEXT NOT NULL,
+            peer_device_id TEXT NOT NULL DEFAULT '',
+            peer_device_name TEXT NOT NULL DEFAULT '',
+            local_snapshot_json TEXT NOT NULL,
+            remote_snapshot_json TEXT NOT NULL,
+            diff_fields_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'pending',
+            resolution TEXT,
+            created_at TEXT NOT NULL,
+            resolved_at TEXT
+        );
         "#,
     )?;
 
@@ -408,6 +439,37 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         "ALTER TABLE auth_sessions ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0",
         [],
     );
+    for table in crate::sync::SYNC_ENTITIES {
+        let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN sync_id TEXT"), []);
+        let _ = conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''"),
+            [],
+        );
+        let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN deleted_at TEXT"), []);
+        let _ = conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN origin_device_id TEXT NOT NULL DEFAULT ''"),
+            [],
+        );
+        let _ = conn.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN field_updated_at TEXT NOT NULL DEFAULT '{{}}'"),
+            [],
+        );
+        let _ = conn.execute(
+            &format!(
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_sync_id ON {table}(sync_id) WHERE sync_id IS NOT NULL AND sync_id != ''"
+            ),
+            [],
+        );
+    }
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tx_updated_at ON transactions(updated_at)",
+        [],
+    );
+    let _ = conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_tx_deleted_at ON transactions(deleted_at)",
+        [],
+    );
+    crate::sync::backfill_sync_metadata(&conn)?;
 
     // Seed clean user settings
     conn.execute(
