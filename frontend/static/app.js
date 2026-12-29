@@ -3390,14 +3390,18 @@ function openTxDrawer(id) {
         { category_id: "other", amount: Number((tx.amount - Number((tx.amount * 0.5).toFixed(2))).toFixed(2)), is_loan: false, borrower_name: "", receivable_id: null, loan: null },
       ];
 
+  const round2 = v => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Number(n.toFixed(2)) : 0;
+  };
   const renderSplits = () => {
     const sum = state.splitDraft.reduce((s, r) => s + Number(r.amount || 0), 0);
-    const rem = tx.amount - sum;
+    const rem = round2(tx.amount - sum);
     const ok = Math.abs(rem) < 0.01;
     document.getElementById("tx-split-container").innerHTML = `
       <label class="switch" style="color:var(--ink)"><input type="checkbox" id="sp-toggle" ${state.splitMode ? "checked" : ""}> <strong>Split across categories</strong></label>
       ${state.splitMode ? `
-        <div style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmt(rem, true)} ${ok ? "✓" : ""}</div>
+        <div id="sp-rem" style="margin-top:8px;font-size:12px;font-weight:600;color:${ok ? "var(--good)" : "var(--danger)"}">Remaining: ${fmt(rem, true)} ${ok ? "✓" : ""}</div>
         <div style="margin-top:6px;display:grid;gap:8px">
           ${state.splitDraft.map((r, i) => `<div style="padding:8px;border-radius:8px;border:1px solid var(--line-soft);background:var(--bg)">
             <div style="display:grid;grid-template-columns:1fr 88px 24px;gap:6px;align-items:center">
@@ -3405,7 +3409,7 @@ function openTxDrawer(id) {
                 ? `<input class="mini-select" type="text" data-sp-borrower="${i}" placeholder="${esc(t("rec.borrower_ph"))}" value="${esc(r.borrower_name || "")}">`
                 : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`}
               <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
-              <button type="button" class="icon-btn" data-sp-del="${i}" style="font-size:16px">×</button>
+              <button type="button" class="icon-btn" data-sp-del="${i}" aria-label="Remove line" style="font-size:16px">×</button>
             </div>
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:6px;flex-wrap:wrap" data-no-i18n>
               ${tx.amount < 0 ? `<label class="switch" style="font-size:12px;color:var(--ink-2)"><input type="checkbox" data-sp-loan="${i}" ${r.is_loan ? "checked" : ""}> ${esc(t("rec.split_loan"))}</label>` : `<span></span>`}
@@ -3421,6 +3425,24 @@ function openTxDrawer(id) {
       ` : ""}`;
     document.getElementById("sp-toggle").onchange = e => { state.splitMode = e.target.checked; renderSplits(); };
     if (state.splitMode) {
+      const rebalanceFrom = idx => {
+        const len = state.splitDraft.length;
+        if (len < 2) return;
+        const targetIdx = idx === len - 1 ? len - 2 : len - 1;
+        const othersSum = state.splitDraft.reduce((s, r, j) => (j === targetIdx ? s : s + Number(r.amount || 0)), 0);
+        const balanced = round2(tx.amount - othersSum);
+        state.splitDraft[targetIdx].amount = balanced;
+        const targetInp = document.querySelector(`[data-sp-amt="${targetIdx}"]`);
+        if (targetInp) targetInp.value = String(balanced);
+        const newSum = state.splitDraft.reduce((s, r) => s + Number(r.amount || 0), 0);
+        const newRem = round2(tx.amount - newSum);
+        const newOk = Math.abs(newRem) < 0.01;
+        const remEl = document.getElementById("sp-rem");
+        if (remEl) {
+          remEl.style.color = newOk ? "var(--good)" : "var(--danger)";
+          remEl.textContent = `Remaining: ${fmt(newRem, true)} ${newOk ? "✓" : ""}`;
+        }
+      };
       document.querySelectorAll("[data-sp-cat]").forEach(s => { s.onchange = () => { state.splitDraft[Number(s.dataset.spCat)].category_id = s.value; }; });
       document.querySelectorAll("[data-sp-borrower]").forEach(inp => { inp.oninput = () => { state.splitDraft[Number(inp.dataset.spBorrower)].borrower_name = inp.value; }; });
       document.querySelectorAll("[data-sp-loan]").forEach(cb => {
@@ -3431,8 +3453,30 @@ function openTxDrawer(id) {
           renderSplits();
         };
       });
-      document.querySelectorAll("[data-sp-amt]").forEach(inp => { inp.onchange = () => { state.splitDraft[Number(inp.dataset.spAmt)].amount = Number(inp.value); renderSplits(); }; });
-      document.querySelectorAll("[data-sp-del]").forEach(b => { b.onclick = () => { if (state.splitDraft.length > 2) { state.splitDraft.splice(Number(b.dataset.spDel), 1); renderSplits(); } }; });
+      document.querySelectorAll("[data-sp-amt]").forEach(inp => {
+        const idx = Number(inp.dataset.spAmt);
+        inp.oninput = () => {
+          if (inp.value === "" || inp.value === "-" || inp.value === ".") return;
+          const val = Number(inp.value);
+          if (!Number.isFinite(val)) return;
+          state.splitDraft[idx].amount = val;
+          rebalanceFrom(idx);
+        };
+        inp.onchange = () => {
+          state.splitDraft[idx].amount = round2(inp.value);
+          rebalanceFrom(idx);
+          renderSplits();
+        };
+      });
+      document.querySelectorAll("[data-sp-del]").forEach(b => {
+        b.onclick = () => {
+          if (state.splitDraft.length > 2) {
+            state.splitDraft.splice(Number(b.dataset.spDel), 1);
+            rebalanceFrom(0);
+            renderSplits();
+          }
+        };
+      });
       document.querySelectorAll("[data-sp-jump]").forEach(b => { b.onclick = () => { closeDrawers(); jumpToTransaction(Number(b.dataset.spJump)); }; });
       document.querySelectorAll("[data-sp-repay]").forEach(b => {
         b.onclick = () => {
@@ -3442,7 +3486,12 @@ function openTxDrawer(id) {
         };
       });
       const add = document.getElementById("sp-add");
-      if (add) add.onclick = () => { state.splitDraft.push({ category_id: "other", amount: 0, is_loan: false, borrower_name: "", receivable_id: null, loan: null }); renderSplits(); };
+      if (add) add.onclick = () => {
+        const curSum = state.splitDraft.reduce((s, r) => s + Number(r.amount || 0), 0);
+        const defaultAmt = round2(tx.amount - curSum);
+        state.splitDraft.push({ category_id: "other", amount: defaultAmt, is_loan: false, borrower_name: "", receivable_id: null, loan: null });
+        renderSplits();
+      };
     }
   };
   renderSplits();
