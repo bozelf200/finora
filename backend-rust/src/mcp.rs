@@ -203,6 +203,14 @@ pub fn build_tool_catalog(allow_raw: bool, allow_write: bool) -> Vec<McpToolInfo
             requires_write: true,
             active: allow_write,
         },
+        McpToolInfo {
+            name: "update_transaction_flags".into(),
+            description: "Update is_recurring, is_transfer, category_id, or note for one or more transaction IDs (max 100).".into(),
+            category: "Write".into(),
+            requires_raw: false,
+            requires_write: true,
+            active: allow_write,
+        },
     ]
 }
 
@@ -337,6 +345,28 @@ fn tool_definitions_json(allow_raw: bool, allow_write: bool) -> Vec<Value> {
                     "value": { "type": "string", "description": "Merchant name (exact), keyword (contains), or regex pattern." },
                     "category_id": { "type": "string", "description": "Target active category ID (see list_categories)." },
                     "apply_existing": { "type": "boolean", "description": "If true, also updates currently uncategorized matching transactions (default false)." }
+                },
+                "additionalProperties": false
+            }
+        }));
+        defs.push(json!({
+            "name": "update_transaction_flags",
+            "description": "Updates flags (is_recurring, is_transfer), optional category_id, or note on one or more transaction IDs (max 100). Requires 'Allow categorizing transactions & creating rules' in Settings.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["transaction_ids"],
+                "properties": {
+                    "transaction_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 100,
+                        "items": { "type": "integer" },
+                        "description": "List of transaction IDs to update."
+                    },
+                    "is_recurring": { "type": "boolean", "description": "Mark/unmark transactions as part of the monthly recurring floor." },
+                    "is_transfer": { "type": "boolean", "description": "Mark/unmark transactions as internal transfers." },
+                    "category_id": { "type": "string", "description": "Optional active category ID to set at the same time." },
+                    "note": { "type": "string", "description": "Optional display note (max 120 chars)." }
                 },
                 "additionalProperties": false
             }
@@ -799,6 +829,14 @@ fn execute_tool(conn: &Connection, name: &str, args: &Value, settings: &McpSetti
                 ));
             }
             tool_create_category_rule(conn, args)
+        }
+        "update_transaction_flags" => {
+            if !settings.allow_write {
+                return Err(AppError::forbidden(
+                    "Updating transactions via MCP is disabled. Enable it in Finora Settings → MCP.",
+                ));
+            }
+            tool_update_transaction_flags(conn, args)
         }
         _ => Err(AppError::bad_request(format!("Unknown tool: {name}"))),
     }
@@ -1282,5 +1320,95 @@ fn tool_create_category_rule(conn: &Connection, args: &Value) -> AppResult<Value
         "category_id": cat_id,
         "rule": rule_ref,
         "applied_existing_count": applied_existing,
+    }))
+}
+
+fn tool_update_transaction_flags(conn: &Connection, args: &Value) -> AppResult<Value> {
+    let ids_arr = args
+        .get("transaction_ids")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| AppError::bad_request("Missing transaction_ids array"))?;
+    if ids_arr.is_empty() {
+        return Err(AppError::bad_request("transaction_ids cannot be empty"));
+    }
+    if ids_arr.len() > 100 {
+        return Err(AppError::bad_request("Maximum 100 transaction IDs per call"));
+    }
+
+    let is_recurring = args.get("is_recurring").and_then(|v| v.as_bool());
+    let is_transfer = args.get("is_transfer").and_then(|v| v.as_bool());
+    let category_id = args
+        .get("category_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let note = args
+        .get("note")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().chars().take(120).collect::<String>());
+
+    if is_recurring.is_none() && is_transfer.is_none() && category_id.is_none() && note.is_none() {
+        return Err(AppError::bad_request(
+            "Provide at least one field to update (is_recurring, is_transfer, category_id, or note)",
+        ));
+    }
+
+    if let Some(cid) = category_id {
+        let cat_exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM categories WHERE id = ?1 AND is_active = 1",
+            params![cid],
+            |r| r.get(0),
+        )?;
+        if cat_exists == 0 {
+            return Err(AppError::bad_request(format!("Unknown or inactive category_id: {cid}")));
+        }
+    }
+
+    let mut updated_ids = Vec::new();
+    let mut missing_ids = Vec::new();
+    for raw_id in ids_arr {
+        let Some(tx_id) = raw_id.as_i64() else {
+            return Err(AppError::bad_request("All transaction_ids must be integers"));
+        };
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM transactions WHERE id = ?1",
+            params![tx_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            missing_ids.push(tx_id);
+            continue;
+        }
+        if let Some(r) = is_recurring {
+            conn.execute(
+                "UPDATE transactions SET is_recurring = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![if r { 1 } else { 0 }, tx_id],
+            )?;
+        }
+        if let Some(t) = is_transfer {
+            conn.execute(
+                "UPDATE transactions SET is_transfer = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![if t { 1 } else { 0 }, tx_id],
+            )?;
+        }
+        if let Some(cid) = category_id {
+            conn.execute(
+                "UPDATE transactions SET category_id = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![cid, tx_id],
+            )?;
+        }
+        if let Some(ref n) = note {
+            conn.execute(
+                "UPDATE transactions SET note = ?1, updated_at = CURRENT_TIMESTAMP WHERE id = ?2",
+                params![n, tx_id],
+            )?;
+        }
+        updated_ids.push(tx_id);
+    }
+
+    Ok(json!({
+        "updated_count": updated_ids.len(),
+        "updated_ids": updated_ids,
+        "missing_ids": missing_ids,
     }))
 }

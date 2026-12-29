@@ -632,6 +632,37 @@ async fn mcp_server_auth_privacy_toggles_and_tools() {
     assert_eq!(batch_payload["updated_count"], 1);
     assert_eq!(batch_payload["failed_count"], 1);
 
+    // 4c. Test update_transaction_flags (is_recurring)
+    let r_flags = client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 53,
+            "method": "tools/call",
+            "params": {
+                "name": "update_transaction_flags",
+                "arguments": {
+                    "transaction_ids": [tx_id, 99999],
+                    "is_recurring": true
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    let flags_res: serde_json::Value = r_flags.json().await.unwrap();
+    assert_eq!(flags_res["result"]["isError"], false);
+    let flags_payload: serde_json::Value =
+        serde_json::from_str(flags_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(flags_payload["updated_count"], 1);
+    assert_eq!(flags_payload["missing_ids"][0], 99999);
+    let rec_flag: i64 = db::open_connection(&db_path)
+        .unwrap()
+        .query_row("SELECT is_recurring FROM transactions WHERE id = ?1", params![tx_id], |r| r.get(0))
+        .unwrap();
+    assert_eq!(rec_flag, 1);
+
     // 5. Rotate token -> old token rejected, new token accepted
     let (_st3, rotated) = mgr.rotate_token().unwrap();
     let r_old = client
