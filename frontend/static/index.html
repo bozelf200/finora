@@ -6,19 +6,8 @@
   <meta name="theme-color" content="#132b52">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <title>Finora — Local-First Encrypted Ledger</title>
-  <script>
-    (function(){
-      try {
-        var pref = localStorage.getItem("finora_theme") || "system";
-        var dark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-        document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
-        if (localStorage.getItem("finora_hide_amounts") === "1") {
-          document.documentElement.setAttribute("data-privacy", "hidden");
-        }
-      } catch (e) {}
-    })();
-  </script>
-  <link rel="stylesheet" href="/cobalt.css?v=2.26.1">
+  <script src="/theme-init.js?v=2.26.2"></script>
+  <link rel="stylesheet" href="/cobalt.css?v=2.26.2">
 </head>
 <body>
   <div id="auth-root" hidden></div>
@@ -74,6 +63,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status"></div>
-  <script type="module" src="/app.js?v=2.26.1"></script>
+  <script type="module" src="/app.js?v=2.26.2"></script>
 </body>
 </html>

@@ -4284,6 +4284,7 @@ function bindEvents() {
       closeActionDialog(); toast("Position added"); await loadAll();
     };
   });
+  };
 
   const ac = document.getElementById("add-cash-btn");
   if (ac) ac.onclick = () => openActionDialog("Add cash snapshot", "Updates net worth history", `
