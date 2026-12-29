@@ -28,6 +28,14 @@
     "allow-mobile-mark-synced",
     "allow-mobile-apply-pull",
     "allow-mobile-set-cursor",
-    "allow-mobile-verify-cert-pin"
+    "allow-mobile-verify-cert-pin",
+    "allow-mobile-list-accounts",
+    "allow-mobile-create-account",
+    "allow-mobile-list-categories",
+    "allow-mobile-list-conflicts",
+    "allow-mobile-resolve-conflict",
+    "allow-mobile-dashboard",
+    "allow-mobile-get-config",
+    "allow-mobile-set-config"
   ]
 }

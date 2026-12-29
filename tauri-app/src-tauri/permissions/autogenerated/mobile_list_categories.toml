@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-list-categories"
+description = "Enables the mobile_list_categories command without any pre-configured scope."
+commands.allow = ["mobile_list_categories"]
+
+[[permission]]
+identifier = "deny-mobile-list-categories"
+description = "Denies the mobile_list_categories command without any pre-configured scope."
+commands.deny = ["mobile_list_categories"]

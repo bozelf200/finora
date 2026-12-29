@@ -522,6 +522,134 @@ fn mobile_verify_cert_pin(expected: String, actual: String) -> bool {
     }
 }
 
+#[tauri::command]
+fn mobile_list_accounts(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let rows = finora_core::list_accounts(&conn)?;
+        return serde_json::to_value(rows).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        Err("mobile_list_accounts is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_create_account(
+    app: tauri::AppHandle,
+    name: String,
+    account_type: String,
+    currency: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let row = finora_core::create_account(&conn, &name, &account_type, &currency)?;
+        return serde_json::to_value(row).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, name, account_type, currency);
+        Err("mobile_create_account is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_list_categories(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let rows = finora_core::list_categories(&conn)?;
+        return serde_json::to_value(rows).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = app;
+        Err("mobile_list_categories is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_list_conflicts(
+    app: tauri::AppHandle,
+    include_resolved: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        let rows = finora_core::list_conflicts(&conn, include_resolved.unwrap_or(false))?;
+        return serde_json::to_value(rows).map_err(|e| e.to_string());
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, include_resolved);
+        Err("mobile_list_conflicts is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_resolve_conflict(
+    app: tauri::AppHandle,
+    conflict_id: i64,
+    resolution: String,
+) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::resolve_conflict(&conn, conflict_id, &resolution);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, conflict_id, resolution);
+        Err("mobile_resolve_conflict is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_dashboard(app: tauri::AppHandle, month: String) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::mobile_dashboard_snapshot(&conn, &month);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, month);
+        Err("mobile_dashboard is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_get_config(app: tauri::AppHandle, key: String) -> Result<String, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return Ok(finora_core::get_meta(&conn, &key));
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, key);
+        Err("mobile_get_config is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
+fn mobile_set_config(app: tauri::AppHandle, key: String, value: String) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::set_meta(&conn, &key, &value);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, key, value);
+        Err("mobile_set_config is only available on mobile".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -543,6 +671,14 @@ pub fn run() {
             mobile_apply_pull,
             mobile_set_cursor,
             mobile_verify_cert_pin,
+            mobile_list_accounts,
+            mobile_create_account,
+            mobile_list_categories,
+            mobile_list_conflicts,
+            mobile_resolve_conflict,
+            mobile_dashboard,
+            mobile_get_config,
+            mobile_set_config,
         ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

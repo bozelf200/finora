@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mobile-create-account"
+description = "Enables the mobile_create_account command without any pre-configured scope."
+commands.allow = ["mobile_create_account"]
+
+[[permission]]
+identifier = "deny-mobile-create-account"
+description = "Denies the mobile_create_account command without any pre-configured scope."
+commands.deny = ["mobile_create_account"]

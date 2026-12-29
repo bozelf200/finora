@@ -1,5 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.34";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.35";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.35";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -210,6 +211,7 @@ function workspaceOf(p) {
   if (["transactions", "analytics", "review"].includes(p)) return "activity";
   if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"].includes(p)) return "wealth";
+  if (p === "investments" && window.innerWidth <= 640) return "wealth";
   if (["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"].includes(p)) return "settings";
   return null;
 }
@@ -273,6 +275,7 @@ function toast(msg) {
 
 const IS_TAURI = Boolean(window.__TAURI_INTERNALS__ || location.protocol === "tauri:" || location.hostname === "tauri.localhost");
 const IS_MAC_APP = (IS_TAURI && /Macintosh|Mac OS X/i.test(navigator.userAgent)) || new URLSearchParams(location.search).get("mac") === "1";
+const IS_MOBILE_TAURI = IS_TAURI && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && !IS_MAC_APP;
 if (IS_MAC_APP) document.documentElement.classList.add("is-mac-app");
 
 function getApiBase() {
@@ -1614,6 +1617,14 @@ function renderChrome() {
   const uncat = Number(s.uncategorized_count || 0) + state.refunds.length + state.transfers.length;
   const ws = workspaceOf(state.page);
 
+  const navIcons = {
+    dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1.5 1.5 0 0 1-1.5 1.5h-5V15h-5v6.5h-5A1.5 1.5 0 0 1 3 20z"/></svg>`,
+    transactions: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg>`,
+    budget: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 14h5"/></svg>`,
+    wealth: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-5 4 4 7-7"/><path d="M16 8h4v4"/></svg>`,
+    investments: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 18v-5M10 18V8M15 18v-7M20 18V5"/></svg>`,
+    general: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
+  };
   const navItems = [
     { id: "dashboard", match: ["dashboard"], label: t("nav.overview") },
     { id: "transactions", match: ["transactions", "analytics", "review"], label: t("nav.activity"), badge: uncat || "" },
@@ -1660,7 +1671,7 @@ function renderChrome() {
       </div>
     </div>
     <nav class="nav" aria-label="Primary workspaces">
-      ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}"><span>${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
+      ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}"><span class="nav-ico" aria-hidden="true">${navIcons[n.id] || ""}</span><span>${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
     </nav>
     <div class="anchor-foot">
       ${todos.openCount ? `<button type="button" class="todo-rail-btn" id="open-todo">
@@ -1770,9 +1781,12 @@ function renderChrome() {
 
   const tabsEl = document.getElementById("ws-tabs");
   if (ws) {
-    tabsEl.innerHTML = `<nav class="ws-tabs">${WORKSPACE_TABS[ws].map(([id, lbl]) => `
+    const mobileTabs = (ws === "wealth" && window.innerWidth <= 640)
+      ? [...WORKSPACE_TABS[ws].slice(0, 1), ["investments", t("nav.investments")], ...WORKSPACE_TABS[ws].slice(1)]
+      : WORKSPACE_TABS[ws];
+    tabsEl.innerHTML = `<nav class="ws-tabs">${mobileTabs.map(([id, lbl]) => `
       <button type="button" class="ws-tab ${state.page === id ? "active" : ""}" data-nav="${id}">
-        ${t(`tab.${id === "wealth" ? "overview" : id}`) !== `tab.${id === "wealth" ? "overview" : id}` ? t(`tab.${id === "wealth" ? "overview" : id}`) : lbl}
+        ${id === "investments" ? esc(t("nav.investments")) : (t(`tab.${id === "wealth" ? "overview" : id}`) !== `tab.${id === "wealth" ? "overview" : id}` ? t(`tab.${id === "wealth" ? "overview" : id}`) : lbl)}
         ${id === "review" && uncat ? `<span class="ws-count">${uncat}</span>` : ""}
         ${id === "holdings" && state.wealth ? `<span class="ws-count blue">${state.wealth.positions.length}</span>` : ""}
       </button>`).join("")}</nav>`;
@@ -7582,4 +7596,11 @@ setInterval(() => {
   }
 }, 5000);
 
-loadAll();
+if (IS_MOBILE_TAURI) {
+  bootMobileStandalone().catch(err => {
+    console.error("[finora-mobile] boot failed:", err);
+    document.body.innerHTML = `<div style="padding:28px;font-family:system-ui"><h2>Finora</h2><p>${String(err)}</p></div>`;
+  });
+} else {
+  loadAll();
+}

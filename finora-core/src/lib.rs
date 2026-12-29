@@ -268,20 +268,402 @@ pub fn ensure_device_id(conn: &Connection) -> Result<String, String> {
     Ok(id)
 }
 
-pub fn get_last_cursor(conn: &Connection) -> String {
-    conn.query_row("SELECT value FROM sync_meta WHERE key='last_pull_cursor'", [], |r| {
+pub fn get_meta(conn: &Connection, key: &str) -> String {
+    conn.query_row("SELECT value FROM sync_meta WHERE key = ?1", params![key], |r| {
         r.get::<_, String>(0)
     })
     .unwrap_or_default()
 }
 
-pub fn set_last_cursor(conn: &Connection, cursor: &str) -> Result<(), String> {
+pub fn set_meta(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     conn.execute(
-        "INSERT OR REPLACE INTO sync_meta(key, value) VALUES ('last_pull_cursor', ?1)",
-        params![cursor],
+        "INSERT OR REPLACE INTO sync_meta(key, value) VALUES (?1, ?2)",
+        params![key, value],
     )
-    .map_err(|e| format!("cursor save: {e}"))?;
+    .map_err(|e| format!("meta save: {e}"))?;
     Ok(())
+}
+
+pub fn get_last_cursor(conn: &Connection) -> String {
+    get_meta(conn, "last_pull_cursor")
+}
+
+pub fn set_last_cursor(conn: &Connection, cursor: &str) -> Result<(), String> {
+    set_meta(conn, "last_pull_cursor", cursor)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileAccount {
+    pub id: String,
+    pub sync_id: Option<String>,
+    pub provider: String,
+    pub name: String,
+    pub currency: String,
+    pub account_type: String,
+    pub is_active: bool,
+    pub tx_count: i64,
+    pub balance: f64,
+}
+
+pub fn list_accounts(conn: &Connection) -> Result<Vec<MobileAccount>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT a.id, a.sync_id, a.provider, a.name, a.currency, a.account_type, a.is_active,
+                    COUNT(CASE WHEN t.deleted_at IS NULL THEN 1 END) AS tx_count,
+                    COALESCE(SUM(CASE WHEN t.deleted_at IS NULL AND t.is_transfer = 0 THEN t.amount ELSE 0 END), 0) AS bal
+             FROM accounts a
+             LEFT JOIN transactions t ON t.account_id = a.id
+             WHERE a.deleted_at IS NULL
+             GROUP BY a.id
+             ORDER BY CASE WHEN a.provider='manual' THEN 0 ELSE 1 END, a.name ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(MobileAccount {
+                id: r.get(0)?,
+                sync_id: r.get(1)?,
+                provider: r.get(2)?,
+                name: r.get(3)?,
+                currency: r.get(4)?,
+                account_type: r.get(5)?,
+                is_active: r.get::<_, i64>(6)? != 0,
+                tx_count: r.get(7)?,
+                balance: r.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+pub fn create_account(
+    conn: &Connection,
+    name: &str,
+    account_type: &str,
+    currency: &str,
+) -> Result<MobileAccount, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("Account name is required".into());
+    }
+    let id = format!("manual-{}", Uuid::new_v4().simple());
+    let sync_id = Uuid::new_v4().to_string();
+    let cur = if currency.trim().is_empty() {
+        "EUR".to_string()
+    } else {
+        currency.trim().to_uppercase()
+    };
+    let atype = match account_type.trim().to_lowercase().as_str() {
+        "cash" | "current" | "savings" | "credit" => account_type.trim().to_lowercase(),
+        _ => "cash".to_string(),
+    };
+    let now = now_rfc3339_ms();
+    conn.execute(
+        "INSERT INTO accounts(id, sync_id, provider, external_id, name, currency, account_type, is_active, updated_at)
+         VALUES (?1, ?2, 'manual', ?1, ?3, ?4, ?5, 1, ?6)",
+        params![id, sync_id, trimmed, cur, atype, now],
+    )
+    .map_err(|e| format!("create account: {e}"))?;
+    Ok(MobileAccount {
+        id,
+        sync_id: Some(sync_id),
+        provider: "manual".into(),
+        name: trimmed.to_string(),
+        currency: cur,
+        account_type: atype,
+        is_active: true,
+        tx_count: 0,
+        balance: 0.0,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MobileCategory {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    pub sort_order: i64,
+    pub monthly_budget: f64,
+    pub is_system: bool,
+}
+
+pub fn list_categories(conn: &Connection) -> Result<Vec<MobileCategory>, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, name, color, sort_order, monthly_budget, is_system
+             FROM categories WHERE deleted_at IS NULL AND is_active = 1
+             ORDER BY sort_order ASC, name ASC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(MobileCategory {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                color: r.get(2)?,
+                sort_order: r.get(3)?,
+                monthly_budget: r.get(4)?,
+                is_system: r.get::<_, i64>(5)? != 0,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MobileConflict {
+    pub id: i64,
+    pub entity_type: String,
+    pub entity_sync_id: String,
+    pub conflict_kind: String,
+    pub peer_device_id: String,
+    pub peer_device_name: String,
+    pub local_snapshot: Value,
+    pub remote_snapshot: Value,
+    pub diff_fields: Vec<String>,
+    pub status: String,
+    pub resolution: Option<String>,
+    pub created_at: String,
+    pub resolved_at: Option<String>,
+}
+
+pub fn list_conflicts(conn: &Connection, include_resolved: bool) -> Result<Vec<MobileConflict>, String> {
+    let sql = if include_resolved {
+        "SELECT id, entity_type, entity_sync_id, conflict_kind, peer_device_id, peer_device_name,
+                local_snapshot_json, remote_snapshot_json, diff_fields_json, status, resolution,
+                created_at, resolved_at
+         FROM sync_conflicts ORDER BY CASE WHEN status='pending' THEN 0 ELSE 1 END, id DESC LIMIT 100"
+    } else {
+        "SELECT id, entity_type, entity_sync_id, conflict_kind, peer_device_id, peer_device_name,
+                local_snapshot_json, remote_snapshot_json, diff_fields_json, status, resolution,
+                created_at, resolved_at
+         FROM sync_conflicts WHERE status = 'pending' ORDER BY id DESC LIMIT 100"
+    };
+    let mut stmt = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let loc_raw: String = r.get(6)?;
+            let rem_raw: String = r.get(7)?;
+            let diff_raw: String = r.get(8)?;
+            Ok(MobileConflict {
+                id: r.get(0)?,
+                entity_type: r.get(1)?,
+                entity_sync_id: r.get(2)?,
+                conflict_kind: r.get(3)?,
+                peer_device_id: r.get(4)?,
+                peer_device_name: r.get(5)?,
+                local_snapshot: serde_json::from_str(&loc_raw).unwrap_or(Value::Null),
+                remote_snapshot: serde_json::from_str(&rem_raw).unwrap_or(Value::Null),
+                diff_fields: serde_json::from_str(&diff_raw).unwrap_or_default(),
+                status: r.get(9)?,
+                resolution: r.get(10)?,
+                created_at: r.get(11)?,
+                resolved_at: r.get(12)?,
+            })
+        })
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    Ok(rows)
+}
+
+pub fn resolve_conflict(conn: &Connection, conflict_id: i64, resolution: &str) -> Result<Value, String> {
+    let dev_id = ensure_device_id(conn)?;
+    let (entity_sync_id, _kind, loc_raw, rem_raw): (String, String, String, String) = conn
+        .query_row(
+            "SELECT entity_sync_id, conflict_kind, local_snapshot_json, remote_snapshot_json
+             FROM sync_conflicts WHERE id = ?1",
+            params![conflict_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .map_err(|_| "conflict not found".to_string())?;
+    let local: SyncTransactionPayload =
+        serde_json::from_str(&loc_raw).map_err(|e| format!("bad local snapshot: {e}"))?;
+    let remote: SyncTransactionPayload =
+        serde_json::from_str(&rem_raw).map_err(|e| format!("bad remote snapshot: {e}"))?;
+    let now = now_rfc3339_ms();
+
+    match resolution {
+        "keep_local" => {
+            conn.execute(
+                "UPDATE transactions SET deleted_at=NULL, updated_at=?1, origin_device_id=?2, sync_state='pending' WHERE sync_id=?3",
+                params![now, dev_id, local.sync_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        "keep_remote" => {
+            let acc_id = if remote.account_id.trim().is_empty() { "manual-main" } else { remote.account_id.trim() };
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO accounts(id, sync_id, provider, external_id, name, currency, updated_at)
+                 VALUES (?1, ?2, 'synced', ?1, ?1, ?3, ?4)",
+                params![acc_id, Uuid::new_v4().to_string(), remote.currency, now],
+            );
+            let exists: i64 = conn
+                .query_row("SELECT COUNT(*) FROM transactions WHERE sync_id=?1", params![remote.sync_id], |r| r.get(0))
+                .unwrap_or(0);
+            let ft_json = serde_json::to_string(&remote.field_updated_at).unwrap_or_else(|_| "{}".into());
+            let hash = if remote.content_hash.is_empty() {
+                compute_tx_content_hash(acc_id, &remote.booked_at, remote.amount, &remote.currency, &remote.merchant_name, &remote.description)
+            } else {
+                remote.content_hash.clone()
+            };
+            if exists > 0 {
+                conn.execute(
+                    "UPDATE transactions SET account_id=?1, booked_at=?2, merchant_name=?3, description=?4, note=?5,
+                                             amount=?6, currency=?7, category_id=?8, is_recurring=?9, is_transfer=?10,
+                                             content_hash=?11, deleted_at=?12, field_updated_at=?13, updated_at=?14, sync_state='synced'
+                     WHERE sync_id=?15",
+                    params![
+                        acc_id, remote.booked_at, remote.merchant_name, remote.description, remote.note,
+                        remote.amount, remote.currency, remote.category_id.clone().unwrap_or_else(|| "other".into()),
+                        if remote.is_recurring { 1 } else { 0 }, if remote.is_transfer { 1 } else { 0 },
+                        hash, remote.deleted_at, ft_json, now, remote.sync_id
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            } else {
+                let ext = if remote.external_id.is_empty() { format!("remote-{}", remote.sync_id) } else { remote.external_id.clone() };
+                conn.execute(
+                    "INSERT INTO transactions(sync_id, account_id, external_id, booked_at, merchant_name, description, note,
+                                              amount, currency, category_id, is_recurring, is_transfer, content_hash,
+                                              updated_at, deleted_at, origin_device_id, field_updated_at, sync_state)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,'synced')",
+                    params![
+                        remote.sync_id, acc_id, ext, remote.booked_at, remote.merchant_name, remote.description, remote.note,
+                        remote.amount, remote.currency, remote.category_id.clone().unwrap_or_else(|| "other".into()),
+                        if remote.is_recurring { 1 } else { 0 }, if remote.is_transfer { 1 } else { 0 },
+                        hash, now, remote.deleted_at, remote.origin_device_id, ft_json
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+            }
+        }
+        "confirm_delete" => {
+            conn.execute(
+                "UPDATE transactions SET deleted_at=?1, updated_at=?1, origin_device_id=?2, sync_state='pending' WHERE sync_id=?3",
+                params![now, dev_id, local.sync_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        "keep_both" => {
+            let new_sid = Uuid::new_v4().to_string();
+            let acc_id = if remote.account_id.trim().is_empty() { "manual-main" } else { remote.account_id.trim() };
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO accounts(id, sync_id, provider, external_id, name, currency, updated_at)
+                 VALUES (?1, ?2, 'synced', ?1, ?1, ?3, ?4)",
+                params![acc_id, Uuid::new_v4().to_string(), remote.currency, now],
+            );
+            let ext = format!("dup-resolved-{new_sid}");
+            let hash = compute_tx_content_hash(acc_id, &remote.booked_at, remote.amount, &remote.currency, &remote.merchant_name, &remote.description);
+            let ft_json = serde_json::to_string(&remote.field_updated_at).unwrap_or_else(|_| "{}".into());
+            conn.execute(
+                "INSERT INTO transactions(sync_id, account_id, external_id, booked_at, merchant_name, description, note,
+                                          amount, currency, category_id, is_recurring, is_transfer, content_hash,
+                                          updated_at, deleted_at, origin_device_id, field_updated_at, sync_state)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,NULL,?15,?16,'pending')",
+                params![
+                    new_sid, acc_id, ext, remote.booked_at, remote.merchant_name, remote.description, remote.note,
+                    remote.amount, remote.currency, remote.category_id.clone().unwrap_or_else(|| "other".into()),
+                    if remote.is_recurring { 1 } else { 0 }, if remote.is_transfer { 1 } else { 0 },
+                    hash, now, dev_id, ft_json
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let _ = conn.execute(
+                "UPDATE transactions SET sync_state='pending' WHERE sync_id=?1",
+                params![local.sync_id],
+            );
+        }
+        "merge_bank" => {
+            let note = if !local.note.trim().is_empty() { local.note.clone() } else { remote.note.clone() };
+            let cat = local.category_id.clone().filter(|c| !c.is_empty() && c != "other")
+                .or_else(|| remote.category_id.clone())
+                .unwrap_or_else(|| "other".into());
+            let hash = compute_tx_content_hash(&local.account_id, &remote.booked_at, remote.amount, &remote.currency, &remote.merchant_name, &remote.description);
+            conn.execute(
+                "UPDATE transactions SET booked_at=?1, merchant_name=?2, description=?3, note=?4, category_id=?5,
+                                         content_hash=?6, updated_at=?7, origin_device_id=?8, sync_state='pending'
+                 WHERE sync_id=?9",
+                params![remote.booked_at, remote.merchant_name, remote.description, note, cat, hash, now, dev_id, local.sync_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        other => return Err(format!("unknown resolution: {other}")),
+    }
+
+    conn.execute(
+        "UPDATE sync_conflicts SET status='resolved', resolution=?1, resolved_at=?2 WHERE id=?3",
+        params![resolution, now, conflict_id],
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = entity_sync_id;
+    Ok(json!({ "ok": true, "conflict_id": conflict_id, "resolution": resolution }))
+}
+
+pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value, String> {
+    let prefix = if month.trim().len() >= 7 {
+        month.trim()[..7].to_string()
+    } else {
+        Utc::now().format("%Y-%m").to_string()
+    };
+    let like = format!("{prefix}%");
+
+    let (income, spend, tx_count, uncat): (f64, f64, i64, i64) = conn
+        .query_row(
+            "SELECT
+                COALESCE(SUM(CASE WHEN amount > 0 AND is_transfer = 0 THEN amount ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN amount < 0 AND is_transfer = 0 THEN -amount ELSE 0 END), 0),
+                COUNT(*),
+                SUM(CASE WHEN COALESCE(category_id, 'other') = 'other' AND is_transfer = 0 THEN 1 ELSE 0 END)
+             FROM transactions
+             WHERE deleted_at IS NULL AND booked_at LIKE ?1",
+            params![like],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0))),
+        )
+        .unwrap_or((0.0, 0.0, 0, 0));
+
+    let mut cat_stmt = conn
+        .prepare(
+            "SELECT COALESCE(t.category_id, 'other') AS cid,
+                    COALESCE(c.name, 'Uncategorized') AS cname,
+                    COALESCE(c.color, '#94a3b8') AS ccolor,
+                    COALESCE(SUM(-t.amount), 0) AS spent,
+                    COUNT(*) AS cnt
+             FROM transactions t
+             LEFT JOIN categories c ON c.id = COALESCE(t.category_id, 'other')
+             WHERE t.deleted_at IS NULL AND t.is_transfer = 0 AND t.amount < 0 AND t.booked_at LIKE ?1
+             GROUP BY cid
+             ORDER BY spent DESC
+             LIMIT 10",
+        )
+        .map_err(|e| e.to_string())?;
+    let categories: Vec<Value> = cat_stmt
+        .query_map(params![like], |r| {
+            Ok(json!({
+                "id": r.get::<_, String>(0)?,
+                "name": r.get::<_, String>(1)?,
+                "color": r.get::<_, String>(2)?,
+                "spent": r.get::<_, f64>(3)?,
+                "count": r.get::<_, i64>(4)?,
+            }))
+        })
+        .map_err(|e| e.to_string())?
+        .flatten()
+        .collect();
+
+    Ok(json!({
+        "month": prefix,
+        "income": income,
+        "spending": spend,
+        "net_cashflow": income - spend,
+        "tx_count": tx_count,
+        "uncategorized_count": uncat,
+        "categories": categories,
+    }))
 }
 
 /// Purely user-defined offline category matcher (zero hardcoded rules).
@@ -799,6 +1181,11 @@ pub fn mobile_sync_summary(conn: &Connection) -> Result<Value, String> {
         "pending_uploads": pending_uploads,
         "pending_conflicts": pending_conflicts,
         "total_transactions": total_tx,
+        "last_sync_at": get_meta(conn, "last_sync_at"),
+        "paired_url": get_meta(conn, "paired_url"),
+        "paired_host": get_meta(conn, "paired_host"),
+        "paired_cert_fp": get_meta(conn, "paired_cert_fp"),
+        "device_name": get_meta(conn, "device_name"),
     }))
 }
 
@@ -903,6 +1290,52 @@ mod tests {
         soft_delete_offline_tx(&conn, &tx.sync_id).unwrap();
         assert_eq!(list_offline_txs(&conn).unwrap().len(), 0);
         assert_eq!(list_pending_outbox(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mobile_accounts_dashboard_and_conflict_resolution() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("mob2.sqlite");
+        init_mobile_db(&db).unwrap();
+        let conn = open_connection(&db).unwrap();
+
+        let acct = create_account(&conn, "Wallet Cash", "cash", "EUR").unwrap();
+        assert_eq!(list_accounts(&conn).unwrap().len(), 2);
+        assert!(list_categories(&conn).unwrap().len() >= 10);
+
+        let tx = create_offline_tx(
+            &conn,
+            &NewMobileTx {
+                account_id: acct.id.clone(),
+                booked_at: "2026-12-29".into(),
+                merchant_name: "City Metro".into(),
+                description: "".into(),
+                note: "Day pass".into(),
+                amount: -12.00,
+                currency: "EUR".into(),
+                category_id: Some("transport".into()),
+                is_recurring: false,
+            },
+        )
+        .unwrap();
+
+        let dash = mobile_dashboard_snapshot(&conn, "2026-12").unwrap();
+        assert_eq!(dash["spending"], 12.0);
+        assert_eq!(dash["tx_count"], 1);
+
+        // Remote changes amount -> creates amount_date conflict
+        let mut rem = tx.clone();
+        rem.amount = -15.50;
+        let r = apply_remote_pull(&conn, "mac-1", "MacBook", &[rem]).unwrap();
+        assert_eq!(r["conflicts"], 1);
+        let conflicts = list_conflicts(&conn, false).unwrap();
+        assert_eq!(conflicts.len(), 1);
+
+        // Keep remote updates local row and clears pending conflict
+        resolve_conflict(&conn, conflicts[0].id, "keep_remote").unwrap();
+        assert_eq!(list_conflicts(&conn, false).unwrap().len(), 0);
+        assert!((list_offline_txs(&conn).unwrap()[0].amount - (-15.50)).abs() < 0.001);
+        assert_eq!(list_offline_txs(&conn).unwrap()[0].sync_state, "synced");
     }
 
     #[test]
