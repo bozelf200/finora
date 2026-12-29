@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.0";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.3";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -239,6 +239,12 @@ const fmt = (n, sign = false, cur = "EUR") => {
     return `${sym}••••`;
   }
   return fmtRaw(n, sign, cur);
+};
+const fmtQty = q => {
+  const n = Number(q || 0);
+  if (!Number.isFinite(n)) return "0";
+  if (Math.abs(n) >= 100) return n.toFixed(2).replace(/\.?0+$/, "");
+  return n.toFixed(4).replace(/\.?0+$/, "");
 };
 const catById = id => state.categories.find(c => c.id === id) || { id, name: id, color: "#64748b", monthly_budget: 0, is_system: false };
 
@@ -1985,11 +1991,23 @@ function renderStackedSvg(history) {
   for (let t = minY; t <= maxY + 0.01; t += step) ticks.push(t);
   const hi = Math.max(0, Math.min(history.length - 1, state.wealthHoverIdx));
   const curRow = history[hi];
+  const regNames = new Set((state.wealth?.asset_classes || []).map(c => c.name.toLowerCase()));
+  const showLayer = (cls, key) => regNames.has(cls.toLowerCase()) || history.some(h => Math.abs(Number(h[key] || 0)) > 0.001);
+  const allLayersMeta = [
+    ["cash", "Cash", "cash_total", "var(--fixed)"],
+    ["etf", "ETF", "etf_total", "var(--accent)"],
+    ["stock", "Stock", "stock_total", "#3b82f6"],
+    ["crypto", "Crypto", "crypto_total", "var(--crypto)"],
+  ].filter(([, lbl, key]) => showLayer(lbl, key));
+  const readoutParts = allLayersMeta
+    .map(([, lbl, key]) => `${lbl} ${fmt(curRow[key])}`)
+    .concat([`Debt −${fmt(curRow.liability_total)}`])
+    .join(" · ");
 
   return `
     <div class="stack-readout">
       <span><strong>${esc(curRow.snapshot_date)}</strong> · Net worth <strong class="num">${fmt(curRow.net_worth)}</strong></span>
-      <span class="num">Cash ${fmt(curRow.cash_total)} · ETF ${fmt(curRow.etf_total)} · Stock ${fmt(curRow.stock_total)} · Crypto ${fmt(curRow.crypto_total)} · Debt −${fmt(curRow.liability_total)}</span>
+      <span class="num">${readoutParts}</span>
     </div>
     <svg class="stacked-svg" viewBox="0 0 ${W} ${H}">
       ${ticks.map(t => `<line x1="${padL}" y1="${yAt(t).toFixed(1)}" x2="${W - padR}" y2="${yAt(t).toFixed(1)}" stroke="${t === 0 ? "var(--ink-3)" : "var(--line-soft)"}" stroke-width="${t === 0 ? 1.2 : 1}"/><text x="${padL - 8}" y="${(yAt(t) + 4).toFixed(1)}" text-anchor="end" font-size="11" fill="var(--ink-3)">${mode === "pct" ? `${t}%` : (isAmountsHidden() ? "€••" : `${t < 0 ? "−" : ""}€${Math.abs(Math.round(t / 1000))}k`)}</text>`).join("")}
@@ -1998,7 +2016,7 @@ function renderStackedSvg(history) {
       ${series.map((h, i) => `<text x="${xAt(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" font-size="11" fill="var(--ink-3)">${esc(h.snapshot_date.slice(5))}</text>`).join("")}
     </svg>
     <div class="stack-legend">
-      ${[["cash", "Cash", "var(--fixed)"], ["etf", "ETFs", "var(--accent)"], ["stock", "Stocks", "#3b82f6"], ["crypto", "Crypto", "var(--crypto)"], ["liability", "Liabilities (−)", "var(--danger)"]].map(([k, lbl, col]) => `
+      ${[...allLayersMeta.map(([k, lbl, , col]) => [k, lbl, col]), ["liability", "Liabilities (−)", "var(--danger)"]].map(([k, lbl, col]) => `
         <button type="button" class="stack-pill ${state.wealthLayers[k] ? "" : "off"}" data-wlayer="${k}"><i class="sw" style="background:${col}"></i>${lbl}</button>`).join("")}
     </div>`;
 }
@@ -2338,7 +2356,7 @@ function renderWealth() {
       <div class="card">
         <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
         ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
-          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${p.quantity} sh · ${esc(p.account_name)}</div></div>
+          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${fmtQty(p.quantity)} sh · ${esc(p.account_name)}</div></div>
           <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
         </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
       </div>
@@ -2394,7 +2412,7 @@ function renderHoldings() {
         <tbody>${list.map(p => `<tr>
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
           <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(p.asset_class)} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
-          <td class="r num col-qty">${p.quantity}</td>
+          <td class="r num col-qty">${fmtQty(p.quantity)}</td>
           <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
           <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
           <td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>

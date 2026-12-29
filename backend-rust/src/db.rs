@@ -537,16 +537,38 @@ pub fn initialize(path: &Path) -> AppResult<()> {
         )?;
     }
 
-    // Seed default allocation targets ONLY on fresh installs (Cash + Stock)
-    let tgt_count: i64 = conn
-        .query_row("SELECT COUNT(1) FROM allocation_targets", [], |r| r.get(0))
-        .unwrap_or(0);
-    if tgt_count == 0 {
+    // Seed default allocation targets ONLY on fresh installs (Cash + Stock).
+    // Also migrate the old untouched 4-row default seed (25/45/20/10) when no ETF/Crypto holdings exist.
+    let tgt_rows: Vec<(String, f64)> = conn
+        .prepare("SELECT asset_class, target_pct FROM allocation_targets ORDER BY asset_class")
+        .and_then(|mut s| {
+            let iter = s.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, f64>(1)?)))?;
+            Ok(iter.flatten().collect())
+        })
+        .unwrap_or_default();
+    if tgt_rows.is_empty() {
         for (cls, pct) in [("Cash", 25.0), ("Stock", 75.0)] {
             conn.execute(
                 "INSERT OR IGNORE INTO allocation_targets(asset_class, target_pct) VALUES (?, ?)",
                 params![cls, pct],
             )?;
+        }
+    } else if tgt_rows.len() == 4 {
+        let is_old_seed = tgt_rows
+            .iter()
+            .zip([("Cash", 25.0), ("Crypto", 10.0), ("ETF", 45.0), ("Stock", 20.0)].iter())
+            .all(|((k, v), (ek, ev))| k == ek && (*v - *ev).abs() < 0.01);
+        let has_etf_crypto: i64 = conn
+            .query_row(
+                "SELECT COUNT(1) FROM portfolio_positions WHERE lower(asset_class) IN ('etf', 'crypto')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if is_old_seed && has_etf_crypto == 0 {
+            let _ = conn.execute("DELETE FROM allocation_targets WHERE asset_class IN ('ETF', 'Crypto')", []);
+            let _ = conn.execute("INSERT OR REPLACE INTO allocation_targets(asset_class, target_pct) VALUES ('Cash', 25.0)", []);
+            let _ = conn.execute("INSERT OR REPLACE INTO allocation_targets(asset_class, target_pct) VALUES ('Stock', 75.0)", []);
         }
     }
 
