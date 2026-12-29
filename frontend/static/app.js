@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.42";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.42";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.43";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.43";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {

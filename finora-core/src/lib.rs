@@ -189,6 +189,7 @@ pub fn init_mobile_db(path: &Path) -> Result<(), String> {
             event_id INTEGER,
             is_recurring INTEGER NOT NULL DEFAULT 0,
             is_transfer INTEGER NOT NULL DEFAULT 0,
+            is_hidden INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT NOT NULL DEFAULT '',
             updated_at TEXT NOT NULL,
             deleted_at TEXT,
@@ -246,6 +247,8 @@ pub fn init_mobile_db(path: &Path) -> Result<(), String> {
     .map_err(|e| format!("schema init: {e}"))?;
 
     let _ = ensure_device_id(&conn)?;
+    // Idempotent column migration for existing mobile DBs
+    let _ = conn.execute("ALTER TABLE transactions ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0", []);
     let now = now_rfc3339_ms();
     conn.execute(
         "INSERT OR IGNORE INTO accounts(id, sync_id, provider, external_id, name, currency, updated_at)
@@ -830,7 +833,7 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
 
     let mut stmt = conn
         .prepare(
-            "SELECT sync_id, amount, COALESCE(category_id, 'other'), is_transfer
+            "SELECT sync_id, amount, COALESCE(category_id, 'other'), is_transfer, coalesce(is_hidden, 0)
              FROM transactions
              WHERE deleted_at IS NULL
                AND substr(booked_at, 1, 10) >= ?1 AND substr(booked_at, 1, 10) < ?2",
@@ -843,12 +846,16 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
                 r.get::<_, f64>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, i64>(3)? != 0,
+                r.get::<_, i64>(4)? != 0,
             ))
         })
         .map_err(|e| e.to_string())?;
 
     for row in rows.flatten() {
-        let (sid, amt, cat_id, is_transfer) = row;
+        let (sid, amt, cat_id, is_transfer, is_hidden) = row;
+        if is_hidden {
+            continue;
+        }
         tx_count += 1;
         if is_transfer {
             continue;
@@ -991,6 +998,8 @@ pub struct SyncTransactionPayload {
     #[serde(default)]
     pub is_transfer: bool,
     #[serde(default)]
+    pub is_hidden: bool,
+    #[serde(default)]
     pub content_hash: String,
     #[serde(default)]
     pub updated_at: String,
@@ -1039,6 +1048,8 @@ pub struct UpdateMobileTx {
     pub is_recurring: Option<bool>,
     #[serde(default)]
     pub is_transfer: Option<bool>,
+    #[serde(default)]
+    pub is_hidden: Option<bool>,
     #[serde(default)]
     pub amount: Option<f64>,
     #[serde(default)]
@@ -1134,6 +1145,7 @@ pub fn create_offline_tx(conn: &Connection, input: &NewMobileTx) -> Result<SyncT
         event_id: None,
         is_recurring: input.is_recurring,
         is_transfer: false,
+        is_hidden: false,
         content_hash: hash,
         updated_at: now,
         deleted_at: None,
@@ -1146,14 +1158,22 @@ pub fn create_offline_tx(conn: &Connection, input: &NewMobileTx) -> Result<SyncT
 pub fn update_offline_tx(conn: &Connection, sync_id: &str, patch: &UpdateMobileTx) -> Result<(), String> {
     let dev_id = ensure_device_id(conn)?;
     let now = now_rfc3339_ms();
-    let (acc, booked, merch, desc, amt, cur, ft_raw): (String, String, String, String, f64, String, String) = conn
+    let (acc, booked, merch, desc, amt, cur, ft_raw, ext_id): (String, String, String, String, f64, String, String, String) = conn
         .query_row(
-            "SELECT account_id, booked_at, merchant_name, description, amount, currency, coalesce(field_updated_at,'{}')
+            "SELECT account_id, booked_at, merchant_name, description, amount, currency, coalesce(field_updated_at,'{}'), external_id
              FROM transactions WHERE sync_id = ?1",
             params![sync_id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?)),
         )
         .map_err(|_| "transaction not found".to_string())?;
+    let is_auto_synced = !ext_id.starts_with("manual-");
+    if is_auto_synced {
+        if let Some(new_amt) = patch.amount {
+            if (new_amt - amt).abs() > 0.005 {
+                return Err("Auto-synced transaction amount cannot be edited".into());
+            }
+        }
+    }
     let mut ft: BTreeMap<String, String> = serde_json::from_str(&ft_raw).unwrap_or_default();
 
     if let Some(ref n) = patch.note {
@@ -1176,7 +1196,11 @@ pub fn update_offline_tx(conn: &Connection, sync_id: &str, patch: &UpdateMobileT
         conn.execute("UPDATE transactions SET is_transfer=?1 WHERE sync_id=?2", params![if tr { 1 } else { 0 }, sync_id]).map_err(|e| e.to_string())?;
         ft.insert("is_transfer".into(), now.clone());
     }
-    let next_amt = patch.amount.unwrap_or(amt);
+    if let Some(h) = patch.is_hidden {
+        conn.execute("UPDATE transactions SET is_hidden=?1 WHERE sync_id=?2", params![if h { 1 } else { 0 }, sync_id]).map_err(|e| e.to_string())?;
+        ft.insert("is_hidden".into(), now.clone());
+    }
+    let next_amt = if is_auto_synced { amt } else { patch.amount.unwrap_or(amt) };
     let next_date = patch.booked_at.clone().unwrap_or(booked);
     let next_hash = compute_tx_content_hash(&acc, &next_date, next_amt, &cur, &merch, &desc);
     let ft_json = serde_json::to_string(&ft).unwrap_or_else(|_| "{}".into());
@@ -1205,7 +1229,7 @@ pub fn list_offline_txs(conn: &Connection) -> Result<Vec<SyncTransactionPayload>
         .prepare(
             "SELECT sync_id, account_id, external_id, booked_at, merchant_name, description, note,
                     amount, currency, category_id, event_id, is_recurring, is_transfer,
-                    content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state
+                    content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state, coalesce(is_hidden,0)
              FROM transactions WHERE deleted_at IS NULL ORDER BY booked_at DESC, id DESC LIMIT 300",
         )
         .map_err(|e| e.to_string())?;
@@ -1222,7 +1246,7 @@ pub fn list_pending_outbox(conn: &Connection) -> Result<Vec<SyncTransactionPaylo
         .prepare(
             "SELECT sync_id, account_id, external_id, booked_at, merchant_name, description, note,
                     amount, currency, category_id, event_id, is_recurring, is_transfer,
-                    content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state
+                    content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state, coalesce(is_hidden,0)
              FROM transactions WHERE sync_state = 'pending' ORDER BY updated_at ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -1263,7 +1287,7 @@ pub fn apply_remote_pull(
         if let Ok(local) = conn.query_row(
             "SELECT sync_id, account_id, external_id, booked_at, merchant_name, description, note,
                     amount, currency, category_id, event_id, is_recurring, is_transfer,
-                    content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state
+                    content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state, coalesce(is_hidden,0)
              FROM transactions WHERE sync_id = ?1",
             params![rem.sync_id],
             map_tx_row,
@@ -1372,7 +1396,7 @@ pub fn apply_remote_pull(
             if let Ok(loc) = conn.query_row(
                 "SELECT sync_id, account_id, external_id, booked_at, merchant_name, description, note,
                         amount, currency, category_id, event_id, is_recurring, is_transfer,
-                        content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state
+                        content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at,'{}'), sync_state, coalesce(is_hidden,0)
                  FROM transactions WHERE sync_id = ?1",
                 params![dup_sid],
                 map_tx_row,
@@ -1476,6 +1500,7 @@ fn map_tx_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SyncTransactionPayload>
         origin_device_id: r.get(16)?,
         field_updated_at: serde_json::from_str(&fraw).unwrap_or_default(),
         sync_state: r.get(18)?,
+        is_hidden: r.get::<_, i64>(19).unwrap_or(0) != 0,
     })
 }
 

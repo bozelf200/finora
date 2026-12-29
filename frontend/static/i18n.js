@@ -574,6 +574,11 @@ const DICT = {
     "mob.password": "Password",
     "mob.mfa_code": "2FA code (if enabled)",
     "mob.sign_in_sync": "Sign in & sync",
+    "mob.synced_amt_locked": "Auto-synced from bank — total amount is locked. You can hide or delete this transaction.",
+    "mob.hide_tx": "Hide transaction",
+    "mob.unhide_tx": "Unhide transaction",
+    "mob.hidden_badge": "Hidden",
+    "mob.filter_hidden": "Hidden",
   },
   zh: {
     "nav.overview": "总览",
@@ -1106,6 +1111,11 @@ const DICT = {
     "mob.password": "密码",
     "mob.mfa_code": "2FA 验证码（若已开启）",
     "mob.sign_in_sync": "登录并同步",
+    "mob.synced_amt_locked": "银行自动同步流水不可修改总金额，仅支持隐藏或删除。",
+    "mob.hide_tx": "隐藏交易",
+    "mob.unhide_tx": "取消隐藏",
+    "mob.hidden_badge": "已隐藏",
+    "mob.filter_hidden": "已隐藏",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -1638,6 +1648,11 @@ const DICT = {
     "mob.password": "Wachtwoord",
     "mob.mfa_code": "2FA-code (indien actief)",
     "mob.sign_in_sync": "Inloggen & sync",
+    "mob.synced_amt_locked": "Automatisch gesynchroniseerd — bedrag is vergrendeld. Je kunt verbergen of verwijderen.",
+    "mob.hide_tx": "Transactie verbergen",
+    "mob.unhide_tx": "Weergeven",
+    "mob.hidden_badge": "Verborgen",
+    "mob.filter_hidden": "Verborgen",
   },
 };
 

@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.42";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.43";
 
 const mState = {
   tab: "overview",
@@ -153,15 +153,18 @@ function renderTxRow(tx) {
   const syncBadge = tx.sync_state === "conflict"
     ? `<span class="m-sync-chip conflict">!</span>`
     : (tx.sync_state === "pending" ? `<span class="m-sync-chip pending">↑</span>` : "");
+  const hiddenBadge = tx.is_hidden
+    ? `<span class="m-sync-chip pending">${esc(t("mob.hidden_badge"))}</span>`
+    : "";
   const initial = (tx.merchant_name || "?").trim().slice(0, 1).toUpperCase();
-  return `<button type="button" class="m-row" data-m-edit-tx="${esc(tx.sync_id)}">
+  return `<button type="button" class="m-row" data-m-edit-tx="${esc(tx.sync_id)}" style="${tx.is_hidden ? "opacity:0.52" : ""}">
     <span class="m-row-ico" style="background:${esc(cat.color)}1f;color:${esc(cat.color)}">${esc(initial)}</span>
     <span class="m-row-body">
       <div class="m-row-title">${esc(tx.note || tx.merchant_name)}</div>
       <div class="m-row-sub">
         <span>${esc((tx.booked_at || "").slice(0, 10))}</span>
         <span>· ${esc(cat.name)}</span>
-        ${syncBadge}
+        ${syncBadge}${hiddenBadge}
       </div>
     </span>
     <span class="m-row-end">
@@ -174,7 +177,7 @@ function renderOverviewTab() {
   const d = mState.dashboard || {};
   const cats = d.categories || [];
   const maxCat = Math.max(1, ...cats.map(c => Number(c.spent || 0)));
-  const recent = mState.txs.slice(0, 5);
+  const recent = mState.txs.filter(x => !x.is_hidden).slice(0, 5);
   return `
     <div class="m-large-title-row">
       <div>
@@ -228,6 +231,8 @@ function filteredTxs() {
   return mState.txs.filter(tx => {
     if (mState.filter === "pending" && tx.sync_state !== "pending") return false;
     if (mState.filter === "conflict" && tx.sync_state !== "conflict") return false;
+    if (mState.filter === "hidden" && !tx.is_hidden) return false;
+    if (mState.filter !== "hidden" && tx.is_hidden) return false;
     if (mState.filter === "expense" && Number(tx.amount) >= 0) return false;
     if (mState.filter === "income" && Number(tx.amount) <= 0) return false;
     if (!q) return true;
@@ -243,6 +248,7 @@ function renderActivityTab() {
     ["conflict", t("mob.filter_conflicts")],
     ["expense", t("mob.filter_expense")],
     ["income", t("mob.filter_income")],
+    ["hidden", t("mob.filter_hidden")],
   ];
   return `
     <div class="m-large-title-row">
@@ -695,6 +701,7 @@ function openMobileSheet(title, bodyHtml, footHtml = "", onBind = null) {
 
 function openTxSheet(existing = null) {
   const isEdit = Boolean(existing);
+  const isAutoSynced = isEdit && !String(existing.external_id || "").startsWith("manual-");
   let signMode = isEdit && Number(existing.amount) > 0 ? "income" : "expense";
   const absVal = isEdit ? Math.abs(Number(existing.amount || 0)).toFixed(2) : "";
   const accts = mState.accounts.length ? mState.accounts : [{ id: "manual-main", name: "Main Account", currency: "EUR" }];
@@ -703,12 +710,13 @@ function openTxSheet(existing = null) {
   openMobileSheet(
     isEdit ? t("mob.edit_tx") : t("mob.new_tx"),
     `
+      ${isAutoSynced ? "" : `
       <div class="m-seg">
         <button type="button" data-tx-sign="expense" class="${signMode === "expense" ? "active" : ""}">${esc(t("mob.expense"))}</button>
         <button type="button" data-tx-sign="income" class="${signMode === "income" ? "active" : ""}">${esc(t("mob.income"))}</button>
-      </div>
-      <input class="m-amount-hero" id="m-tx-amt" type="text" inputmode="decimal" placeholder="0.00" value="${esc(absVal)}" aria-label="${esc(t("mob.amount"))}">
-      <div class="m-note-banner">${esc(t("mob.outbox_hint"))}</div>
+      </div>`}
+      <input class="m-amount-hero" id="m-tx-amt" type="text" inputmode="decimal" placeholder="0.00" value="${esc(absVal)}" ${isAutoSynced ? "readonly disabled style=\"opacity:0.75\"" : ""} aria-label="${esc(t("mob.amount"))}">
+      <div class="m-note-banner ${isAutoSynced ? "warn" : ""}">${esc(isAutoSynced ? t("mob.synced_amt_locked") : t("mob.outbox_hint"))}</div>
       <form id="m-tx-form" style="display:grid;gap:12px">
         <label class="m-field">${esc(t("mob.merchant"))}
           <input class="m-input" name="merchant" placeholder="${esc(t("mob.merchant_ph"))}" value="${esc(existing?.merchant_name || "")}" ${isEdit ? "readonly" : "required"}>
@@ -720,7 +728,7 @@ function openTxSheet(existing = null) {
             </select>
           </label>
           <label class="m-field">${esc(t("mob.date"))}
-            <input class="m-input" name="booked_at" type="date" value="${esc((existing?.booked_at || localIsoToday()).slice(0, 10))}" required>
+            <input class="m-input" name="booked_at" type="date" value="${esc((existing?.booked_at || localIsoToday()).slice(0, 10))}" ${isAutoSynced ? "readonly disabled" : "required"}>
           </label>
         </div>
         ${!isEdit ? `<label class="m-field">${esc(t("mob.account"))}
@@ -739,6 +747,7 @@ function openTxSheet(existing = null) {
     `,
     `
       <button type="submit" form="m-tx-form" class="m-btn primary">${esc(isEdit ? t("mob.save_changes") : t("mob.save_offline"))}</button>
+      ${isEdit ? `<button type="button" class="m-btn" id="m-tx-hide-btn">${esc(existing.is_hidden ? t("mob.unhide_tx") : t("mob.hide_tx"))}</button>` : ""}
       ${isEdit ? `<button type="button" class="m-btn danger" id="m-tx-del-btn">${esc(t("mob.delete_tx"))}</button>` : ""}
     `,
     sheet => {
@@ -751,25 +760,30 @@ function openTxSheet(existing = null) {
       const form = document.getElementById("m-tx-form");
       form.onsubmit = async e => {
         e.preventDefault();
-        const rawAmt = Number(String(document.getElementById("m-tx-amt").value || "").replace(",", "."));
-        if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
-          mToast(t("mob.amount"));
-          return;
-        }
-        const signed = signMode === "income" ? Math.abs(rawAmt) : -Math.abs(rawAmt);
         try {
           if (isEdit) {
-            await invoke("mobile_update_tx", {
-              syncId: existing.sync_id,
-              patch: {
-                amount: signed,
-                booked_at: form.booked_at.value,
-                category_id: form.category_id.value,
-                note: form.note.value.trim(),
-                is_recurring: form.is_recurring.checked,
-              },
-            });
+            const patch = {
+              category_id: form.category_id.value,
+              note: form.note.value.trim(),
+              is_recurring: form.is_recurring.checked,
+            };
+            if (!isAutoSynced) {
+              const rawAmt = Number(String(document.getElementById("m-tx-amt").value || "").replace(",", "."));
+              if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+                mToast(t("mob.amount"));
+                return;
+              }
+              patch.amount = signMode === "income" ? Math.abs(rawAmt) : -Math.abs(rawAmt);
+              patch.booked_at = form.booked_at.value;
+            }
+            await invoke("mobile_update_tx", { syncId: existing.sync_id, patch });
           } else {
+            const rawAmt = Number(String(document.getElementById("m-tx-amt").value || "").replace(",", "."));
+            if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+              mToast(t("mob.amount"));
+              return;
+            }
+            const signed = signMode === "income" ? Math.abs(rawAmt) : -Math.abs(rawAmt);
             const acct = acctInfo(form.account_id.value);
             await invoke("mobile_create_tx", {
               input: {
@@ -792,6 +806,23 @@ function openTxSheet(existing = null) {
           mToast(String(err));
         }
       };
+      const hideBtn = document.getElementById("m-tx-hide-btn");
+      if (hideBtn && isEdit) {
+        hideBtn.onclick = async () => {
+          try {
+            await invoke("mobile_update_tx", {
+              syncId: existing.sync_id,
+              patch: { is_hidden: !existing.is_hidden },
+            });
+            closeMobileSheet();
+            await refreshMobileData();
+            renderMobileApp();
+            mToast(existing.is_hidden ? t("mob.unhide_tx") : t("mob.hide_tx"));
+          } catch (err) {
+            mToast(String(err));
+          }
+        };
+      }
       const del = document.getElementById("m-tx-del-btn");
       if (del && isEdit) {
         del.onclick = async () => {
@@ -806,7 +837,7 @@ function openTxSheet(existing = null) {
           }
         };
       }
-      setTimeout(() => document.getElementById("m-tx-amt")?.focus(), 180);
+      if (!isAutoSynced) setTimeout(() => document.getElementById("m-tx-amt")?.focus(), 180);
     }
   );
 }
