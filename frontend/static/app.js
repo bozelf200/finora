@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.12";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.13";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2240,7 +2240,7 @@ function renderAnalytics() {
           ${renderMonthlyTrendSvg(trend)}
           <div class="chart-tooltip" id="an-trend-tip"></div>
         </div>
-        <div class="tx-sub" style="margin-top:4px">Click any month bar to jump to its transactions.</div>
+        <div class="tx-sub" style="margin-top:4px">${esc(t("analytics.current_period") === "当前周期" ? "点击任意月份柱查看交易明细。" : "Click any month bar to view transactions.")}</div>
       </div>
 
       <div class="analytics-grid-mid">
@@ -3391,8 +3391,24 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
         if (tx.amount >= 0) continue;
       }
       if (!categoryId) {
+        const spendOnly = weekdayIdx !== null || merchantName !== null || (dateFrom && dateTo && dateFrom === dateTo);
+        if (tx.splits?.length) {
+          const excludedLoans = tx.splits.filter(s => s.is_loan && s.amount < 0);
+          const loanSum = excludedLoans.reduce((acc, s) => acc + Math.abs(Number(s.amount || 0)), 0);
+          const kept = tx.splits.filter(s => {
+            if (s.is_loan && s.amount < 0) return false;
+            if (!state.analyticsIncludeTrips && (s.event_id || tx.event_id)) return false;
+            if (spendOnly && s.amount >= 0) return false;
+            return true;
+          });
+          if (!kept.length) continue;
+          const splitSum = kept.reduce((acc, s) => acc + Number(s.amount || 0), 0);
+          matched.push({ tx, dispAmt: splitSum, isSplit: true, excludedLoanAmt: loanSum });
+          continue;
+        }
+        if (spendOnly && tx.amount >= 0) continue;
         if (!state.analyticsIncludeTrips && tx.event_id) continue;
-        matched.push({ tx, dispAmt: tx.amount, isSplit: false });
+        matched.push({ tx, dispAmt: tx.amount, isSplit: false, excludedLoanAmt: 0 });
         continue;
       }
       if (tx.splits?.length) {
@@ -3403,12 +3419,14 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
         });
         if (hitSplits.length) {
           const splitSum = hitSplits.reduce((acc, s) => acc + Number(s.amount || 0), 0);
-          matched.push({ tx, dispAmt: splitSum, isSplit: true });
+          const excludedLoans = tx.splits.filter(s => s.is_loan && s.amount < 0);
+          const loanSum = excludedLoans.reduce((acc, s) => acc + Math.abs(Number(s.amount || 0)), 0);
+          matched.push({ tx, dispAmt: splitSum, isSplit: true, excludedLoanAmt: loanSum });
         }
       } else if (tx.amount < 0) {
         if (!state.analyticsIncludeTrips && tx.event_id) continue;
         if ((tx.category_id || "other") === categoryId) {
-          matched.push({ tx, dispAmt: tx.amount, isSplit: false });
+          matched.push({ tx, dispAmt: tx.amount, isSplit: false, excludedLoanAmt: 0 });
         }
       }
     }
@@ -3421,12 +3439,15 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
     const subEl = document.getElementById("ad-sub");
     if (subEl) subEl.textContent = `${subtitleExtra ? `${subtitleExtra} · ` : ""}${t("analytics.tx_summary", { n: matched.length, period: periodLabel })}`;
     body.innerHTML = `<div style="max-height:52vh;overflow-y:auto;margin:0 -4px;padding:0 4px">
-      ${matched.map(({ tx, dispAmt, isSplit }) => {
+      ${matched.map(({ tx, dispAmt, isSplit, excludedLoanAmt }) => {
         const tm = extractTxTime(tx);
+        const loanNote = excludedLoanAmt > 0
+          ? ` · ${t("analytics.current_period") === "当前周期" ? "已扣除借出" : "excl. loan"} ${fmt(excludedLoanAmt, false, tx.currency)}`
+          : "";
         return `<div class="list-row" style="cursor:pointer;padding:9px 4px;border-radius:6px" data-dd-open-tx="${tx.id}">
           <div style="min-width:0;flex:1">
             <div style="font-weight:600;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(tx.note || tx.merchant_name)}${isSplit ? ` <span class="tag" style="margin-left:4px;font-size:11px">split</span>` : ""}</div>
-            <div class="tx-sub num">${esc(String(tx.booked_at || "").slice(0, 10))}${tm ? ` ${esc(tm)}` : ""} · ${esc(tx.account_name)}</div>
+            <div class="tx-sub num">${esc(String(tx.booked_at || "").slice(0, 10))}${tm ? ` ${esc(tm)}` : ""} · ${esc(tx.account_name)}${loanNote}</div>
           </div>
           <strong class="num" style="color:${dispAmt >= 0 ? "var(--good)" : "var(--ink)"};margin-left:10px;white-space:nowrap">${fmt(dispAmt, true, tx.currency)}</strong>
         </div>`;
