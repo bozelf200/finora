@@ -727,6 +727,21 @@ fn mobile_upsert_categories(app: tauri::AppHandle, categories: serde_json::Value
     }
 }
 
+#[tauri::command]
+fn mobile_sync_splits(app: tauri::AppHandle, transactions: serde_json::Value) -> Result<serde_json::Value, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let arr = transactions.as_array().ok_or("transactions must be an array")?;
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::sync_splits_and_repayments(&conn, arr);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, transactions);
+        Err("mobile_sync_splits is only available on mobile".into())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -760,6 +775,7 @@ pub fn run() {
             mobile_probe_lan,
             mobile_upsert_accounts,
             mobile_upsert_categories,
+            mobile_sync_splits,
         ])
         .setup(|app| {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]

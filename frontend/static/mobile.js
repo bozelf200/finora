@@ -2,7 +2,7 @@
  * Connects directly to Rust `finora-core` commands without MCP, HTTP server, or bank keys.
  * Styled to Apple HIG mobile conventions (bottom tab bar, sheets, grabbers, inset groups).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.41";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.42";
 
 const mState = {
   tab: "overview",
@@ -1067,11 +1067,12 @@ async function runDesktopSync() {
       }
 
       if (!needsLogin) {
-        // 4. Sync real account names, categories, and month_start_day cycle setting
-        const [acctsRes, catsRes, setRes] = await Promise.all([
+        // 4. Sync real account names, categories, month_start_day, and split/loan/repayment metadata
+        const [acctsRes, catsRes, setRes, txMetaRes] = await Promise.all([
           pinnedFetch("GET", `${base}/api/accounts`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
           pinnedFetch("GET", `${base}/api/categories`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
           pinnedFetch("GET", `${base}/api/settings`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
+          pinnedFetch("GET", `${base}/api/transactions?date_from=2000-01-01&date_to=2099-12-31`, { token, sessionToken, expectedCertFp: expectedPin || healthRes.peerCertFp }).catch(() => null),
         ]);
         if (acctsRes?.ok && Array.isArray(acctsRes.json?.accounts)) {
           await invoke("mobile_upsert_accounts", { accounts: acctsRes.json.accounts }).catch(() => {});
@@ -1082,6 +1083,9 @@ async function runDesktopSync() {
           await invoke("mobile_upsert_categories", { categories: catsRes.json.categories }).catch(() => {});
         } else if (catsRes?.ok && Array.isArray(catsRes.json)) {
           await invoke("mobile_upsert_categories", { categories: catsRes.json }).catch(() => {});
+        }
+        if (txMetaRes?.ok && Array.isArray(txMetaRes.json?.transactions)) {
+          await invoke("mobile_sync_splits", { transactions: txMetaRes.json.transactions }).catch(() => {});
         }
         const msd = setRes?.ok ? (setRes.json?.month_start_day ?? setRes.json?.settings?.month_start_day) : null;
         if (msd) {

@@ -226,8 +226,21 @@ pub fn init_mobile_db(path: &Path) -> Result<(), String> {
             created_at TEXT NOT NULL,
             resolved_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS tx_splits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tx_sync_id TEXT NOT NULL,
+            category_id TEXT NOT NULL DEFAULT 'other',
+            amount REAL NOT NULL,
+            note TEXT NOT NULL DEFAULT '',
+            is_loan INTEGER NOT NULL DEFAULT 0,
+            borrower_name TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS repaid_tx_links (
+            tx_sync_id TEXT PRIMARY KEY
+        );
         CREATE INDEX IF NOT EXISTS idx_mob_tx_updated ON transactions(updated_at);
         CREATE INDEX IF NOT EXISTS idx_mob_tx_sync_state ON transactions(sync_state);
+        CREATE INDEX IF NOT EXISTS idx_mob_splits_tx ON tx_splits(tx_sync_id);
         "#,
     )
     .map_err(|e| format!("schema init: {e}"))?;
@@ -707,6 +720,64 @@ pub fn active_cycle_month(conn: &Connection) -> String {
     }
 }
 
+pub fn sync_splits_and_repayments(conn: &Connection, desktop_txs: &[Value]) -> Result<Value, String> {
+    conn.execute("DELETE FROM tx_splits", []).map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM repaid_tx_links", []).map_err(|e| e.to_string())?;
+    let mut split_count = 0usize;
+    let mut repaid_count = 0usize;
+
+    for tx in desktop_txs {
+        let splits = tx.get("splits").and_then(|v| v.as_array());
+        let repaid = tx.get("repaid_receivables").and_then(|v| v.as_array());
+        let has_splits = splits.map(|a| !a.is_empty()).unwrap_or(false);
+        let has_repaid = repaid.map(|a| !a.is_empty()).unwrap_or(false);
+        if !has_splits && !has_repaid {
+            continue;
+        }
+        let acc = tx.get("account_id").and_then(|v| v.as_str()).unwrap_or("");
+        let booked = tx.get("booked_at").and_then(|v| v.as_str()).unwrap_or("");
+        let merch = tx.get("merchant_name").and_then(|v| v.as_str()).unwrap_or("");
+        let amt = tx.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+
+        let sid_opt: Option<String> = conn
+            .query_row(
+                "SELECT sync_id FROM transactions
+                 WHERE deleted_at IS NULL AND account_id = ?1 AND booked_at = ?2
+                   AND merchant_name = ?3 AND abs(amount - ?4) < 0.005
+                 LIMIT 1",
+                params![acc, booked, merch, amt],
+                |r| r.get(0),
+            )
+            .ok();
+        let Some(sync_id) = sid_opt else { continue };
+
+        if let Some(arr) = splits {
+            for s in arr {
+                let cid = s.get("category_id").and_then(|v| v.as_str()).unwrap_or("other");
+                let samt = s.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let snote = s.get("note").and_then(|v| v.as_str()).unwrap_or("");
+                let is_loan = if s.get("is_loan").and_then(|v| v.as_bool()).unwrap_or(false) { 1 } else { 0 };
+                let borrower = s.get("borrower_name").and_then(|v| v.as_str()).unwrap_or("");
+                conn.execute(
+                    "INSERT INTO tx_splits(tx_sync_id, category_id, amount, note, is_loan, borrower_name)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![sync_id, cid, samt, snote, is_loan, borrower],
+                )
+                .map_err(|e| e.to_string())?;
+                split_count += 1;
+            }
+        }
+        if has_repaid {
+            let _ = conn.execute(
+                "INSERT OR IGNORE INTO repaid_tx_links(tx_sync_id) VALUES (?1)",
+                params![sync_id],
+            );
+            repaid_count += 1;
+        }
+    }
+    Ok(json!({ "splits": split_count, "repaid_links": repaid_count }))
+}
+
 pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value, String> {
     let sd: u32 = get_meta(conn, "month_start_day").parse().unwrap_or(1).clamp(1, 28);
     let target_month = if month.trim().len() >= 7 {
@@ -716,49 +787,129 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
     };
     let (ym, date_from, date_to) = cycle_bounds_for_month(&target_month, sd);
 
-    let (income, spend, tx_count, uncat): (f64, f64, i64, i64) = conn
-        .query_row(
-            "SELECT
-                COALESCE(SUM(CASE WHEN amount > 0 AND is_transfer = 0 THEN amount ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN amount < 0 AND is_transfer = 0 THEN -amount ELSE 0 END), 0),
-                COUNT(*),
-                SUM(CASE WHEN COALESCE(category_id, 'other') = 'other' AND is_transfer = 0 THEN 1 ELSE 0 END)
-             FROM transactions
-             WHERE deleted_at IS NULL AND substr(booked_at, 1, 10) >= ?1 AND substr(booked_at, 1, 10) < ?2",
-            params![date_from, date_to],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, Option<i64>>(3)?.unwrap_or(0))),
-        )
-        .unwrap_or((0.0, 0.0, 0, 0));
+    // Load splits map (including is_loan so lent portions are excluded from spending!)
+    let mut splits_map: std::collections::HashMap<String, Vec<(String, f64, bool)>> = std::collections::HashMap::new();
+    if let Ok(mut sstmt) = conn.prepare("SELECT tx_sync_id, category_id, amount, is_loan FROM tx_splits") {
+        if let Ok(rows) = sstmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, f64>(2)?,
+                r.get::<_, i64>(3)? != 0,
+            ))
+        }) {
+            for row in rows.flatten() {
+                splits_map.entry(row.0).or_default().push((row.1, row.2, row.3));
+            }
+        }
+    }
+    let mut repaid_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(mut rstmt) = conn.prepare("SELECT tx_sync_id FROM repaid_tx_links") {
+        if let Ok(rows) = rstmt.query_map([], |r| r.get::<_, String>(0)) {
+            for sid in rows.flatten() {
+                repaid_set.insert(sid);
+            }
+        }
+    }
+    let mut cat_meta: std::collections::HashMap<String, (String, String)> = std::collections::HashMap::new();
+    if let Ok(mut cstmt) = conn.prepare("SELECT id, name, color FROM categories") {
+        if let Ok(rows) = cstmt.query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+        }) {
+            for (cid, name, color) in rows.flatten() {
+                cat_meta.insert(cid, (name, color));
+            }
+        }
+    }
 
-    let mut cat_stmt = conn
+    let mut income = 0.0f64;
+    let mut spend = 0.0f64;
+    let mut tx_count = 0i64;
+    let mut uncat = 0i64;
+    let mut cat_spend: std::collections::HashMap<String, (f64, i64)> = std::collections::HashMap::new();
+
+    let mut stmt = conn
         .prepare(
-            "SELECT COALESCE(t.category_id, 'other') AS cid,
-                    COALESCE(c.name, 'Uncategorized') AS cname,
-                    COALESCE(c.color, '#94a3b8') AS ccolor,
-                    COALESCE(SUM(-t.amount), 0) AS spent,
-                    COUNT(*) AS cnt
-             FROM transactions t
-             LEFT JOIN categories c ON c.id = COALESCE(t.category_id, 'other')
-             WHERE t.deleted_at IS NULL AND t.is_transfer = 0 AND t.amount < 0
-               AND substr(t.booked_at, 1, 10) >= ?1 AND substr(t.booked_at, 1, 10) < ?2
-             GROUP BY cid
-             ORDER BY spent DESC
-             LIMIT 10",
+            "SELECT sync_id, amount, COALESCE(category_id, 'other'), is_transfer
+             FROM transactions
+             WHERE deleted_at IS NULL
+               AND substr(booked_at, 1, 10) >= ?1 AND substr(booked_at, 1, 10) < ?2",
         )
         .map_err(|e| e.to_string())?;
-    let categories: Vec<Value> = cat_stmt
+    let rows = stmt
         .query_map(params![date_from, date_to], |r| {
-            Ok(json!({
-                "id": r.get::<_, String>(0)?,
-                "name": r.get::<_, String>(1)?,
-                "color": r.get::<_, String>(2)?,
-                "spent": r.get::<_, f64>(3)?,
-                "count": r.get::<_, i64>(4)?,
-            }))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, f64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)? != 0,
+            ))
         })
-        .map_err(|e| e.to_string())?
-        .flatten()
+        .map_err(|e| e.to_string())?;
+
+    for row in rows.flatten() {
+        let (sid, amt, cat_id, is_transfer) = row;
+        tx_count += 1;
+        if is_transfer {
+            continue;
+        }
+        // Skip repaid loan inflows from income (matches desktop backend-rust)
+        if amt > 0.0 && repaid_set.contains(&sid) {
+            continue;
+        }
+        if let Some(splits) = splits_map.get(&sid) {
+            for (sc, sa, is_loan) in splits {
+                if *is_loan && *sa < 0.0 {
+                    // Lent portion is a receivable, NOT personal spending
+                    continue;
+                }
+                if *sa > 0.0 {
+                    income += *sa;
+                } else if *sa < 0.0 {
+                    let v = -*sa;
+                    spend += v;
+                    let entry = cat_spend.entry(sc.clone()).or_insert((0.0, 0));
+                    entry.0 += v;
+                    entry.1 += 1;
+                    if sc == "other" {
+                        uncat += 1;
+                    }
+                }
+            }
+            continue;
+        }
+        if amt > 0.0 {
+            income += amt;
+        } else if amt < 0.0 {
+            let v = -amt;
+            spend += v;
+            let entry = cat_spend.entry(cat_id.clone()).or_insert((0.0, 0));
+            entry.0 += v;
+            entry.1 += 1;
+            if cat_id == "other" {
+                uncat += 1;
+            }
+        }
+    }
+
+    let mut cat_vec: Vec<Value> = cat_spend
+        .into_iter()
+        .map(|(cid, (spent, cnt))| {
+            let (name, color) = cat_meta
+                .get(&cid)
+                .cloned()
+                .unwrap_or_else(|| (cid.clone(), "#94a3b8".into()));
+            json!({ "id": cid, "name": name, "color": color, "spent": spent, "count": cnt })
+        })
         .collect();
+    cat_vec.sort_by(|a, b| {
+        b["spent"]
+            .as_f64()
+            .unwrap_or(0.0)
+            .partial_cmp(&a["spent"].as_f64().unwrap_or(0.0))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    cat_vec.truncate(10);
 
     Ok(json!({
         "month": ym,
@@ -770,7 +921,7 @@ pub fn mobile_dashboard_snapshot(conn: &Connection, month: &str) -> Result<Value
         "net_cashflow": income - spend,
         "tx_count": tx_count,
         "uncategorized_count": uncat,
-        "categories": categories,
+        "categories": cat_vec,
     }))
 }
 
@@ -1450,6 +1601,77 @@ mod tests {
         assert_eq!(list_conflicts(&conn, false).unwrap().len(), 0);
         assert!((list_offline_txs(&conn).unwrap()[0].amount - (-15.50)).abs() < 0.001);
         assert_eq!(list_offline_txs(&conn).unwrap()[0].sync_state, "synced");
+    }
+
+    #[test]
+    fn split_loan_and_repayment_excluded_from_dashboard() {
+        let dir = tempdir().unwrap();
+        let db = dir.path().join("mob3.sqlite");
+        init_mobile_db(&db).unwrap();
+        let conn = open_connection(&db).unwrap();
+        set_meta(&conn, "month_start_day", "25").unwrap();
+
+        let _tx_split = create_offline_tx(
+            &conn,
+            &NewMobileTx {
+                account_id: "manual-main".into(),
+                booked_at: "2026-12-29".into(),
+                merchant_name: "J. Wei".into(),
+                description: "".into(),
+                note: "".into(),
+                amount: -1010.0,
+                currency: "EUR".into(),
+                category_id: Some("other".into()),
+                is_recurring: false,
+            },
+        )
+        .unwrap();
+        let _tx_repay = create_offline_tx(
+            &conn,
+            &NewMobileTx {
+                account_id: "manual-main".into(),
+                booked_at: "2026-12-29".into(),
+                merchant_name: "Hr J Wei".into(),
+                description: "".into(),
+                note: "".into(),
+                amount: 889.0,
+                currency: "EUR".into(),
+                category_id: Some("income".into()),
+                is_recurring: false,
+            },
+        )
+        .unwrap();
+
+        sync_splits_and_repayments(
+            &conn,
+            &[
+                json!({
+                    "account_id": "manual-main",
+                    "booked_at": "2026-12-29",
+                    "merchant_name": "J. Wei",
+                    "amount": -1010.0,
+                    "splits": [
+                        { "category_id": "other", "amount": -889.0, "is_loan": true, "borrower_name": "J. Wei" },
+                        { "category_id": "dining", "amount": -121.0, "is_loan": false }
+                    ],
+                    "repaid_receivables": []
+                }),
+                json!({
+                    "account_id": "manual-main",
+                    "booked_at": "2026-12-29",
+                    "merchant_name": "Hr J Wei",
+                    "amount": 889.0,
+                    "splits": [],
+                    "repaid_receivables": [{ "id": 1 }]
+                }),
+            ],
+        )
+        .unwrap();
+
+        let dash = mobile_dashboard_snapshot(&conn, "2027-01").unwrap();
+        assert!((dash["spending"].as_f64().unwrap() - 121.0).abs() < 0.001);
+        assert!((dash["income"].as_f64().unwrap() - 0.0).abs() < 0.001);
+        assert!((dash["net_cashflow"].as_f64().unwrap() - (-121.0)).abs() < 0.001);
     }
 
     #[test]

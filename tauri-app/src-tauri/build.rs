@@ -65,6 +65,7 @@ fn main() {
                 "mobile_probe_lan",
                 "mobile_upsert_accounts",
                 "mobile_upsert_categories",
+                "mobile_sync_splits",
             ]),
         ),
     )
