@@ -552,6 +552,25 @@ pub fn slugify(value: &str) -> String {
     out.trim_matches('-').to_string()
 }
 
+/// ASCII URL-safe slug that also supports non-ASCII names (e.g. Chinese/Japanese/Korean)
+/// by falling back to (or suffixing with) a deterministic SHA-256 hex digest.
+pub fn stable_slug(value: &str, fallback_prefix: &str) -> String {
+    let trimmed = value.trim();
+    let s = slugify(trimmed);
+    let has_non_ascii_alnum = trimmed.chars().any(|c| !c.is_ascii() && c.is_alphanumeric());
+    if !s.is_empty() && !has_non_ascii_alnum {
+        return s;
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(trimmed.to_lowercase().as_bytes());
+    let h = hex::encode(digest);
+    if s.is_empty() {
+        format!("{fallback_prefix}-{}", &h[..8])
+    } else {
+        format!("{s}-{}", &h[..4])
+    }
+}
+
 /// Set restrictive permissions on SQLite database file (0600 on Unix).
 pub fn harden_db_permissions(path: &Path) {
     #[cfg(unix)]

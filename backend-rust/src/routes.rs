@@ -17,7 +17,7 @@ use crate::crypto::{
     BACKUP_PUB_PREFIX,
 };
 use crate::csv_import::{commit_csv, preview_csv};
-use crate::db::{normalize_key, open_connection, slugify};
+use crate::db::{normalize_key, open_connection, stable_slug};
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
@@ -2105,13 +2105,16 @@ async fn create_category(
     if name.is_empty() {
         return Err(AppError::bad_request("Category name is required"));
     }
-    let id = slugify(name);
-    if id.is_empty() {
-        return Err(AppError::bad_request("Category name must contain alphanumeric characters"));
-    }
+    let id = stable_slug(name, "cat");
     let color = p.color.unwrap_or_else(|| "#1d4ed8".into());
     let budget = p.monthly_budget.unwrap_or(0.0).max(0.0);
     let conn = state.conn()?;
+    let exists: i64 = conn
+        .query_row("SELECT COUNT(1) FROM categories WHERE id = ?1", [&id], |r| r.get(0))
+        .unwrap_or(0);
+    if exists > 0 {
+        return Err(AppError::bad_request("Category already exists"));
+    }
     conn.execute(
         "INSERT INTO categories(id, name, color, sort_order, monthly_budget, is_system) VALUES (?1, ?2, ?3, 95, ?4, 0)",
         params![id, name, color, budget],
@@ -2368,7 +2371,7 @@ async fn create_transaction(
             .map(|s| s.trim().to_lowercase())
             .filter(|s| matches!(s.as_str(), "cash" | "current" | "savings"))
             .unwrap_or_else(|| "cash".into());
-        let id = format!("manual-{}", slugify(acct_name));
+        let id = format!("manual-{}", stable_slug(acct_name, "acct"));
         let cur = p
             .currency
             .as_deref()
@@ -2836,10 +2839,7 @@ async fn create_account(
     if name.is_empty() {
         return Err(AppError::bad_request("Account name is required"));
     }
-    let slug = slugify(name);
-    if slug.is_empty() {
-        return Err(AppError::bad_request("Account name must contain letters or digits"));
-    }
+    let slug = stable_slug(name, "acct");
     let id = format!("manual-{slug}");
     let account_type = p
         .account_type
@@ -3513,7 +3513,7 @@ struct CashSnapshotInput { account_name: String, snapshot_date: String, balance:
 async fn create_cash_snapshot(State(state): State<Arc<AppState>>, Json(p): Json<CashSnapshotInput>) -> AppResult<(StatusCode, Json<Value>)> {
     let conn = state.conn()?;
     let cur = p.currency.unwrap_or_else(|| "EUR".into()).to_uppercase();
-    let acct_id = format!("cash-{}", slugify(&p.account_name));
+    let acct_id = format!("cash-{}", stable_slug(&p.account_name, "acct"));
     conn.execute(
         "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency, account_type) VALUES (?1, 'manual_cash', ?2, ?3, ?4, 'cash')",
         params![acct_id, acct_id, p.account_name.trim(), cur],
