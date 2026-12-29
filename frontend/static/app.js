@@ -1731,7 +1731,23 @@ function renderTransactions() {
             <td class="num tx-sub col-date">${esc(tx.booked_at)}</td>
             <td class="col-main"><div class="tx-name">${esc(tx.note || tx.merchant_name)}</div><div class="tx-sub">${esc(tx.account_name)}</div></td>
             <td class="col-cat"><span class="tag ${tx.category_id === "other" ? "warn" : ""}"><i class="cat-dot" style="background:${esc(cat.color)};width:7px;height:7px"></i>${esc(cat.name)}</span></td>
-            <td class="col-flag">${tx.repaid_receivables?.length ? `<span class="tag ok">${esc(t("rec.status_repaid"))}</span>` : tx.splits?.some(s => s.is_loan) ? `<span class="tag warn">${esc(t("rec.split_loan"))} · ${tx.splits.length}</span>` : tx.splits?.length ? `<span class="tag ok">Split · ${tx.splits.length}</span>` : tx.event_name ? `<span class="tag trip">${esc(tx.event_name)}</span>` : tx.is_recurring ? `<span class="tag ok">Floor</span>` : tx.is_transfer ? `<span class="tag">Transfer</span>` : `<span class="tx-sub">—</span>`}</td>
+            <td class="col-flag">${(() => {
+              if (tx.repaid_receivables?.length) return `<span class="tag ok">${esc(t("rec.status_repaid"))}</span>`;
+              if (tx.splits?.length) {
+                const loanSplits = tx.splits.filter(s => s.is_loan);
+                if (loanSplits.length) {
+                  const openLoans = loanSplits.filter(s => s.loan?.status !== "repaid");
+                  return openLoans.length
+                    ? `<span class="tag warn">${esc(t("rec.split_loan"))} · ${tx.splits.length}</span>`
+                    : `<span class="tag ok">✓ ${esc(t("rec.status_repaid"))} · ${tx.splits.length}</span>`;
+                }
+                return `<span class="tag ok">Split · ${tx.splits.length}</span>`;
+              }
+              if (tx.event_name) return `<span class="tag trip">${esc(tx.event_name)}</span>`;
+              if (tx.is_recurring) return `<span class="tag ok">Floor</span>`;
+              if (tx.is_transfer) return `<span class="tag">Transfer</span>`;
+              return `<span class="tx-sub">—</span>`;
+            })()}</td>
             <td class="r num col-amt ${tx.amount >= 0 ? "amt-pos" : "amt-neg"}">${fmt(tx.amount, true, tx.currency)}</td>
           </tr>`;
         }).join("")}</tbody>
