@@ -1,5 +1,25 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.20.3";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.24.0";
+
+const getThemePref = () => localStorage.getItem("finora_theme") || "system";
+function resolveEffectiveTheme(pref = getThemePref()) {
+  if (pref === "dark") return "dark";
+  if (pref === "light") return "light";
+  return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+function applyTheme(pref = getThemePref()) {
+  localStorage.setItem("finora_theme", pref);
+  const eff = resolveEffectiveTheme(pref);
+  document.documentElement.setAttribute("data-theme", eff);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) metaTheme.setAttribute("content", eff === "dark" ? "#0a172b" : "#132b52");
+  return eff;
+}
+if (window.matchMedia) {
+  const mq = window.matchMedia("(prefers-color-scheme: dark)");
+  if (mq.addEventListener) mq.addEventListener("change", () => { if (getThemePref() === "system") applyTheme("system"); });
+}
+applyTheme(getThemePref());
 
 const DEFAULT_EB_PAGES_BASE = "https://bozelf200.github.io/personal-finance-os";
 const DEFAULT_EB_REDIRECT_URL = `${DEFAULT_EB_PAGES_BASE}/callback.html`;
@@ -1337,7 +1357,14 @@ function renderChrome() {
   document.getElementById("sidebar").innerHTML = `
     <div class="brand-row-mobile" data-tauri-drag-region>
       <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
-      ${todos.openCount ? `<button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">${t("nav.todo")} <span>${todos.openCount}</span></button>` : ""}
+      <div style="display:flex;align-items:center;gap:6px">
+        <button type="button" class="theme-toggle-btn" id="btn-theme-toggle" title="${esc(t("settings.theme_label"))}" aria-label="${esc(t("settings.theme_label"))}">
+          ${resolveEffectiveTheme() === "dark"
+            ? `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="10" cy="10" r="3.6"/><path d="M10 2.5v1.8M10 15.7v1.8M2.5 10h1.8M15.7 10h1.8M4.7 4.7l1.3 1.3M14 14l1.3 1.3M15.3 4.7L14 6M6 14l-1.3 1.3" stroke-linecap="round"/></svg>`
+            : `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15.8 11.9A6.4 6.4 0 0 1 8.1 4.2a6.6 6.6 0 1 0 7.7 7.7Z" stroke-linejoin="round"/></svg>`}
+        </button>
+        ${todos.openCount ? `<button type="button" class="mobile-todo-pill" id="open-todo-mobile" aria-label="Open to-do list">${t("nav.todo")} <span>${todos.openCount}</span></button>` : ""}
+      </div>
     </div>
     <div class="mobile-kpi-strip" aria-label="Key metrics">
       <div><span class="anchor-lbl">${t("sidebar.cashflow")}</span><strong class="num">${fmt(s.net_cash_flow || 0, true)}</strong></div>
@@ -2594,6 +2621,14 @@ function renderGeneralSettings() {
             </select>
             <small class="tx-sub">${esc(t("settings.lang_help"))}</small>
           </label>
+          <label class="field">${esc(t("settings.theme_label"))}
+            <select id="theme-select" name="theme" style="max-width:220px" data-no-i18n>
+              <option value="system" ${getThemePref() === "system" ? "selected" : ""}>${esc(t("settings.theme_system"))}</option>
+              <option value="light" ${getThemePref() === "light" ? "selected" : ""}>${esc(t("settings.theme_light"))}</option>
+              <option value="dark" ${getThemePref() === "dark" ? "selected" : ""}>${esc(t("settings.theme_dark"))}</option>
+            </select>
+            <small class="tx-sub">${esc(t("settings.theme_help"))}</small>
+          </label>
           <label class="field">Main currency
             <input name="base" maxlength="3" value="${esc(state.settings.base_currency)}" style="max-width:160px;text-transform:uppercase">
             <small class="tx-sub">Used for totals and multi-currency conversion (for example EUR, USD, or GBP).</small>
@@ -2928,6 +2963,17 @@ function render() {
   const langSel = document.getElementById("lang-select");
   if (langSel) langSel.onchange = () => {
     setLang(langSel.value);
+    render();
+  };
+  const themeSel = document.getElementById("theme-select");
+  if (themeSel) themeSel.onchange = () => {
+    applyTheme(themeSel.value);
+    render();
+  };
+  const btnTheme = document.getElementById("btn-theme-toggle");
+  if (btnTheme) btnTheme.onclick = () => {
+    const next = resolveEffectiveTheme() === "dark" ? "light" : "dark";
+    applyTheme(next);
     render();
   };
 }
