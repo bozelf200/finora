@@ -30,7 +30,7 @@ function setAmountsHidden(hidden) {
 }
 if (isAmountsHidden()) document.documentElement.setAttribute("data-privacy", "hidden");
 
-const DEFAULT_EB_PAGES_BASE = "https://bozelf200.github.io/personal-finance-os";
+const DEFAULT_EB_PAGES_BASE = "https://bozelf200.github.io/finora";
 const DEFAULT_EB_REDIRECT_URL = `${DEFAULT_EB_PAGES_BASE}/callback.html`;
 const DEFAULT_EB_PRIVACY_URL = `${DEFAULT_EB_PAGES_BASE}/privacy.html`;
 const DEFAULT_EB_TERMS_URL = `${DEFAULT_EB_PAGES_BASE}/terms.html`;

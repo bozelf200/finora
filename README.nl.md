@@ -6,9 +6,9 @@
 
 **Lokaal-eerste, versleutelde persoonlijke financiën-app voor macOS & Android**
 
-[![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/personal-finance-os/releases)
-[![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/finora/releases)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/finora/releases)
+[![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/finora/releases)
 [![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
 [![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#beveiligingsarchitectuur)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#lokale-mcp-server)
@@ -76,16 +76,16 @@ Geen Cloudflare-account, eigen domein of tunnel nodig. Finora levert open-source
 2. Kies **Production** (gratis persoonlijke Restricted Mode voor echte banken).
 3. Laat **Generate in the browser (using SubtleCrypto) and export private key** geselecteerd.
 4. Vul in:
-   - **Allowed redirect URLs:** `https://bozelf200.github.io/personal-finance-os/callback.html`
+   - **Allowed redirect URLs:** `https://bozelf200.github.io/finora/callback.html`
    - **Email for data protection matters:** je eigen e-mailadres
-   - **Privacy URL:** `https://bozelf200.github.io/personal-finance-os/privacy.html`
-   - **Terms URL:** `https://bozelf200.github.io/personal-finance-os/terms.html`
+   - **Privacy URL:** `https://bozelf200.github.io/finora/privacy.html`
+   - **Terms URL:** `https://bozelf200.github.io/finora/terms.html`
 5. Klik op **Register**, bewaar het gedownloade `<UUID>.pem`-bestand (eenmalig beschikbaar), kopieer de **Application ID (UUID)** naar **Finora → Instellingen → Koppelingen → Enable Banking** en klik in Enable Banking op **Activate by linking accounts**.
 6. Als je browser niet automatisch terugkeert naar Finora, klik dan op **Paste code** en plak de code of volledige callback-URL.
 
 ## Downloaden & starten
 
-- **macOS (Aanbevolen):** download `Finora_0.3.0_aarch64.dmg` via [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.3.0), sleep **Finora.app** naar **Applications** en open de app.
+- **macOS (Aanbevolen):** download `Finora_0.3.0_aarch64.dmg` via [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0), sleep **Finora.app** naar **Applications** en open de app.
   > **Let op:** voor een niet-genotariseerde build kan bij de eerste keer starten rechtsklik → **Open** (of `xattr -cr /Applications/Finora.app`) nodig zijn.
 - **Android:** download `Finora_0.3.0_aarch64.apk` (indien bijgevoegd) of bouw lokaal met `make android-apk`.
 - **Draaien vanaf broncode (Rust):**

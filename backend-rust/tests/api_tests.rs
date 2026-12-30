@@ -879,7 +879,7 @@ fn extract_enable_banking_code_handles_raw_and_full_url() {
     assert_eq!(
         extract_eb_code(
             None,
-            Some("https://bozelf200.github.io/personal-finance-os/callback.html?state=xyz&code=tok_999#done")
+            Some("https://bozelf200.github.io/finora/callback.html?state=xyz&code=tok_999#done")
         ),
         Some("tok_999".into())
     );

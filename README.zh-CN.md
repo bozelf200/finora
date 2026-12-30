@@ -6,9 +6,9 @@
 
 **本地优先、默认加密的个人财务桌面应用（macOS & Android）**
 
-[![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/personal-finance-os/releases)
-[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/personal-finance-os/releases)
-[![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/personal-finance-os/releases)
+[![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/finora/releases)
+[![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/finora/releases)
+[![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/finora/releases)
 [![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
 [![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#安全架构)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#本地-mcp-服务)
@@ -76,16 +76,16 @@
 2. 选择 **Production**（连接真实银行的免费个人 Restricted Mode）。
 3. 保持选中 **Generate in the browser (using SubtleCrypto) and export private key**。
 4. 按图填写：
-   - **Allowed redirect URLs：** `https://bozelf200.github.io/personal-finance-os/callback.html`
+   - **Allowed redirect URLs：** `https://bozelf200.github.io/finora/callback.html`
    - **Email for data protection matters：** 填写你自己的邮箱
-   - **Privacy URL：** `https://bozelf200.github.io/personal-finance-os/privacy.html`
-   - **Terms URL：** `https://bozelf200.github.io/personal-finance-os/terms.html`
+   - **Privacy URL：** `https://bozelf200.github.io/finora/privacy.html`
+   - **Terms URL：** `https://bozelf200.github.io/finora/terms.html`
 5. 点击 **Register**，妥善保存下载的 `<UUID>.pem` 私钥（仅显示一次），把 **Application ID（UUID）** 填入 **Finora → 设置 → 连接 → Enable Banking**，并在 Enable Banking 后台点击 **Activate by linking accounts** 激活你的银行账户。
 6. 若浏览器未自动跳回桌面端，点击 **Paste code** 粘贴授权码或完整回调 URL 即可完成绑定。
 
 ## 下载与快速开始
 
-- **macOS 安装包（推荐）：** 前往 [GitHub Releases](https://github.com/bozelf200/personal-finance-os/releases/tag/v0.3.0) 下载 `Finora_0.3.0_aarch64.dmg`，拖入「应用程序」即可使用。
+- **macOS 安装包（推荐）：** 前往 [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0) 下载 `Finora_0.3.0_aarch64.dmg`，拖入「应用程序」即可使用。
   > **提示：** 未公证的本地构建首次打开时，请右键 **Finora.app → 打开**，或执行 `xattr -cr /Applications/Finora.app`。
 - **Android 安装包：** 下载 `Finora_0.3.0_aarch64.apk`（若随 Release 附带）或运行 `make android-apk` 本地构建。
 - **源码运行与测试（Rust）：**
