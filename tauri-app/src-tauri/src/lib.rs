@@ -111,8 +111,11 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", trimmed])
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed opening browser: {e}"))?;
         return Ok(());
@@ -799,7 +802,11 @@ pub fn run() {
                 use tauri::{Emitter, Manager};
 
                 let settings_item = MenuItem::with_id(app, "settings", "Settings…", true, Some("CmdOrCtrl+,"))?;
-                let lock_item = MenuItem::with_id(app, "lock", "Lock Screen", true, Some("Ctrl+CmdOrCtrl+L"))?;
+                #[cfg(target_os = "macos")]
+                let lock_accel = Some("Ctrl+Cmd+L");
+                #[cfg(not(target_os = "macos"))]
+                let lock_accel = Some("Ctrl+Shift+L");
+                let lock_item = MenuItem::with_id(app, "lock", "Lock Screen", true, lock_accel)?;
                 let sep1 = PredefinedMenuItem::separator(app)?;
                 let quit_item = PredefinedMenuItem::quit(app, Some("Quit Finora"))?;
                 let app_menu = Submenu::with_items(

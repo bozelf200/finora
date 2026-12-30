@@ -20,12 +20,12 @@ struct TlsMeta {
     fingerprint_sha256: String,
 }
 
-fn write_file_mode(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
+fn write_file_mode(path: &Path, data: &[u8], _mode: u32) -> Result<(), String> {
     fs::write(path, data).map_err(|e| format!("failed writing {}: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(_mode));
     }
     Ok(())
 }
