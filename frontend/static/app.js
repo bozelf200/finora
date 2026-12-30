@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.57";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.57";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.58";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.58";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -1636,11 +1636,19 @@ function renderChrome() {
   ];
 
   const todos = computeTodos();
+  const isCollapsed = localStorage.getItem("finora_sidebar_collapsed") === "1";
+  const appShellEl = document.getElementById("app-shell");
+  if (appShellEl) appShellEl.classList.toggle("sidebar-collapsed", isCollapsed);
+  const sbToggleLabel = t(isCollapsed ? "sidebar.expand" : "sidebar.collapse");
+  const sbToggleSvg = isCollapsed
+    ? `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M7 3.5v13"/><path d="M10.5 7.5 13 10l-2.5 2.5"/></svg>`
+    : `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="3.5" width="15" height="13" rx="2.5"/><path d="M7 3.5v13"/><path d="M13 7.5 10.5 10 13 12.5"/></svg>`;
 
   document.getElementById("sidebar").innerHTML = `
     <div class="brand-row-mobile" data-tauri-drag-region="deep">
-      <div class="brand" data-tauri-drag-region="deep">${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
-      <div style="display:flex;align-items:center;gap:6px">
+      <div class="brand" data-tauri-drag-region="deep">${BRAND_MARK_HTML}<span class="brand-name">${esc(getBrandName())}</span></div>
+      <div class="sidebar-utils">
+        <button type="button" class="sidebar-toggle-btn" id="btn-sidebar-toggle" aria-expanded="${isCollapsed ? "false" : "true"}" title="${esc(sbToggleLabel)}" aria-label="${esc(sbToggleLabel)}">${sbToggleSvg}</button>
         <button type="button" class="privacy-toggle-btn" id="btn-privacy-toggle" aria-pressed="${isAmountsHidden() ? "true" : "false"}" title="${esc(t(isAmountsHidden() ? "privacy.show" : "privacy.hide"))}" aria-label="${esc(t(isAmountsHidden() ? "privacy.show" : "privacy.hide"))}">
           ${isAmountsHidden()
             ? `<svg viewBox="0 0 20 20" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l14 14"/><path d="M8.5 8.5a2.3 2.3 0 0 0 3.2 3.2"/><path d="M6.4 6.5C4.5 7.7 3.1 9.4 2.5 10c1.3 2.4 4.1 5 7.5 5 1.2 0 2.3-.3 3.3-.8"/><path d="M9.9 5c3.4 0 6.2 2.6 7.6 5-.4.8-1 1.6-1.8 2.4"/></svg>`
@@ -1672,7 +1680,7 @@ function renderChrome() {
       </div>
     </div>
     <nav class="nav" aria-label="Primary workspaces">
-      ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}"><span class="nav-ico" aria-hidden="true">${navIcons[n.id] || ""}</span><span>${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
+      ${navItems.map(n => `<button type="button" class="nav-btn ${n.match.includes(state.page) ? "active" : ""}" data-nav="${n.id}" title="${esc(n.label)}" aria-label="${esc(n.label)}"><span class="nav-ico" aria-hidden="true">${navIcons[n.id] || ""}</span><span class="nav-lbl">${n.label}</span>${n.badge ? `<span class="nav-badge">${n.badge}</span>` : ""}</button>`).join("")}
     </nav>
     <div class="anchor-foot">
       ${todos.openCount ? `<button type="button" class="todo-rail-btn" id="open-todo">
@@ -4582,6 +4590,12 @@ function bindEvents() {
   const of = document.getElementById("open-features"); if (of) of.onclick = openFeatures;
   const ot = document.getElementById("open-todo"); if (ot) ot.onclick = openTodoModal;
   const otm = document.getElementById("open-todo-mobile"); if (otm) otm.onclick = openTodoModal;
+  const btnSbToggle = document.getElementById("btn-sidebar-toggle");
+  if (btnSbToggle) btnSbToggle.onclick = () => {
+    const next = localStorage.getItem("finora_sidebar_collapsed") !== "1";
+    localStorage.setItem("finora_sidebar_collapsed", next ? "1" : "0");
+    render();
+  };
   const sLock = document.getElementById("sidebar-lock");
   if (sLock) sLock.onclick = () => triggerScreenLock("Locked");
   const btnLockScreen = document.getElementById("btn-lock-screen");
@@ -7314,6 +7328,11 @@ document.addEventListener("keydown", e => {
   } else if (e.key === "," && IS_MAC_APP && state.dashboard) {
     e.preventDefault();
     state.page = "settings";
+    render();
+  } else if (e.key === "\\" && state.dashboard) {
+    e.preventDefault();
+    const next = localStorage.getItem("finora_sidebar_collapsed") !== "1";
+    localStorage.setItem("finora_sidebar_collapsed", next ? "1" : "0");
     render();
   }
 });
