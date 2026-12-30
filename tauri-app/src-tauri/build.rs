@@ -55,6 +55,7 @@ fn main() {
                 "mobile_verify_cert_pin",
                 "mobile_list_accounts",
                 "mobile_create_account",
+                "mobile_delete_account",
                 "mobile_list_categories",
                 "mobile_list_conflicts",
                 "mobile_resolve_conflict",

@@ -541,6 +541,20 @@ fn mobile_list_accounts(app: tauri::AppHandle) -> Result<serde_json::Value, Stri
 }
 
 #[tauri::command]
+fn mobile_delete_account(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let conn = finora_core::open_connection(&mobile_db_path(&app)?)?;
+        return finora_core::delete_account(&conn, &id);
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, id);
+        Err("mobile_delete_account is only available on mobile".into())
+    }
+}
+
+#[tauri::command]
 fn mobile_create_account(
     app: tauri::AppHandle,
     name: String,
@@ -765,6 +779,7 @@ pub fn run() {
             mobile_verify_cert_pin,
             mobile_list_accounts,
             mobile_create_account,
+            mobile_delete_account,
             mobile_list_categories,
             mobile_list_conflicts,
             mobile_resolve_conflict,

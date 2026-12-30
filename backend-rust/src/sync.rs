@@ -873,9 +873,11 @@ pub fn pull_since(conn: &Connection, since: &str, limit: usize) -> AppResult<Syn
     let since_clean = since.trim();
 
     let mut stmt = conn.prepare(
-        "SELECT id, sync_id, account_id, external_id, booked_at, merchant_name, description, note,
-                amount, currency, category_id, event_id, is_recurring, is_transfer,
-                content_hash, updated_at, deleted_at, origin_device_id, coalesce(field_updated_at, '{}')
+        "SELECT id, coalesce(sync_id, ''), account_id, coalesce(external_id, ''), booked_at,
+                coalesce(merchant_name, ''), coalesce(description, ''), coalesce(note, ''),
+                amount, coalesce(currency, 'EUR'), category_id, event_id, is_recurring, is_transfer,
+                coalesce(content_hash, ''), coalesce(updated_at, ''), deleted_at,
+                coalesce(origin_device_id, ''), coalesce(field_updated_at, '{}')
          FROM transactions
          WHERE updated_at > ?1
          ORDER BY updated_at ASC, id ASC

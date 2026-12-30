@@ -250,12 +250,11 @@ pub fn init_mobile_db(path: &Path) -> Result<(), String> {
     // Idempotent column migration for existing mobile DBs
     let _ = conn.execute("ALTER TABLE transactions ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0", []);
     let now = now_rfc3339_ms();
-    conn.execute(
-        "INSERT OR IGNORE INTO accounts(id, sync_id, provider, external_id, name, currency, updated_at)
-         VALUES ('manual-main', ?1, 'manual', 'manual-main', 'Main Account', 'EUR', ?2)",
-        params![Uuid::new_v4().to_string(), now],
-    )
-    .map_err(|e| format!("seed account: {e}"))?;
+    // Clean up legacy auto-seeded empty placeholder account if it has no transactions
+    let _ = conn.execute(
+        "DELETE FROM accounts WHERE id = 'manual-main' AND NOT EXISTS (SELECT 1 FROM transactions WHERE account_id = 'manual-main')",
+        [],
+    );
 
     for (id, name, color, order, is_sys) in DEFAULT_CATEGORIES {
         let _ = conn.execute(
@@ -352,6 +351,39 @@ pub fn list_accounts(conn: &Connection) -> Result<Vec<MobileAccount>, String> {
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())?;
     Ok(rows)
+}
+
+pub fn delete_account(conn: &Connection, id: &str) -> Result<(), String> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err("Account ID is required".into());
+    }
+    let provider: String = conn
+        .query_row(
+            "SELECT provider FROM accounts WHERE id = ?1 AND deleted_at IS NULL",
+            [trimmed],
+            |r| r.get(0),
+        )
+        .map_err(|_| "Account not found".to_string())?;
+    if provider != "manual" {
+        return Err("Synced bank accounts must be managed on desktop".into());
+    }
+    let tx_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM transactions WHERE account_id = ?1 AND deleted_at IS NULL",
+            [trimmed],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if tx_count > 0 {
+        return Err("Delete or move transactions in this account first".into());
+    }
+    conn.execute(
+        "DELETE FROM accounts WHERE id = ?1 AND provider = 'manual'",
+        [trimmed],
+    )
+    .map_err(|e| format!("delete account: {e}"))?;
+    Ok(())
 }
 
 pub fn create_account(
@@ -1078,11 +1110,20 @@ pub fn create_offline_tx(conn: &Connection, input: &NewMobileTx) -> Result<SyncT
     let dev_id = ensure_device_id(conn)?;
     let sync_id = Uuid::new_v4().to_string();
     let ext_id = format!("manual-{sync_id}");
-    let account_id = if input.account_id.trim().is_empty() {
-        "manual-main".to_string()
-    } else {
-        input.account_id.trim().to_string()
-    };
+    let account_id = input.account_id.trim().to_string();
+    if account_id.is_empty() {
+        return Err("Please create a manual account first".into());
+    }
+    let provider: String = conn
+        .query_row(
+            "SELECT provider FROM accounts WHERE id = ?1 AND deleted_at IS NULL",
+            [&account_id],
+            |r| r.get(0),
+        )
+        .map_err(|_| "Account not found".to_string())?;
+    if provider != "manual" {
+        return Err("Cannot manually record transactions into an auto-synced account".into());
+    }
     let currency = input.currency.trim().to_uppercase();
     let cat = input
         .category_id
@@ -1548,11 +1589,13 @@ mod tests {
         let db = dir.path().join("mob.sqlite");
         init_mobile_db(&db).unwrap();
         let conn = open_connection(&db).unwrap();
+        assert_eq!(list_accounts(&conn).unwrap().len(), 0);
+        let acct = create_account(&conn, "Wallet", "cash", "EUR").unwrap();
 
         let tx = create_offline_tx(
             &conn,
             &NewMobileTx {
-                account_id: "manual-main".into(),
+                account_id: acct.id.clone(),
                 booked_at: "2026-12-29".into(),
                 merchant_name: "Corner Bakery".into(),
                 description: "".into(),
@@ -1590,8 +1633,13 @@ mod tests {
         let conn = open_connection(&db).unwrap();
 
         let acct = create_account(&conn, "Wallet Cash", "cash", "EUR").unwrap();
-        assert_eq!(list_accounts(&conn).unwrap().len(), 2);
+        assert_eq!(list_accounts(&conn).unwrap().len(), 1);
         assert!(list_categories(&conn).unwrap().len() >= 10);
+
+        let empty_acct = create_account(&conn, "Temp", "cash", "EUR").unwrap();
+        assert_eq!(list_accounts(&conn).unwrap().len(), 2);
+        delete_account(&conn, &empty_acct.id).unwrap();
+        assert_eq!(list_accounts(&conn).unwrap().len(), 1);
 
         let tx = create_offline_tx(
             &conn,
@@ -1621,6 +1669,46 @@ mod tests {
         let conflicts = list_conflicts(&conn, false).unwrap();
         assert_eq!(conflicts.len(), 1);
 
+        let res = create_offline_tx(
+            &conn,
+            &NewMobileTx {
+                account_id: "".into(),
+                booked_at: "2026-12-29".into(),
+                merchant_name: "Test".into(),
+                description: "".into(),
+                note: "".into(),
+                amount: -1.0,
+                currency: "EUR".into(),
+                category_id: None,
+                is_recurring: false,
+            },
+        );
+        assert!(res.is_err());
+
+        // Cannot manually record transactions into an auto-synced bank account
+        upsert_accounts(
+            &conn,
+            &[json!({ "id": "eb-bank-1", "provider": "enablebanking", "name": "ING", "currency": "EUR", "account_type": "current" })],
+        )
+        .unwrap();
+        assert!(create_offline_tx(
+            &conn,
+            &NewMobileTx {
+                account_id: "eb-bank-1".into(),
+                booked_at: "2026-12-29".into(),
+                merchant_name: "Manual test".into(),
+                description: "".into(),
+                note: "".into(),
+                amount: -5.0,
+                currency: "EUR".into(),
+                category_id: None,
+                is_recurring: false,
+            },
+        )
+        .is_err());
+
+        // Cannot delete account that holds transactions
+        assert!(delete_account(&conn, &acct.id).is_err());
         // Keep remote updates local row and clears pending conflict
         resolve_conflict(&conn, conflicts[0].id, "keep_remote").unwrap();
         assert_eq!(list_conflicts(&conn, false).unwrap().len(), 0);
@@ -1635,11 +1723,12 @@ mod tests {
         init_mobile_db(&db).unwrap();
         let conn = open_connection(&db).unwrap();
         set_meta(&conn, "month_start_day", "25").unwrap();
+        let acct = create_account(&conn, "Checking", "current", "EUR").unwrap();
 
         let _tx_split = create_offline_tx(
             &conn,
             &NewMobileTx {
-                account_id: "manual-main".into(),
+                account_id: acct.id.clone(),
                 booked_at: "2026-12-29".into(),
                 merchant_name: "J. Wei".into(),
                 description: "".into(),
@@ -1654,7 +1743,7 @@ mod tests {
         let _tx_repay = create_offline_tx(
             &conn,
             &NewMobileTx {
-                account_id: "manual-main".into(),
+                account_id: acct.id.clone(),
                 booked_at: "2026-12-29".into(),
                 merchant_name: "Hr J Wei".into(),
                 description: "".into(),
@@ -1671,7 +1760,7 @@ mod tests {
             &conn,
             &[
                 json!({
-                    "account_id": "manual-main",
+                    "account_id": acct.id,
                     "booked_at": "2026-12-29",
                     "merchant_name": "J. Wei",
                     "amount": -1010.0,
@@ -1682,7 +1771,7 @@ mod tests {
                     "repaid_receivables": []
                 }),
                 json!({
-                    "account_id": "manual-main",
+                    "account_id": acct.id,
                     "booked_at": "2026-12-29",
                     "merchant_name": "Hr J Wei",
                     "amount": 889.0,
