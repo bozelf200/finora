@@ -1531,3 +1531,158 @@ async fn key_page_links_are_fixed_official_urls_with_local_qr() {
         }
     }
 }
+
+// FIN-008: the three parts always add up to the salary, to the cent.
+#[test]
+fn salary_split_adds_up_exactly() {
+    use finance_os_server::salary_plan::split_cents;
+    assert_eq!(split_cents(3000.0, [3.0, 5.0, 2.0]), [900.0, 1500.0, 600.0]);
+    for total in [2847.33, 0.01, 1999.99, 3210.07] {
+        for parts in [[3.0, 5.0, 2.0], [1.0, 1.0, 1.0], [50.0, 30.0, 20.0], [0.0, 1.0, 0.0]] {
+            let out = split_cents(total, parts);
+            let cents: i64 = out.iter().map(|v| (v * 100.0).round() as i64).sum();
+            assert_eq!(cents, (total * 100.0_f64).round() as i64, "{total} {parts:?} {out:?}");
+            assert!(out.iter().zip(parts).all(|(v, p)| *v >= 0.0 && (p > 0.0 || *v == 0.0)));
+        }
+    }
+}
+
+// FIN-008: finds the salary, splits it over the chosen accounts and tracks the emergency fund.
+#[tokio::test]
+async fn salary_plan_detects_salary_and_saves_choices() {
+    use axum::{body::Body, http::Request};
+    use finance_os_server::routes::{build_router, AppState};
+    use finance_os_server::salary_plan::overview;
+    use finance_os_server::vault::VaultKeyCache;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("salary.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+    for (id, name) in [("pay", "ING"), ("fun", "Revolut"), ("save", "Savings")] {
+        conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES (?1, 'manual', ?1, ?2, 'EUR')", [id, name]).unwrap();
+    }
+    let tx = |ext: &str, date: &str, who: &str, amount: f64, cat: &str, transfer: i64| {
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id, is_transfer) VALUES ('pay', ?1, ?2, ?3, ?4, 'EUR', ?5, ?6)",
+            params![ext, date, who, amount, cat, transfer],
+        )
+        .unwrap();
+    };
+
+    // Default ratio is 3:5:2 and nothing is invented without a salary.
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["plan"]["need"], 3.0);
+    assert_eq!(v["plan"]["want"], 5.0);
+    assert_eq!(v["plan"]["saving"], 2.0);
+    assert!(v["salary"].is_null());
+    assert!(v["emergency"]["monthly_cost"].is_null());
+
+    for (m, spend) in [("2026-09", 900.0), ("2026-10", 1000.0), ("2026-11", 1100.0)] {
+        tx(&format!("rent{m}"), &format!("{m}-03"), "Rent", -spend, "other", 0);
+    }
+    tx("moved", "2026-11-05", "Own savings", -5000.0, "other", 1);
+    tx("nov", "2026-11-25", "ACME Payroll", 2900.0, "income", 0);
+    tx("own", "2026-12-24", "From savings", 9000.0, "income", 1);
+    tx("tikkie", "2026-12-26", "Friend", 40.0, "income", 0);
+
+    // December salary is not in yet: show November's and say so.
+    let v = overview(&conn, day("2026-12-24")).unwrap();
+    assert_eq!(v["salary"]["merchant_name"], "ACME Payroll");
+    assert_eq!(v["salary"]["arrived"], false);
+
+    // Small income in the current month must not pass for the salary.
+    let v = overview(&conn, day("2026-12-26")).unwrap();
+    assert_eq!(v["salary"]["merchant_name"], "ACME Payroll");
+    assert_eq!(v["salary"]["arrived"], false);
+    tx("dec", "2026-12-28", "ACME Payroll", 3000.0, "income", 0);
+
+    // Living costs: average of the last three full months, own transfers left out.
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["salary"]["amount"], 3000.0);
+    assert_eq!(v["salary"]["arrived"], true);
+    assert_eq!(v["emergency"]["monthly_cost"], 1000.0);
+
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.bind_host = "127.0.0.1".into();
+    let app = build_router(Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: Arc::new(finance_os_server::lan::LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }));
+    let put = |body: Value| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::put("/api/salary-plan")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    let good = json!({
+        "need": 50, "want": 30, "saving": 20,
+        "need_account_id": "pay", "want_account_id": "fun", "saving_account_id": "save",
+        "salary_payer": "ACME Payroll", "emergency_target": 6000, "emergency_account_id": "save"
+    });
+    assert!(put(good.clone()).await.is_success());
+    for (field, bad) in [("need", json!(-1)), ("saving_account_id", json!("nope")), ("emergency_target", json!(-5))] {
+        let mut body = good.clone();
+        body[field] = bad;
+        assert_eq!(put(body).await.as_u16(), 400, "{field}");
+    }
+    assert_eq!(put(json!({ "need": 0, "want": 0, "saving": 0 })).await.as_u16(), 400);
+
+    conn.execute("INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency) VALUES ('save', 'Savings', '2026-12-01', 2500.0, 'EUR')", []).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    let parts: Vec<(f64, &str, bool)> = v["allocation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["amount"].as_f64().unwrap(), a["account_id"].as_str().unwrap(), a["stays"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(parts, vec![(1500.0, "pay", true), (900.0, "fun", false), (600.0, "save", false)]);
+    assert_eq!(v["emergency"]["target"], 6000.0);
+    assert_eq!(v["emergency"]["saved"], 2500.0);
+    assert_eq!(v["emergency"]["gap"], 3500.0);
+
+    // Choosing another payer overrides the guess.
+    let mut other = good.clone();
+    other["salary_payer"] = json!("Friend");
+    assert!(put(other).await.is_success());
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["salary"]["amount"], 40.0);
+}
+
+// FIN-008: encrypted vaults made by an older version have no salary table; it is added on first use.
+#[test]
+fn salary_plan_works_on_vaults_from_older_versions() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+    let key = "ab".repeat(32);
+    db::initialize_encrypted(&path, &key).unwrap();
+    let conn = db::open_vault_connection(&path, Some(&key)).unwrap();
+    conn.execute_batch("DROP TABLE salary_plan").unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let v = finance_os_server::salary_plan::overview(&conn, today).unwrap();
+    assert_eq!(v["plan"]["want"], 5.0);
+
+    let mut plan = finance_os_server::salary_plan::load(&conn).unwrap();
+    plan.want = 4.0;
+    finance_os_server::salary_plan::save(&conn, &plan).unwrap();
+    assert_eq!(finance_os_server::salary_plan::load(&conn).unwrap().want, 4.0);
+}

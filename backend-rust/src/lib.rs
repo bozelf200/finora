@@ -11,6 +11,7 @@ pub mod lan;
 pub mod mcp;
 pub mod routes;
 pub mod rules;
+pub mod salary_plan;
 pub mod scheduler;
 pub mod sync;
 pub mod tls;

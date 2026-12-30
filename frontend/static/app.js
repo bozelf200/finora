@@ -1,7 +1,8 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.58";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.58";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.58";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.59";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.59";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.59";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.59";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -153,7 +154,7 @@ const state = {
 
 const WORKSPACE_TABS = {
   activity: [["transactions", "Transactions"], ["analytics", "Charts"], ["review", "Needs review"]],
-  plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
+  plan: [["budget", "Budget"], ["salary", "Salary split"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
   wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["receivables", "Loans"], ["taxStatements", "Tax & Statements"]],
   settings: [
     ["general", "General"],
@@ -173,6 +174,7 @@ const PAGE_META = {
   budget: ["Plan", "Category limits and fixed recurring floor"],
   subscriptions: ["Plan", "Recurring items detected statistically by percentage tolerance"],
   travel: ["Plan", "Isolate trip spending (pre-trip bookings supported)"],
+  salary: ["Plan", "Salary split & emergency fund — how much to move to each account"],
   goals: ["Plan", "Savings goals & sinking funds — set money aside for future plans"],
   wealth: ["Wealth", "Multi-asset stacked trend with liabilities below €0"],
   investments: ["Investments", "Daily investment trends across native holdings and external AI positions"],
@@ -211,7 +213,7 @@ const CAPABILITIES = [
 
 function workspaceOf(p) {
   if (["transactions", "analytics", "review"].includes(p)) return "activity";
-  if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
+  if (["budget", "salary", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"].includes(p)) return "wealth";
   if (p === "investments" && window.innerWidth <= 640) return "wealth";
   if (p === "accounts" && window.innerWidth > 640) return null; // own main-menu item; phones keep it under Settings
@@ -1177,7 +1179,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules, transferRules,
-      transfers, refunds, events, goalsData, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
+      transfers, refunds, events, goalsData, salaryPlan, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -1192,6 +1194,7 @@ async function loadAll() {
       api("/api/refunds/candidates"),
       api("/api/events"),
       api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
+      api("/api/salary-plan").catch(() => null),
       api("/api/receivables").catch(() => ({ receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } })),
       api("/api/wealth"),
       api(`/api/investments/trends?range=${encodeURIComponent(state.invRange || "1m")}`).catch(() => null),
@@ -1212,7 +1215,7 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules, transferRules: Array.isArray(transferRules) ? transferRules : [],
-      transfers, refunds, events, goalsData, receivablesData, wealth, investmentsData, tax, settings,
+      transfers, refunds, events, goalsData, salaryPlan, receivablesData, wealth, investmentsData, tax, settings,
       externalAssetsData: externalAssetsData || { count: 0, account_count: 0, accounts: [], items: [] },
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
       syncConflicts: syncConflictsResp?.conflicts || [],
@@ -1633,7 +1636,7 @@ function renderChrome() {
   const navItems = [
     { id: "dashboard", match: ["dashboard"], label: t("nav.overview") },
     { id: "transactions", match: ["transactions", "analytics", "review"], label: t("nav.activity"), badge: uncat || "" },
-    { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: t("nav.plan") },
+    { id: "budget", match: ["budget", "salary", "subscriptions", "travel", "goals"], label: t("nav.plan") },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"], label: t("nav.wealth") },
     { id: "investments", match: ["investments"], label: t("nav.investments") },
     { id: "accounts", match: ["accounts"], label: t("nav.accounts"), badge: (state.pendingBankAccounts?.pending || []).length || "" },
@@ -1944,6 +1947,10 @@ function renderDashboard() {
           }).join("")}
         </div>
         ${tripCard}
+        ${state.salaryPlan?.salary?.arrived ? `<div class="card" data-no-i18n>
+          <h3>${esc(t("tab.salary"))} <button class="text-link" data-nav="salary" type="button">${esc(t("salary.adjust"))} →</button></h3>
+          ${allocationRowsHtml(state.salaryPlan, { fmt, esc })}
+        </div>` : ""}
         ${(state.goalsData?.goals || []).filter(g => !g.is_archived).length ? `<div class="card">
           <h3>Savings goals <button class="text-link" data-nav="goals" type="button">Manage →</button></h3>
           ${state.goalsData.goals.filter(g => !g.is_archived).slice(0, 3).map(g => `<div style="margin-bottom:10px">
@@ -3820,6 +3827,7 @@ function render() {
     subscriptions: renderSubscriptions,
     travel: renderTravel,
     goals: renderGoals,
+    salary: () => state.salaryPlan ? salaryPlanHtml(state.salaryPlan, { fmt, esc, accounts: state.accountsList || [] }) : "",
     wealth: renderWealth,
     investments: renderInvestments,
     holdings: renderHoldings,
@@ -5121,6 +5129,15 @@ function bindEvents() {
     localStorage.setItem("finora_setup_dismissed", "1");
     render();
   };
+
+  /* Salary split */
+  bindSalaryPlan(async body => {
+    try {
+      state.salaryPlan = await api("/api/salary-plan", { method: "PUT", body: JSON.stringify(body) });
+      toast(t("salary.saved"));
+      render();
+    } catch (err) { toast(err.message); }
+  });
 
   /* Savings goals */
   const openGoalModal = (existing = null) => openActionDialog(

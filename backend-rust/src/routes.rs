@@ -29,6 +29,7 @@ use crate::integrations::{
 use crate::lan::{LanSettings, LanSyncManager};
 use crate::mcp::McpServerManager;
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
+use crate::salary_plan::{self, SalaryPlan};
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
 use crate::trip_report::generate_trip_pdf;
 use crate::vault::{
@@ -158,6 +159,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/events/:id/transactions", put(set_event_transactions))
         .route("/events/:id/report.pdf", get(download_event_pdf))
         // Savings Goals / Sinking Funds (小金库)
+        .route("/salary-plan", get(get_salary_plan).put(update_salary_plan))
         .route("/goals", get(list_goals).post(create_goal))
         .route("/goals/:id", put(update_goal).delete(delete_goal))
         .route("/goals/:id/entries", post(add_goal_entry))
@@ -3847,6 +3849,19 @@ pub fn compute_goal_pace(remaining: f64, target_date: &str, today: chrono::Naive
     let months = ((days as f64) / 30.4375).ceil().max(1.0) as i64;
     let monthly = ((remaining / months as f64) * 100.0).ceil() / 100.0;
     (Some(months), Some(monthly))
+}
+
+async fn get_salary_plan(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    Ok(Json(salary_plan::overview(&state.conn()?, chrono::Local::now().date_naive())?))
+}
+
+async fn update_salary_plan(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<SalaryPlan>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    salary_plan::save(&conn, &p)?;
+    Ok(Json(salary_plan::overview(&conn, chrono::Local::now().date_naive())?))
 }
 
 async fn list_goals(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
