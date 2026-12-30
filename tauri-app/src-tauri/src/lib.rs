@@ -22,6 +22,46 @@ extern "C" {
     fn finora_touchid_delete(account_c: *const std::os::raw::c_char) -> std::os::raw::c_int;
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn handle_bank_auth_callback(app: &tauri::AppHandle, nav_url: &tauri::Url) -> bool {
+    use tauri::{Emitter, Manager};
+    let path = nav_url.path();
+    let is_callback = path.ends_with("/callback") || path.ends_with("/callback.html");
+    if !is_callback {
+        return true;
+    }
+    let mut code: Option<String> = None;
+    let mut err: Option<String> = None;
+    for (k, v) in nav_url.query_pairs() {
+        if k == "code" && !v.trim().is_empty() {
+            code = Some(v.trim().to_string());
+        } else if (k == "error" || k == "error_description") && !v.trim().is_empty() && err.is_none() {
+            err = Some(v.trim().to_string());
+        }
+    }
+    if code.is_none() && err.is_none() {
+        return true;
+    }
+    let _ = app.emit(
+        "bank-auth-result",
+        serde_json::json!({
+            "code": code,
+            "error": err,
+            "url": nav_url.as_str(),
+        }),
+    );
+    let app_close = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        for (label, w) in app_close.webview_windows() {
+            if label == "bank-auth" || label.starts_with("bank-auth-popup-") {
+                let _ = w.close();
+            }
+        }
+    });
+    false
+}
+
 #[tauri::command]
 fn open_bank_auth_window(app: tauri::AppHandle, url: String) -> Result<(), String> {
     let trimmed = url.trim().to_string();
@@ -30,50 +70,58 @@ fn open_bank_auth_window(app: tauri::AppHandle, url: String) -> Result<(), Strin
     }
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
-        use tauri::{Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tauri::{webview::NewWindowResponse, Manager, WebviewUrl, WebviewWindowBuilder};
+        static POPUP_SEQ: AtomicUsize = AtomicUsize::new(1);
+
         let parsed: tauri::Url = trimmed.parse().map_err(|_| "Invalid authorization URL")?;
-        if let Some(prev) = app.get_webview_window("bank-auth") {
-            let _ = prev.close();
+        for (label, w) in app.webview_windows() {
+            if label == "bank-auth" || label.starts_with("bank-auth-popup-") {
+                let _ = w.close();
+            }
         }
         let app_for_nav = app.clone();
+        let app_for_popup = app.clone();
         let builder = WebviewWindowBuilder::new(&app, "bank-auth", WebviewUrl::External(parsed))
             .title("Bank Authorization · Finora")
-            .inner_size(540.0, 760.0)
-            .min_inner_size(420.0, 560.0)
+            // Wide enough that banks like Revolut serve desktop flows (QR / push approval)
+            // instead of cramped mobile-redirect layouts.
+            .inner_size(860.0, 760.0)
+            .min_inner_size(480.0, 600.0)
             .center()
-            .on_navigation(move |nav_url| {
-                let path = nav_url.path();
-                let is_callback = path.ends_with("/callback") || path.ends_with("/callback.html");
-                if is_callback {
-                    let mut code: Option<String> = None;
-                    let mut err: Option<String> = None;
-                    for (k, v) in nav_url.query_pairs() {
-                        if k == "code" && !v.trim().is_empty() {
-                            code = Some(v.trim().to_string());
-                        } else if (k == "error" || k == "error_description") && !v.trim().is_empty() && err.is_none() {
-                            err = Some(v.trim().to_string());
+            .on_navigation(move |nav_url| handle_bank_auth_callback(&app_for_nav, nav_url))
+            .on_new_window(move |popup_url, features| {
+                // Revolut and several EU banks call window.open() for the actual approval step.
+                // Preserve window_features so WKWebView keeps window.opener and session cookies.
+                if !(popup_url.scheme() == "https" || popup_url.scheme() == "http") {
+                    return NewWindowResponse::Deny;
+                }
+                let seq = POPUP_SEQ.fetch_add(1, Ordering::Relaxed);
+                let label = format!("bank-auth-popup-{seq}");
+                let app_popup_nav = app_for_popup.clone();
+                let Ok(blank) = "about:blank".parse() else {
+                    return NewWindowResponse::Deny;
+                };
+                match WebviewWindowBuilder::new(&app_for_popup, &label, WebviewUrl::External(blank))
+                    .window_features(features)
+                    .title("Bank Authorization · Finora")
+                    .inner_size(560.0, 740.0)
+                    .center()
+                    .on_navigation(move |nav_url| handle_bank_auth_callback(&app_popup_nav, nav_url))
+                    .on_document_title_changed(|win, title| {
+                        let t = title.trim();
+                        if !t.is_empty() {
+                            let _ = win.set_title(&format!("{t} · Finora"));
                         }
-                    }
-                    if code.is_some() || err.is_some() {
-                        let _ = app_for_nav.emit(
-                            "bank-auth-result",
-                            serde_json::json!({
-                                "code": code,
-                                "error": err,
-                                "url": nav_url.as_str(),
-                            }),
-                        );
-                        let app_close = app_for_nav.clone();
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_millis(120));
-                            if let Some(w) = app_close.get_webview_window("bank-auth") {
-                                let _ = w.close();
-                            }
-                        });
-                        return false;
+                    })
+                    .build()
+                {
+                    Ok(window) => NewWindowResponse::Create { window },
+                    Err(_) => {
+                        let _ = open_external_url(popup_url.to_string());
+                        NewWindowResponse::Deny
                     }
                 }
-                true
             });
         builder
             .build()
