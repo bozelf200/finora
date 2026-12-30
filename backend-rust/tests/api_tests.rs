@@ -1515,6 +1515,7 @@ async fn key_page_links_are_fixed_official_urls_with_local_qr() {
     for (provider, url) in [
         ("etoro", Some("https://www.etoro.com/settings/trade")),
         ("trading212", Some("https://app.trading212.com/")),
+        ("okx", Some("https://my.okx.com/account/my-api")),
         ("enablebanking", Some("https://enablebanking.com/cp/applications")),
         ("unknown", None),
     ] {
@@ -2051,4 +2052,107 @@ async fn trading212_keys_import_holdings_in_account_currency() {
     assert_eq!(rows(), expected);
     let etoro: i64 = conn.query_row("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'", [], |r| r.get(0)).unwrap();
     assert_eq!(etoro, 1);
+}
+
+// FIN-020: OKX holdings are the sum of the trading, funding and earn accounts, valued in euros where possible.
+#[tokio::test]
+async fn okx_adds_up_all_accounts() {
+    use axum::{extract::{OriginalUri, State}, http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Json, Router};
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    // Which path currently fails, and how.
+    let broken: Arc<Mutex<Option<(&'static str, u16, &'static str)>>> = Arc::default();
+    let fake = Router::new()
+        .route(
+            "/api/v5/*path",
+            get(|State(broken): State<Arc<Mutex<Option<(&'static str, u16, &'static str)>>>>, OriginalUri(uri): OriginalUri, headers: HeaderMap| async move {
+                let path = uri.path_and_query().unwrap().as_str().to_string();
+                let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                if !path.contains("/market/") {
+                    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"secret").unwrap();
+                    mac.update(format!("{}GET{path}", h("OK-ACCESS-TIMESTAMP")).as_bytes());
+                    let sign = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+                    if h("OK-ACCESS-KEY") != "key" || h("OK-ACCESS-SIGN") != sign {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "50113", "msg": "Invalid signature" }))).into_response();
+                    }
+                    if h("OK-ACCESS-PASSPHRASE") != "pass" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "50105", "msg": "incorrect" }))).into_response();
+                    }
+                }
+                if let Some((p, status, code)) = *broken.lock().unwrap() {
+                    if path.contains(p) {
+                        return (StatusCode::from_u16(status).unwrap(), Json(json!({ "code": code, "msg": "", "data": [] }))).into_response();
+                    }
+                }
+                let data = match path.as_str() {
+                    "/api/v5/account/balance" => json!([{ "details": [{ "ccy": "BTC", "eq": "0.1" }, { "ccy": "EUR", "eq": "50" }, { "ccy": "SHIB", "eq": "1" }] }]),
+                    "/api/v5/asset/balances" => json!([{ "ccy": "BTC", "bal": "0.2" }, { "ccy": "NEW", "bal": "10" }]),
+                    "/api/v5/finance/savings/balance" => json!([{ "ccy": "BTC", "amt": "0.3" }]),
+                    "/api/v5/finance/staking-defi/orders-active" => json!([{ "investData": [{ "ccy": "DOT", "amt": "2" }] }]),
+                    "/api/v5/market/index-tickers?quoteCcy=EUR" => json!([{ "instId": "BTC-EUR", "idxPx": "50000" }, { "instId": "DOT-EUR", "idxPx": "4" }, { "instId": "SHIB-EUR", "idxPx": "0.00001" }]),
+                    "/api/v5/market/index-tickers?quoteCcy=USD" => json!([{ "instId": "BTC-USD", "idxPx": "60000" }, { "instId": "NEW-USD", "idxPx": "2" }]),
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                Json(json!({ "code": "0", "msg": "", "data": data })).into_response()
+            }),
+        )
+        .with_state(broken.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::env::set_var("OKX_API_URL", format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("okx.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    conn.execute("INSERT INTO fx_rates(rate_date, from_currency, to_currency, rate, source) VALUES ('2026-12-30', 'USD', 'EUR', 0.5, 'test')", []).unwrap();
+    let app = test_app(&db_path);
+
+    let keys = |pass: &str| json!({ "public_key": "key", "secret_key": "secret", "passphrase": pass, "auto_sync": true });
+    let (s, v) = send(&app, "PUT", "/api/credentials/okx", keys("wrong")).await;
+    assert!(s == 400 && v.to_string().contains("passphrase"), "{v}");
+    let (s, v) = send(&app, "PUT", "/api/credentials/okx", json!({ "public_key": "key", "secret_key": "secret" })).await;
+    assert!(s == 400 && v.to_string().contains("passphrase is required"), "{v}");
+    let (s, v) = send(&app, "PUT", "/api/credentials/okx", keys("pass")).await;
+    assert_eq!((s, v["sync"]["position_count"].as_i64()), (200, Some(3)), "{v}");
+    let stored: String = conn.query_row("SELECT private_key_pem FROM integration_credentials WHERE provider = 'okx'", [], |r| r.get(0)).unwrap();
+    assert!(stored.starts_with("enc:"), "the passphrase is stored encrypted");
+
+    let rows = || -> Vec<(String, String, f64, f64, String)> {
+        conn.prepare("SELECT symbol, asset_class, ROUND(quantity, 6), current_price, currency FROM portfolio_positions WHERE account_name = 'OKX' ORDER BY symbol")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let row = |s: &str, q: f64, p: f64, c: &str| (s.to_string(), "Crypto".to_string(), q, p, c.to_string());
+    // Euros are cash, not a holding, and dust under one cent is left out.
+    let expected = vec![row("BTC", 0.6, 50000.0, "EUR"), row("DOT", 2.0, 4.0, "EUR"), row("NEW", 10.0, 2.0, "USD")];
+    assert_eq!(rows(), expected);
+
+    // The cost is unknown, so there is no made-up profit.
+    let w = finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+    assert_eq!((w.investment_total.round(), w.unrealized_pnl.round()), (30018.0, 0.0));
+
+    // Any temporary failure keeps the holdings, also in the earn accounts.
+    for path in ["/account/balance", "/asset/balances", "/savings/", "/staking-defi/"] {
+        *broken.lock().unwrap() = Some((path, 429, "50011"));
+        assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 400, "{path}");
+        assert_eq!(rows(), expected);
+    }
+    // An account without the earn product still works.
+    *broken.lock().unwrap() = Some(("/staking-defi/", 200, "50120"));
+    assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 200);
+    assert_eq!(rows().len(), 2);
+
+    // The Crypto class is only added on the first sync, so deleting it is respected.
+    conn.execute("DELETE FROM asset_classes WHERE name = 'Crypto'", []).unwrap();
+    *broken.lock().unwrap() = None;
+    assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 200);
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM asset_classes WHERE name = 'Crypto'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
 }

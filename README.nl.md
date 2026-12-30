@@ -32,6 +32,7 @@
   - **Enable Banking** — **3-staps wizard** (31 EU/EER-landen → zoekbare bank → details), **ingebouwd autorisatievenster** met automatische callback-verwerking en inline statusmeldingen, RS256 OAuth, **Pauzeren/Hervatten** per rekening en 0-rekeningen waarschuwing.
   - **eToro** — alleen-lezen portefeuillesynchronisatie (USD→EUR) met live controle.
   - **Trading 212** — alleen-lezen portefeuillesynchronisatie voor Invest- en Stocks ISA-rekeningen.
+  - **OKX** — alleen-lezen synchronisatie van handels-, funding- en earn-saldo's voor Europese accounts.
   - **Idempotente CSV-import** — ingebouwde formaatgids + voorbeeldbestand + voorbeeldweergave + SHA-256-ontdubbeling.
 - **Lokale MCP-server (optioneel):** privé via `127.0.0.1:17422/mcp` (**standaard UIT**) met **schakelaars per tool** (9 core alleen-lezen tools altijd aan; 8 optionele tools individueel schakelbaar).
 - **Native macOS-ervaring:** ingebouwde Rust-backend (`127.0.0.1:17420`), overlay-titelbalk, sneltoetsen (`⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`), licht/donker thema, globale **Bedragen verbergen**-knop, automatische vergrendeling en **native Touch ID + Sleutelhanger**.

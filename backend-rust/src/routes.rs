@@ -226,6 +226,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/enable-banking/confirm-mapping", post(eb_confirm_mapping))
         .route("/integrations/etoro/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "etoro")))
         .route("/integrations/trading212/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "trading212")))
+        .route("/integrations/okx/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "okx")))
         // Encrypted SQLite Backups (.fosbak v1 passphrase & v2 X25519 public key)
         .route("/backups/status", get(backup_status))
         .route("/backups/keypair", post(backup_generate_keypair))
@@ -4627,6 +4628,7 @@ async fn list_credentials(State(state): State<Arc<AppState>>) -> AppResult<Json<
 #[derive(Deserialize)]
 struct CredentialsInput {
     application_id: Option<String>,
+    #[serde(alias = "passphrase")]
     private_key_pem: Option<String>,
     public_key: Option<String>,
     #[serde(alias = "user_key")]
@@ -4669,7 +4671,11 @@ async fn verify_provider_live(
                 .into_iter()
                 .find(|b| b.0 == provider)
                 .ok_or_else(|| AppError::bad_request(format!("Unknown provider: {provider}")))?;
-            let (pub_label, sec_label) = if id == "etoro" { ("Public API key", "User key") } else { ("API key", "API secret key") };
+            let (pub_label, sec_label) = match id {
+                "etoro" => ("Public API key", "User key"),
+                "okx" => ("API key", "secret key"),
+                _ => ("API key", "API secret key"),
+            };
             let need = |v: Option<&str>, label: &str| {
                 v.map(str::trim)
                     .filter(|s| !s.is_empty())
@@ -4684,6 +4690,7 @@ async fn verify_provider_live(
                 provider: id,
                 public_key: need(pub_k, pub_label)?,
                 user_key: need(sec_k, sec_label)?,
+                passphrase: if id == "okx" { need(pem, "passphrase")? } else { String::new().into() },
                 environment,
             };
             let positions = fetch_broker_positions(&creds).await?;
@@ -4831,7 +4838,7 @@ async fn verify_credentials(
                 let conn = state.conn()?;
                 load_broker_creds(&conn, &keyring, id)?
             };
-            verify_provider_live(id, None, None, Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
+            verify_provider_live(id, None, Some(&creds.passphrase), Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
         }
     };
     Ok(Json(json!({ "verified": true, "provider": provider, "detail": detail })))
@@ -4886,6 +4893,7 @@ async fn get_key_page(Path(provider): Path<String>) -> AppResult<Json<Value>> {
     let url = match provider.as_str() {
         "etoro" => "https://www.etoro.com/settings/trade",
         "trading212" => "https://app.trading212.com/",
+        "okx" => "https://my.okx.com/account/my-api",
         "enablebanking" => "https://enablebanking.com/cp/applications",
         _ => return Err(AppError::not_found("Unsupported integration provider")),
     };

@@ -15,9 +15,10 @@ pub fn seed_default_integration_settings(conn: &Connection) {
     for (provider, auto, interval, lookback) in [
         ("ecb_fx", 1, 1440, 0),
         ("enablebanking", 0, 1440, 90),
-        ("etoro", 0, 1440, 0),
-        ("trading212", 0, 1440, 0),
-    ] {
+    ]
+    .into_iter()
+    .chain(BROKERS.map(|(provider, _)| (provider, 0, 1440, 0)))
+    {
         let _ = conn.execute(
             "INSERT OR IGNORE INTO integration_settings(provider, auto_sync_enabled, interval_minutes, lookback_days)
              VALUES (?1, ?2, ?3, ?4)",

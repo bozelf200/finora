@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.61";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.62";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -1004,13 +1004,14 @@ function renderWealthTab() {
   `;
 }
 
+const BROKERS = [["etoro", "eToro"], ["trading212", "Trading 212"], ["okx", "OKX"]];
+
 /* ============ TAB 4: ME (Ergonomic Profile/Sync Hub, Tools Grid & Grouped Inset Prefs) ============ */
 function renderMoreTab() {
   const s = mState.summary;
   const paired = Boolean(s.paired_url);
   const intg = mState.cache.integrations || {};
   const eb = intg.enable_banking || {};
-  const et = intg.etoro || {};
   const pref = getThemePref();
   const lang = getLang();
   const langLabel = LANG_OPTIONS.find(o => o.id === lang)?.label || lang;
@@ -1018,7 +1019,7 @@ function renderMoreTab() {
   const pending = Number(s.pending_uploads || 0);
   const liveTxs = mState.txs.filter(x => !x.is_hidden).length;
   const recCount = mState.txs.filter(x => x.is_recurring && !x.is_hidden).length;
-  const connActiveCount = (eb.configured ? 1 : 0) + (et.configured ? 1 : 0) + (intg.trading212?.configured ? 1 : 0);
+  const connActiveCount = (eb.configured ? 1 : 0) + BROKERS.filter(([id]) => intg[id]?.configured).length;
 
   return `
     <section class="m-me-hero">
@@ -1087,7 +1088,7 @@ function renderMoreTab() {
           <span class="m-ico-sq" style="background:var(--m-good-soft);color:var(--m-good)">${ICONS.wealth}</span>
           <div class="m-row-main">
             <div class="m-row-title">${esc(t("mob.conn_short"))}</div>
-            <div class="m-row-sub">${esc(paired ? `Enable Banking · eToro · Trading 212 (${connActiveCount}/3)` : t("mob.pair_first_conn"))}</div>
+            <div class="m-row-sub">${esc(paired ? `Enable Banking · ${BROKERS.map(b => b[1]).join(" · ")} (${connActiveCount}/${BROKERS.length + 1})` : t("mob.pair_first_conn"))}</div>
           </div>
           ${paired ? `<button type="button" class="m-btn sm primary" id="m-sync-conn-btn" ${mState.syncingConn ? "disabled" : ""}>${esc(mState.syncingConn ? t("mob.syncing") : t("mob.sync_online_btn"))}</button>` : ICONS.chev}
         </div>
@@ -1150,13 +1151,12 @@ function openConnectionsSheet() {
   const paired = Boolean(mState.summary.paired_url);
   const intg = mState.cache.integrations || {};
   const eb = intg.enable_banking || {};
-  const et = intg.etoro || {};
   openMobileSheet(
     t("mob.conn_short"),
     paired ? `
       <div class="m-card-list">
         <div class="m-row plain"><div class="m-row-main"><div class="m-row-title">Enable Banking</div><div class="m-row-sub">Open Banking PSD2</div></div><span class="m-badge ${eb.configured ? "ok" : "muted"}">${esc(eb.configured ? t("mob.connected") : t("mob.not_configured"))}</span></div>
-        ${[["eToro", et], ["Trading 212", intg.trading212 || {}]].map(([name, c]) => `<div class="m-row plain"><div class="m-row-main"><div class="m-row-title">${name}</div><div class="m-row-sub">Broker & Portfolio</div></div><span class="m-badge ${c.configured ? "ok" : "muted"}">${esc(c.configured ? t("mob.connected") : t("mob.not_configured"))}</span></div>`).join("")}
+        ${BROKERS.map(([id, name]) => [name, intg[id] || {}]).map(([name, c]) => `<div class="m-row plain"><div class="m-row-main"><div class="m-row-title">${name}</div><div class="m-row-sub">Broker & Portfolio</div></div><span class="m-badge ${c.configured ? "ok" : "muted"}">${esc(c.configured ? t("mob.connected") : t("mob.not_configured"))}</span></div>`).join("")}
       </div>
     ` : `<div class="m-note-banner">${esc(t("mob.pair_first_conn"))}</div>`,
     paired ? `<button type="button" class="m-btn primary" id="m-sheet-sync-conn">${esc(t("mob.sync_connections"))}</button>` : `<button type="button" class="m-btn primary" id="m-sheet-go-pair">${esc(t("mob.pair_manage"))}</button>`,

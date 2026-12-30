@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.61";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.61";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.61";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.61";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.61";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.61";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.62";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.62";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.62";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.62";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.62";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.62";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -52,6 +52,7 @@ const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBo
 const BROKERS = {
   etoro: { name: "eToro", title: "eToro Portfolio", card: "eToro portfolio (read-only)", keyLabel: "Public API key", secretLabel: "User key", sub: "Sync stock, ETF, and crypto holdings" },
   trading212: { name: "Trading 212", title: "Trading 212 Portfolio", card: "Trading 212 portfolio (read-only)", keyLabel: "API key", secretLabel: "API Secret Key", sub: "Sync stock and ETF holdings" },
+  okx: { name: "OKX", title: "OKX Portfolio", card: "OKX portfolio (read-only)", keyLabel: "API key", secretLabel: "Secret key", passphrase: true, noDemo: true, sub: "Sync crypto holdings" },
 };
 
 function localIsoToday() {
@@ -2991,9 +2992,9 @@ function renderHoldings() {
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
           <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(tr(p.asset_class))} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${fmtQty(p.quantity)}</td>
-          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
+          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div>${p.avg_cost > 0 ? `<div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div>` : ""}</td>
           <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
-          <td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
+          ${p.avg_cost > 0 ? `<td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>` : `<td class="r col-pnl"><span class="tx-sub" data-no-i18n title="${esc(t("broker.no_cost"))}">–</span></td>`}
           <td class="r num col-wt" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
           <td class="r col-del">${p.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-pos="${p.id}" type="button" aria-label="Remove ${esc(p.symbol)}" style="font-size:16px">×</button>`}</td>
         </tr>`).join("")}</tbody>
@@ -3176,7 +3177,7 @@ function renderAccounts() {
         </div>`).join("") : `
           <div class="guide-box">
             <strong>No bank or broker linked yet</strong>
-            <p class="tx-sub" style="margin:3px 0 0">Start with <strong>Link bank account</strong>. For eToro, Trading 212, cash, or a CSV file, use <strong>+ Add connection</strong>.</p>
+            <p class="tx-sub" style="margin:3px 0 0">Start with <strong>Link bank account</strong>. For a broker, cash, or a CSV file, use <strong>+ Add connection</strong>.</p>
           </div>
         `}
       </div>
@@ -5762,9 +5763,10 @@ function bindEvents() {
     openActionDialog(broker.title, "Read-only holdings sync (credentials stored encrypted on this device)", `
       <form id="m-et-form" class="stack u-gap-10">
         ${keyPageHtml(provider)}
-        <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
+        ${broker.noDemo ? "" : `<label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>`}
         <label class="field">${esc(broker.keyLabel)} ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
         <label class="field">${esc(broker.secretLabel)} ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        ${broker.passphrase ? `<label class="field">Passphrase ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="passphrase" type="password" placeholder="Leave blank to keep saved key"></label>` : ""}
         <label class="switch" data-no-i18n><input type="checkbox" name="auto_sync" ${daily ? "checked" : ""}> <span>${esc(t("et.daily"))}<br><small class="tx-sub">${esc(t("et.daily_hint"))}</small></span></label>
         ${replaced ? `<p class="tx-sub" style="color:var(--warn)" data-no-i18n>${esc(t("broker.replaces", { n: replaced, name: broker.name }))}</p>` : ""}
         <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
@@ -5786,7 +5788,8 @@ function bindEvents() {
           const res = await api(`/api/credentials/${provider}`, {
             method: "PUT",
             body: JSON.stringify({
-              environment: e.target.env.value,
+              environment: e.target.env?.value || "real",
+              passphrase: e.target.passphrase?.value || null,
               public_key: e.target.pub.value || null,
               secret_key: e.target.sec.value || null,
               auto_sync: e.target.auto_sync.checked,

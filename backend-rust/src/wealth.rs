@@ -262,7 +262,8 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
             }
             let mkt = qty * price;
             let value_base = mkt * fx;
-            let cost_base = qty * avg * fx;
+            // Unknown cost (0) means no profit or loss, as for external positions below.
+            let cost_base = if avg > 0.0 { qty * avg * fx } else { value_base };
             let pnl = value_base - cost_base;
             let pnl_pct = if cost_base > 0.0 { (pnl / cost_base) * 100.0 } else { 0.0 };
             Ok(Position {

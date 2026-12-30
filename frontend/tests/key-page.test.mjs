@@ -18,7 +18,7 @@ for (const [name, arg] of [["openEbModal", '"enablebanking"'], ["openBrokerModal
 test("each provider has numbered steps in every language", () => {
   for (const lang of ["en", "zh", "nl"]) {
     setLang(lang);
-    for (const p of ["enablebanking", "etoro", "trading212"]) {
+    for (const p of ["enablebanking", "etoro", "trading212", "okx"]) {
       const key = `keypage.${p}.steps`;
       assert.notEqual(t(key), key);
       assert.ok(t(key).split("|").length >= 3, `${lang} ${p}`);
