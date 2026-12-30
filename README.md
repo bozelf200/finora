@@ -4,11 +4,13 @@
 
 # Finora
 
-**Local-first, encrypted personal finance workspace for macOS & Android**
+**Local-first, encrypted personal finance workspace for macOS, Windows, Android & iOS**
 
 [![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/finora/releases)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/finora/releases)
+[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20Tauri%202-2563eb?style=flat-square&logo=windows)](https://github.com/bozelf200/finora/releases)
 [![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/finora/releases)
+[![iOS](https://img.shields.io/badge/iOS-Offline%20%7C%20Tauri%202-334155?style=flat-square&logo=apple)](docs/ios-install.md)
 [![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
 [![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#security-architecture)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#local-mcp-server)
@@ -87,16 +89,20 @@ No Cloudflare account, custom domain, or tunnel is required. Finora ships open-s
 
 - **macOS (Recommended):** download `Finora_0.3.0_aarch64.dmg` from [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0), drag **Finora.app** to **Applications**, and launch.
   > **Note:** Unsigned local builds may require right-click → **Open** (or `xattr -cr /Applications/Finora.app`) on first launch.
-- **Android:** download `Finora_0.3.0_aarch64.apk` (when attached) or build locally with `make android-apk`.
+- **Windows:** download `Finora_0.3.0_x64-setup.exe` or `Finora_0.3.0_x64_en-US.msi` from [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0).
+- **Android:** download `Finora_0.3.0_aarch64.apk` from [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0) or build locally with `make android-apk`.
+- **iOS (USB / SideStore / AltStore):** see the full guide for users and AI agents in **[docs/ios-install.md](docs/ios-install.md)** (`make ios-setup` → `APPLE_DEVELOPMENT_TEAM=<TEAM_ID> ./scripts/build-ios-ipa.sh --signed`, or `make ios-ipa` for an unsigned IPA).
 - **Run from source (Rust):**
   ```bash
   make rust-run   # http://127.0.0.1:3000
-  make test       # 30 tests (27 backend-rust + 3 finora-core)
+  make test       # 31 tests (27 backend-rust + 4 finora-core)
   ```
-- **Build macOS / Android (Tauri 2):**
+- **Build macOS / Windows / Android / iOS (Tauri 2):**
   ```bash
   make mac-app
+  make win-app
   make android-apk
+  make ios-ipa    # unsigned IPA; see docs/ios-install.md for signed USB install
   ```
 - **Docker (headless 24/7 server):**
   ```bash
@@ -108,12 +114,11 @@ No Cloudflare account, custom domain, or tunnel is required. Finora ships open-s
 
 - **Broker yearly tax statement importers:** eToro XLSX/CSV, Interactive Brokers (IBKR) Flex Query, DEGIRO / Trade Republic CSV feeding `investment_events`.
 - **Merchant-grouped review queue**, **monthly-scoped historical budgets**, **backend transaction pagination**, and **ECB historical FX backfill** (90-day / full archive).
-- **Mobile parity (implemented on macOS desktop, pending on mobile):**
-  - Native biometric unlock: Android (`BiometricPrompt` + Keystore) and iOS (`Face ID` / `Touch ID` + Keychain)
+- **Mobile parity:**
   - Android native TLS socket certificate pinning (currently verified via `/api/health` SHA-256 `cert_fp` check)
-  - Native camera QR code pairing scanner
-  - iOS build/signing workflow & mobile export/download verification
-  - *Shipped in v0.3.0:* standalone offline-first Android client (`finora-core` + LAN push/pull sync + conflict sheets) and Apple HIG mobile redesign across all views.
+  - Android native camera QR scanner modal (iOS `AVFoundation` modal shipped)
+  - Mobile file export/download verification & Linux desktop build workflow
+  - *Shipped in v0.3.0:* standalone offline-first Android & iOS clients (`finora-core` + LAN push/pull sync + conflict sheets), chart-first mobile v3 UI, split bills & loans/receivables, native biometric app lock (Android `BiometricPrompt` + iOS `Face ID` / `Touch ID`), iOS native QR scanner & reproducible signing guide ([docs/ios-install.md](docs/ios-install.md)).
 
 ## Repository Layout
 

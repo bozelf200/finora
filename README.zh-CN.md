@@ -4,11 +4,13 @@
 
 # 财序 · Finora
 
-**本地优先、默认加密的个人财务桌面应用（macOS & Android）**
+**本地优先、默认加密的个人财务桌面与移动应用（macOS / Windows / Android / iOS）**
 
 [![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/finora/releases)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/finora/releases)
+[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20Tauri%202-2563eb?style=flat-square&logo=windows)](https://github.com/bozelf200/finora/releases)
 [![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/finora/releases)
+[![iOS](https://img.shields.io/badge/iOS-Offline%20%7C%20Tauri%202-334155?style=flat-square&logo=apple)](docs/ios-install.md)
 [![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
 [![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#安全架构)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#本地-mcp-服务)
@@ -87,16 +89,20 @@
 
 - **macOS 安装包（推荐）：** 前往 [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0) 下载 `Finora_0.3.0_aarch64.dmg`，拖入「应用程序」即可使用。
   > **提示：** 未公证的本地构建首次打开时，请右键 **Finora.app → 打开**，或执行 `xattr -cr /Applications/Finora.app`。
-- **Android 安装包：** 下载 `Finora_0.3.0_aarch64.apk`（若随 Release 附带）或运行 `make android-apk` 本地构建。
+- **Windows 安装包：** 下载 `Finora_0.3.0_x64-setup.exe` 或 `Finora_0.3.0_x64_en-US.msi`。
+- **Android 安装包：** 下载 `Finora_0.3.0_aarch64.apk` 或运行 `make android-apk` 本地构建。
+- **iOS（数据线直装 / SideStore / AltStore）：** 完整人类与 AI 安装指引见 **[docs/ios-install.md](docs/ios-install.md)**（`make ios-setup` → `APPLE_DEVELOPMENT_TEAM=<TEAM_ID> ./scripts/build-ios-ipa.sh --signed`，或 `make ios-ipa` 生成未签名 IPA）。
 - **源码运行与测试（Rust）：**
   ```bash
   make rust-run   # http://127.0.0.1:3000
-  make test       # 30 个测试（27 个 backend-rust + 3 个 finora-core）
+  make test       # 31 个测试（27 个 backend-rust + 4 个 finora-core）
   ```
-- **构建 macOS / Android（Tauri 2）：**
+- **构建 macOS / Windows / Android / iOS（Tauri 2）：**
   ```bash
   make mac-app
+  make win-app
   make android-apk
+  make ios-ipa    # 未签名 IPA；真机签名安装详见 docs/ios-install.md
   ```
 - **Docker（7×24 服务端模式）：**
   ```bash
@@ -108,12 +114,11 @@
 
 - **券商年度税务对账单导入器：** 支持 eToro XLSX/CSV、Interactive Brokers（IBKR）Flex Query、DEGIRO / Trade Republic CSV 导入至 `investment_events`。
 - **按商家分组审阅队列**、**按月历史预算**、**后端交易分页**、**ECB 历史汇率回溯**（90 天 / 全量）。
-- **手机端待对齐项（macOS 桌面端已实现）：**
-  - 原生生物识别解锁：Android（`BiometricPrompt` + Keystore）与 iOS（`Face ID` / `Touch ID` + Keychain）
+- **手机端待对齐项：**
   - Android 原生 Socket 层 TLS 证书固定（目前通过 `/api/health` SHA-256 `cert_fp` 校验）
-  - 原生相机扫码配对
-  - iOS 构建/签名流程与移动端文件导出验证
-  - *v0.3.0 已完成：* Android 离线优先独立客户端（`finora-core` + 局域网双向同步 + 冲突解决 Sheet）与全页面 Apple HIG 移动端重构。
+  - Android 原生相机扫码弹层（iOS 原生 `AVFoundation` 已完成）
+  - 移动端文件导出验证与 Linux 桌面端构建工作流
+  - *v0.3.0 已完成：* Android 与 iOS 离线优先独立客户端（`finora-core` + 局域网双向同步 + 冲突解决 Sheet）、图表优先移动端 v3 界面、拆分账单与借出款、原生生物识别应用锁（Android `BiometricPrompt` + iOS `Face ID` / `Touch ID`）、iOS 原生扫码与可复现签名安装文档（[docs/ios-install.md](docs/ios-install.md)）。
 
 ## 目录结构
 

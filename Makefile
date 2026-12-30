@@ -1,4 +1,4 @@
-.PHONY: test rust-test rust-run docker-build docker-test docker-ui mac-app win-app android-apk
+.PHONY: test rust-test rust-run docker-build docker-test docker-ui mac-app win-app android-apk ios-setup ios-ipa
 
 rust-test:
 	cd backend-rust && cargo test
@@ -16,6 +16,12 @@ win-app:
 
 android-apk:
 	cd tauri-app && JAVA_HOME=/opt/homebrew/opt/openjdk@17 ANDROID_HOME=$(HOME)/Library/Android/sdk NDK_HOME=$(HOME)/Library/Android/sdk/ndk/26.3.11579264 npx tauri android build --apk --debug --target aarch64
+
+ios-setup:
+	chmod +x scripts/setup-ios.sh && ./scripts/setup-ios.sh
+
+ios-ipa:
+	chmod +x scripts/setup-ios.sh scripts/build-ios-ipa.sh && ./scripts/build-ios-ipa.sh
 
 docker-build:
 	docker build -t finance-os .

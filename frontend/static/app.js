@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.54";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.54";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.56";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.56";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -274,8 +274,9 @@ function toast(msg) {
 }
 
 const IS_TAURI = Boolean(window.__TAURI_INTERNALS__ || location.protocol === "tauri:" || location.hostname === "tauri.localhost");
-const IS_MAC_APP = (IS_TAURI && /Macintosh|Mac OS X/i.test(navigator.userAgent)) || new URLSearchParams(location.search).get("mac") === "1";
-const IS_MOBILE_TAURI = IS_TAURI && /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) && !IS_MAC_APP;
+const IS_IOS_UA = /iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const IS_MOBILE_TAURI = IS_TAURI && (/Android/i.test(navigator.userAgent) || IS_IOS_UA);
+const IS_MAC_APP = (IS_TAURI && !IS_MOBILE_TAURI && /Macintosh|Mac OS X/i.test(navigator.userAgent)) || new URLSearchParams(location.search).get("mac") === "1";
 if (IS_MAC_APP) document.documentElement.classList.add("is-mac-app");
 
 function getApiBase() {

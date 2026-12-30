@@ -4,11 +4,13 @@
 
 # Finora
 
-**Lokaal-eerste, versleutelde persoonlijke financiën-app voor macOS & Android**
+**Lokaal-eerste, versleutelde persoonlijke financiën-app voor macOS, Windows, Android & iOS**
 
 [![Release](https://img.shields.io/badge/release-v0.3.0-1d4ed8?style=flat-square)](https://github.com/bozelf200/finora/releases)
 [![macOS](https://img.shields.io/badge/macOS-Apple%20Silicon%20%7C%20Tauri%202-111827?style=flat-square&logo=apple)](https://github.com/bozelf200/finora/releases)
+[![Windows](https://img.shields.io/badge/Windows-x64%20%7C%20Tauri%202-2563eb?style=flat-square&logo=windows)](https://github.com/bozelf200/finora/releases)
 [![Android](https://img.shields.io/badge/Android-Offline%20%7C%20Tauri%202-0f766e?style=flat-square&logo=android)](https://github.com/bozelf200/finora/releases)
+[![iOS](https://img.shields.io/badge/iOS-Offline%20%7C%20Tauri%202-334155?style=flat-square&logo=apple)](docs/ios-install.md)
 [![Backend](https://img.shields.io/badge/backend-Rust%20%C2%B7%20Axum%20%C2%B7%20SQLCipher-b45309?style=flat-square&logo=rust)](backend-rust/)
 [![Encryption](https://img.shields.io/badge/encryption-SQLCipher%20AES--256%20%C2%B7%20X25519-0f766e?style=flat-square)](#beveiligingsarchitectuur)
 [![MCP](https://img.shields.io/badge/MCP-local%20%C2%B7%20opt--in-4338ca?style=flat-square)](#lokale-mcp-server)
@@ -87,16 +89,20 @@ Geen Cloudflare-account, eigen domein of tunnel nodig. Finora levert open-source
 
 - **macOS (Aanbevolen):** download `Finora_0.3.0_aarch64.dmg` via [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0), sleep **Finora.app** naar **Applications** en open de app.
   > **Let op:** voor een niet-genotariseerde build kan bij de eerste keer starten rechtsklik → **Open** (of `xattr -cr /Applications/Finora.app`) nodig zijn.
-- **Android:** download `Finora_0.3.0_aarch64.apk` (indien bijgevoegd) of bouw lokaal met `make android-apk`.
+- **Windows:** download `Finora_0.3.0_x64-setup.exe` of `Finora_0.3.0_x64_en-US.msi` via [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0).
+- **Android:** download `Finora_0.3.0_aarch64.apk` via [GitHub Releases](https://github.com/bozelf200/finora/releases/tag/v0.3.0) of bouw lokaal met `make android-apk`.
+- **iOS (USB / SideStore / AltStore):** zie **[docs/ios-install.md](docs/ios-install.md)** voor de volledige handleiding voor gebruikers en AI-agents (`make ios-setup` → `APPLE_DEVELOPMENT_TEAM=<TEAM_ID> ./scripts/build-ios-ipa.sh --signed`, of `make ios-ipa` voor een niet-ondertekende IPA).
 - **Draaien vanaf broncode (Rust):**
   ```bash
   make rust-run   # http://127.0.0.1:3000
-  make test       # 30 tests (27 backend-rust + 3 finora-core)
+  make test       # 31 tests (27 backend-rust + 4 finora-core)
   ```
-- **Bouwen voor macOS / Android (Tauri 2):**
+- **Bouwen voor macOS / Windows / Android / iOS (Tauri 2):**
   ```bash
   make mac-app
+  make win-app
   make android-apk
+  make ios-ipa    # niet-ondertekende IPA; zie docs/ios-install.md voor USB-installatie
   ```
 - **Docker (24/7 server):**
   ```bash
@@ -108,11 +114,10 @@ Geen Cloudflare-account, eigen domein of tunnel nodig. Finora levert open-source
 
 - **Jaaroverzichten van brokers:** eToro XLSX/CSV, Interactive Brokers (IBKR) Flex Query en DEGIRO / Trade Republic CSV naar `investment_events`.
 - **Per winkel gegroepeerde beoordelingsrij**, **historische maandbudgetten**, **paginering op de backend** en **ECB historische wisselkoersen** (90 dagen / volledig archief).
-- **Mobiele pariteit (wel op macOS desktop, nog niet op mobiel):**
-  - Native biometrische ontgrendeling: Android (`BiometricPrompt` + Keystore) en iOS (`Face ID` / `Touch ID` + Sleutelhanger)
+- **Mobiele pariteit:**
   - Native Android socket TLS-certificaatpinning (nu via `/api/health` SHA-256 `cert_fp`-check)
-  - Native QR-scanner voor koppeling & iOS-bouw/ondertekening
-  - *Uitgebracht in v0.3.0:* zelfstandige offline Android-app (`finora-core` + LAN-sync + conflict-sheets) en volledig Apple HIG mobiel herontwerp.
+  - Native Android QR-scannermodal (iOS `AVFoundation` voltooid) & Linux desktop workflow
+  - *Uitgebracht in v0.3.0:* zelfstandige offline Android- & iOS-apps (`finora-core` + LAN-sync + conflict-sheets), chart-first mobiele v3 UI, split bills & leningen, biometrische app-vergrendeling (Android `BiometricPrompt` + iOS `Face ID` / `Touch ID`), iOS QR-scanner en installatiegids ([docs/ios-install.md](docs/ios-install.md)).
 
 ## Mapstructuur
 

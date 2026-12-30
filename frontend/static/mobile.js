@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.54";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.56";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -1942,6 +1942,12 @@ async function applyPairingFromQr(raw) {
 
 function openQrScannerSheet() {
   stopQrScanner();
+  // Prefer native Swift AVFoundation QR scanner on iOS (instant focus, haptics, torch, PHPicker)
+  if (window.FinoraQrScanner && typeof window.FinoraQrScanner.open === "function") {
+    closeMobileSheet();
+    window.FinoraQrScanner.open();
+    return;
+  }
   openMobileSheet(t("mob.qr_title"),
     `<div class="m-qr-stage"><video id="m-qr-video" autoplay playsinline muted></video><div class="m-qr-reticle"></div><div class="m-qr-status" id="m-qr-status">${esc(t("mob.qr_hint"))}</div></div>
      <div id="m-qr-fb" class="m-note-banner warn" hidden></div>
@@ -2367,6 +2373,16 @@ let bioListenersWired = false;
 function wireBioEvents() {
   if (bioListenersWired) return;
   bioListenersWired = true;
+  window.addEventListener("finora-qr-result", e => {
+    const ok = Boolean(e?.detail?.ok);
+    const val = String(e?.detail?.value || "");
+    const err = String(e?.detail?.error || "");
+    if (ok && val) {
+      applyPairingFromQr(val);
+    } else if (err && err !== "cancelled") {
+      mToast(err);
+    }
+  });
   window.addEventListener("finora-bio-result", e => {
     const ok = Boolean(e?.detail?.ok);
     const err = String(e?.detail?.error || "");
