@@ -227,6 +227,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/etoro/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "etoro")))
         .route("/integrations/trading212/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "trading212")))
         .route("/integrations/okx/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "okx")))
+        .route("/integrations/bitvavo/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "bitvavo")))
         // Encrypted SQLite Backups (.fosbak v1 passphrase & v2 X25519 public key)
         .route("/backups/status", get(backup_status))
         .route("/backups/keypair", post(backup_generate_keypair))
@@ -4674,6 +4675,7 @@ async fn verify_provider_live(
             let (pub_label, sec_label) = match id {
                 "etoro" => ("Public API key", "User key"),
                 "okx" => ("API key", "secret key"),
+                "bitvavo" => ("API key", "API secret"),
                 _ => ("API key", "API secret key"),
             };
             let need = |v: Option<&str>, label: &str| {
@@ -4894,6 +4896,7 @@ async fn get_key_page(Path(provider): Path<String>) -> AppResult<Json<Value>> {
         "etoro" => "https://www.etoro.com/settings/trade",
         "trading212" => "https://app.trading212.com/",
         "okx" => "https://my.okx.com/account/my-api",
+        "bitvavo" => "https://account.bitvavo.com/user/api",
         "enablebanking" => "https://enablebanking.com/cp/applications",
         _ => return Err(AppError::not_found("Unsupported integration provider")),
     };

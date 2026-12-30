@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.62";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.62";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.62";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.62";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.62";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.62";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.63";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.63";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.63";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.63";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.63";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.63";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -53,6 +53,7 @@ const BROKERS = {
   etoro: { name: "eToro", title: "eToro Portfolio", card: "eToro portfolio (read-only)", keyLabel: "Public API key", secretLabel: "User key", sub: "Sync stock, ETF, and crypto holdings" },
   trading212: { name: "Trading 212", title: "Trading 212 Portfolio", card: "Trading 212 portfolio (read-only)", keyLabel: "API key", secretLabel: "API Secret Key", sub: "Sync stock and ETF holdings" },
   okx: { name: "OKX", title: "OKX Portfolio", card: "OKX portfolio (read-only)", keyLabel: "API key", secretLabel: "Secret key", passphrase: true, noDemo: true, sub: "Sync crypto holdings" },
+  bitvavo: { name: "Bitvavo", title: "Bitvavo Portfolio", card: "Bitvavo portfolio (read-only)", keyLabel: "API key", secretLabel: "API secret", noDemo: true, sub: "Sync crypto holdings" },
 };
 
 function localIsoToday() {

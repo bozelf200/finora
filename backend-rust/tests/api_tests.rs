@@ -1516,6 +1516,7 @@ async fn key_page_links_are_fixed_official_urls_with_local_qr() {
         ("etoro", Some("https://www.etoro.com/settings/trade")),
         ("trading212", Some("https://app.trading212.com/")),
         ("okx", Some("https://my.okx.com/account/my-api")),
+        ("bitvavo", Some("https://account.bitvavo.com/user/api")),
         ("enablebanking", Some("https://enablebanking.com/cp/applications")),
         ("unknown", None),
     ] {
@@ -2155,4 +2156,63 @@ async fn okx_adds_up_all_accounts() {
     assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 200);
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM asset_classes WHERE name = 'Crypto'", [], |r| r.get(0)).unwrap();
     assert_eq!(n, 0);
+}
+
+// FIN-021
+#[tokio::test]
+async fn bitvavo_balances_become_euro_holdings() {
+    use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Json, Router};
+    use hmac::{Hmac, Mac};
+    use serde_json::json;
+
+    let fake = Router::new()
+        .route(
+            "/v2/balance",
+            get(|headers: HeaderMap| async move {
+                let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"secret").unwrap();
+                mac.update(format!("{}GET/v2/balance", h("Bitvavo-Access-Timestamp")).as_bytes());
+                if h("Bitvavo-Access-Key") == "noview" {
+                    return (StatusCode::FORBIDDEN, Json(json!({ "errorCode": 311, "error": "" }))).into_response();
+                }
+                if h("Bitvavo-Access-Key") == "busy" {
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "errorCode": 105, "error": "" }))).into_response();
+                }
+                if h("Bitvavo-Access-Signature") != hex::encode(mac.finalize().into_bytes()) {
+                    return (StatusCode::FORBIDDEN, Json(json!({ "errorCode": 309, "error": "" }))).into_response();
+                }
+                Json(json!([
+                    { "symbol": "EUR", "available": "100", "inOrder": "0" },
+                    { "symbol": "BTC", "available": "0.1", "inOrder": "0.2" },
+                    { "symbol": "ODD", "available": "3", "inOrder": "0" }
+                ]))
+                .into_response()
+            }),
+        )
+        .route("/v2/ticker/price", get(|| async { Json(json!([{ "market": "BTC-EUR", "price": "50000" }, { "market": "BTC-USDC", "price": "1" }, { "market": "NOPRICE-EUR" }])) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::env::set_var("BITVAVO_API_URL", format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("bitvavo.sqlite");
+    db::initialize(&db_path).unwrap();
+    let app = test_app(&db_path);
+    let keys = |key: &str, secret: &str| json!({ "public_key": key, "secret_key": secret });
+    for (key, secret, msg) in [("key", "wrong", "rejected the keys"), ("noview", "secret", "View access"), ("busy", "secret", "too many requests")] {
+        let (s, v) = send(&app, "PUT", "/api/credentials/bitvavo", keys(key, secret)).await;
+        assert!(s == 400 && v.to_string().contains(msg), "{v}");
+    }
+    let (s, v) = send(&app, "PUT", "/api/credentials/bitvavo", keys("key", "secret")).await;
+    assert_eq!((s, v["sync"]["position_count"].as_i64()), (200, Some(2)), "{v}");
+    let conn = db::open_connection(&db_path).unwrap();
+    let rows: Vec<(String, String, f64, f64)> = conn
+        .prepare("SELECT symbol, asset_class, ROUND(quantity, 6), current_price FROM portfolio_positions WHERE account_name = 'Bitvavo' AND currency = 'EUR' ORDER BY symbol")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    // A coin without a euro market stays visible with price 0.
+    assert_eq!(rows, [("BTC".into(), "Crypto".into(), 0.3, 50000.0), ("ODD".into(), "Crypto".into(), 3.0, 0.0)]);
 }

@@ -23,7 +23,7 @@ test("a failed import keeps the connection and offers a retry", () => {
 
 // FIN-019
 test("every broker can be added, synced and edited", () => {
-  for (const p of ["etoro", "trading212", "okx"]) assert.match(app, new RegExp(`\\n  ${p}: \\{ name: `));
+  for (const p of ["etoro", "trading212", "okx", "bitvavo"]) assert.match(app, new RegExp(`\\n  ${p}: \\{ name: `));
   assert.match(app, /data-broker-sync="\$\{/);
   assert.match(app, /data-broker-edit="\$\{/);
   assert.match(app, /data-broker-add="\$\{/);

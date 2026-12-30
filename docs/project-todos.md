@@ -1,6 +1,5 @@
 # 待办
 - FIN-002：用新版 Finora.app 实测 Revolut 授权
-- FIN-021：连接 Bitvavo，只读同步持仓
 - FIN-022：导入 DEGIRO 和 BUX 的持仓 CSV
 
 以后做

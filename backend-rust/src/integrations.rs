@@ -26,8 +26,12 @@ fn okx_api() -> String {
     std::env::var("OKX_API_URL").unwrap_or_else(|_| "https://eea.okx.com".into())
 }
 
+fn bitvavo_api() -> String {
+    std::env::var("BITVAVO_API_URL").unwrap_or_else(|_| "https://api.bitvavo.com".into())
+}
+
 /// Brokers read with an API key pair: (provider id, name shown to the user and used as the holdings account).
-pub const BROKERS: [(&str, &str); 3] = [("etoro", "eToro"), ("trading212", "Trading 212"), ("okx", "OKX")];
+pub const BROKERS: [(&str, &str); 4] = [("etoro", "eToro"), ("trading212", "Trading 212"), ("okx", "OKX"), ("bitvavo", "Bitvavo")];
 
 pub fn broker_name(provider: &str) -> Option<&'static str> {
     BROKERS.iter().find(|b| b.0 == provider).map(|b| b.1)
@@ -895,10 +899,52 @@ async fn fetch_okx_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPositio
     Ok(crypto_positions(balances, |c| prices.get(c).copied()))
 }
 
+/* ================= Bitvavo Read-Only API ================= */
+
+async fn fetch_bitvavo_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
+    use hmac::Mac;
+    let client = http_client()?;
+    let invalid = || AppError::bad_request("Invalid Bitvavo JSON response");
+    let timestamp = Utc::now().timestamp_millis().to_string();
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(creds.user_key.as_bytes()).map_err(|e| AppError::internal(e.to_string()))?;
+    mac.update(format!("{timestamp}GET/v2/balance").as_bytes());
+    let res = client
+        .get(format!("{}/v2/balance", bitvavo_api()))
+        .header("Bitvavo-Access-Key", creds.public_key.as_str())
+        .header("Bitvavo-Access-Signature", hex::encode(mac.finalize().into_bytes()))
+        .header("Bitvavo-Access-Timestamp", timestamp)
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching Bitvavo public API"))?;
+    let status = res.status().as_u16();
+    let body: Value = res.json().await.unwrap_or_default();
+    if status != 200 {
+        return Err(AppError::bad_request(match (status, body["errorCode"].as_i64().unwrap_or(0)) {
+            (429, _) | (_, 105) => "Bitvavo is receiving too many requests. Try again in a minute".to_string(),
+            (_, 304) => "The clock on this computer is wrong, so Bitvavo refused the request".to_string(),
+            (_, 307 | 311) => "This Bitvavo key may not read holdings. Check its View access permission and IP restriction".to_string(),
+            (_, 300..=310) => "Bitvavo rejected the keys. Check that the key is active and both keys are correct".to_string(),
+            _ => format!("Bitvavo API error {status}"),
+        }));
+    }
+    let balances = body.as_array().ok_or_else(invalid)?.iter();
+    let balances = balances.map(|b| (b["symbol"].as_str().unwrap_or("").to_string(), val_f64(b, "available") + val_f64(b, "inOrder"))).collect();
+
+    let res = client.get(format!("{}/v2/ticker/price", bitvavo_api())).send().await.map_err(|_| AppError::bad_request("Failed reaching Bitvavo public API"))?;
+    let tickers: Vec<Value> = res.json().await.map_err(|_| invalid())?;
+    let prices: HashMap<&str, f64> = tickers
+        .iter()
+        .filter_map(|t| Some((t["market"].as_str()?.strip_suffix("-EUR")?, val_f64(t, "price"))))
+        .filter(|(_, price)| *price > 0.0)
+        .collect();
+    Ok(crypto_positions(balances, |c| prices.get(c).map(|p| (*p, "EUR"))))
+}
+
 pub async fn fetch_broker_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
     match creds.provider {
         "trading212" => fetch_trading212_positions(creds).await,
         "okx" => fetch_okx_positions(creds).await,
+        "bitvavo" => fetch_bitvavo_positions(creds).await,
         _ => fetch_etoro_portfolio(creds).await,
     }
 }
@@ -907,7 +953,7 @@ pub async fn fetch_broker_positions(creds: &BrokerCreds) -> AppResult<Vec<Broker
 pub fn replace_broker_positions(conn: &Connection, provider: &str, positions: &[BrokerPosition]) -> AppResult<usize> {
     let account = broker_name(provider).ok_or_else(|| AppError::bad_request(format!("Unknown provider: {provider}")))?;
     // Asset classes are the user's own list, so a crypto exchange adds "Crypto" only on its first sync.
-    if provider == "okx" {
+    if matches!(provider, "okx" | "bitvavo") {
         let known: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM sync_runs WHERE provider = ?1 AND status = 'success') OR EXISTS (SELECT 1 FROM asset_classes WHERE lower(name) = 'crypto')",
             [provider],

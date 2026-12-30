@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.62";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.63";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -1004,7 +1004,7 @@ function renderWealthTab() {
   `;
 }
 
-const BROKERS = [["etoro", "eToro"], ["trading212", "Trading 212"], ["okx", "OKX"]];
+const BROKERS = [["etoro", "eToro"], ["trading212", "Trading 212"], ["okx", "OKX"], ["bitvavo", "Bitvavo"]];
 
 /* ============ TAB 4: ME (Ergonomic Profile/Sync Hub, Tools Grid & Grouped Inset Prefs) ============ */
 function renderMoreTab() {

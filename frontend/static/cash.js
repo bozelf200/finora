@@ -1,5 +1,5 @@
 // FIN-017: cash wallet page. Only reachable when "I have cash income" is switched on.
-import { t, tr } from "./i18n.js?v=2.26.62";
+import { t, tr } from "./i18n.js?v=2.26.63";
 
 const KINDS = ["income", "expense", "withdraw", "deposit"];
 
