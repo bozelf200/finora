@@ -6,19 +6,19 @@
   <meta name="theme-color" content="#132b52">
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <title>Finora — Local-First Encrypted Ledger</title>
-  <script src="/theme-init.js?v=2.26.56"></script>
-  <link rel="stylesheet" href="/cobalt.css?v=2.26.56">
-  <link rel="stylesheet" href="/mobile.css?v=2.26.56">
+  <script src="/theme-init.js?v=2.26.57"></script>
+  <link rel="stylesheet" href="/cobalt.css?v=2.26.57">
+  <link rel="stylesheet" href="/mobile.css?v=2.26.57">
 </head>
 <body>
   <div id="mobile-shell" hidden></div>
   <div id="auth-root" hidden></div>
-  <div id="lock-screen" hidden aria-modal="true" role="dialog" aria-label="Screen locked"></div>
+  <div id="lock-screen" hidden aria-modal="true" role="dialog" aria-label="Screen locked" data-tauri-drag-region></div>
   <div class="app" id="app-shell">
-    <aside class="sidebar" id="sidebar"></aside>
-    <div class="content">
-      <header class="topbar" id="topbar"></header>
-      <div id="ws-tabs"></div>
+    <aside class="sidebar" id="sidebar" data-tauri-drag-region></aside>
+    <div class="content" data-tauri-drag-region>
+      <header class="topbar" id="topbar" data-tauri-drag-region="deep"></header>
+      <div id="ws-tabs" data-tauri-drag-region></div>
       <main id="view"></main>
     </div>
   </div>
@@ -66,6 +66,6 @@
   </dialog>
 
   <div class="toast" id="toast" role="status"></div>
-  <script type="module" src="/app.js?v=2.26.56"></script>
+  <script type="module" src="/app.js?v=2.26.57"></script>
 </body>
 </html>

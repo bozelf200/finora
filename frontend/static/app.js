@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.56";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.56";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.57";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.57";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -379,7 +379,7 @@ function showWorkspaceShell() {
 
 function authShowcaseHtml() {
   return `
-    <section class="auth-showcase" data-tauri-drag-region aria-label="${esc(t("auth.aria_highlights"))}">
+    <section class="auth-showcase" data-tauri-drag-region="deep" aria-label="${esc(t("auth.aria_highlights"))}">
       <div class="auth-orb a" aria-hidden="true"></div>
       <div class="auth-orb b" aria-hidden="true"></div>
       <svg class="auth-lines" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -403,7 +403,7 @@ function authShowcaseHtml() {
         <path class="flow-line slow" d="M-60 260 L 860 660"/>
       </svg>
 
-      <div class="auth-top-brand" data-tauri-drag-region>
+      <div class="auth-top-brand" data-tauri-drag-region="deep">
         <div class="auth-brand-row">${BRAND_MARK_HTML}<span data-auth-brand>${esc(getBrandName())}</span></div>
         <span class="auth-brand-pill" data-auth-pill>${esc(t("auth.pill"))}</span>
       </div>
@@ -1638,8 +1638,8 @@ function renderChrome() {
   const todos = computeTodos();
 
   document.getElementById("sidebar").innerHTML = `
-    <div class="brand-row-mobile" data-tauri-drag-region>
-      <div class="brand" data-tauri-drag-region>${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
+    <div class="brand-row-mobile" data-tauri-drag-region="deep">
+      <div class="brand" data-tauri-drag-region="deep">${BRAND_MARK_HTML}<span>${esc(getBrandName())}</span></div>
       <div style="display:flex;align-items:center;gap:6px">
         <button type="button" class="privacy-toggle-btn" id="btn-privacy-toggle" aria-pressed="${isAmountsHidden() ? "true" : "false"}" title="${esc(t(isAmountsHidden() ? "privacy.show" : "privacy.hide"))}" aria-label="${esc(t(isAmountsHidden() ? "privacy.show" : "privacy.hide"))}">
           ${isAmountsHidden()
@@ -1707,7 +1707,7 @@ function renderChrome() {
       : `${periodText} · ${t("topbar.cycle_starts", { day: startDay })}`)
     : sub;
   document.getElementById("topbar").innerHTML = `
-    <div data-tauri-drag-region><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
+    <div data-tauri-drag-region="deep"><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
       ${Number(state.syncStatus?.pending_conflicts || 0) > 0 ? `<button type="button" class="sync-pill-btn" id="btn-topbar-conflicts" data-no-i18n>● ${esc(t("sync.conflicts_pill", { n: state.syncStatus.pending_conflicts }))}</button>` : ""}
       ${showFilters ? `
@@ -1747,7 +1747,7 @@ function renderChrome() {
               </button>
               <button type="button" class="month-step-btn" id="btn-month-next" aria-label="${esc(t("topbar.next_month"))}" title="${esc(t("topbar.next_month"))}" ${nextDisabled ? "disabled aria-disabled=\"true\"" : ""}>${chevR}</button>
             </div>
-            ${state.monthPickerOpen ? `<div class="month-popover" id="month-popover" role="dialog" aria-label="${esc(t("topbar.pick_month"))}">
+            ${state.monthPickerOpen ? `<div class="month-popover" id="month-popover" role="dialog" aria-label="${esc(t("topbar.pick_month"))}" data-tauri-drag-region="false">
               <div class="mp-head">
                 <div class="mp-year-ctrl">
                   <button type="button" class="mp-year-btn" id="mp-year-prev" aria-label="Previous year">${chevL}</button>

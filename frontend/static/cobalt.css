@@ -763,7 +763,16 @@ html.is-mac-app .sidebar {
   user-select: none;
   -webkit-user-select: none;
 }
-html.is-mac-app .brand { cursor: default; }
+html.is-mac-app .brand,
+html.is-mac-app .topbar > div:first-child {
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+}
+html.is-mac-app .topbar {
+  user-select: none;
+  -webkit-user-select: none;
+}
 html.is-mac-app .nav-btn,
 html.is-mac-app .ws-tab,
 html.is-mac-app .tab,
