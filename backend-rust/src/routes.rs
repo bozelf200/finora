@@ -212,6 +212,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // CSV Import
         .route("/imports/csv/preview", post(csv_preview))
         .route("/imports/csv/commit", post(csv_commit))
+        .route("/imports/holdings", post(import_holdings))
         // Direct Integrations (Enable Banking RS256 + read-only brokers + Scheduler)
         .route("/integrations/status", get(get_integrations_status))
         .route("/integrations/settings", get(get_integration_settings))
@@ -4863,6 +4864,24 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
     let conn = state.conn()?;
     let (imported, skipped) = commit_csv(&conn, &p.account_name, &p.content)?;
     Ok(Json(json!({ "imported": imported, "skipped_duplicates": skipped })))
+}
+
+#[derive(Deserialize)]
+struct HoldingsImportInput {
+    content: String,
+    #[serde(default)]
+    commit: bool,
+}
+
+/// Without `commit` this only shows what is in the file.
+async fn import_holdings(State(state): State<Arc<AppState>>, Json(p): Json<HoldingsImportInput>) -> AppResult<Json<Value>> {
+    let (provider, positions) = crate::holdings_csv::parse_holdings(&p.content)?;
+    let mut fx_missing = false;
+    if p.commit {
+        ensure_fx(&state, &positions).await;
+        fx_missing = store_broker_holdings(&state.conn()?, provider, &positions)?["fx_missing"] == true;
+    }
+    Ok(Json(json!({ "broker": broker_name(provider), "positions": positions, "committed": p.commit, "fx_missing": fx_missing })))
 }
 
 /* ================= Direct Integrations: Enable Banking & brokers ================= */

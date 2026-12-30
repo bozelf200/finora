@@ -2216,3 +2216,80 @@ async fn bitvavo_balances_become_euro_holdings() {
     // A coin without a euro market stays visible with price 0.
     assert_eq!(rows, [("BTC".into(), "Crypto".into(), 0.3, 50000.0), ("ODD".into(), "Crypto".into(), 3.0, 0.0)]);
 }
+
+// FIN-022: holdings files of brokers without an API.
+#[tokio::test]
+async fn degiro_and_bux_files_replace_holdings() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("holdings.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    for (cur, rate) in [("USD", 0.5), ("GBP", 1.2)] {
+        conn.execute("INSERT INTO fx_rates(rate_date, from_currency, to_currency, rate, source) VALUES ('2026-12-30', ?1, 'EUR', ?2, 'test')", rusqlite::params![cur, rate]).unwrap();
+    }
+    let app = test_app(&db_path);
+    let rows = |account: &str| -> Vec<(String, f64, f64, f64, String)> {
+        conn.prepare("SELECT symbol, ROUND(quantity, 6), ROUND(avg_cost, 4), ROUND(current_price, 4), currency FROM portfolio_positions WHERE account_name = ?1 ORDER BY symbol")
+            .unwrap()
+            .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+
+    // Decimal commas, a cash row, a share in pence and a bond priced in percent.
+    let degiro = "Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\n\
+        CASH & CASH FUND & FTX CASH (EUR),,,,EUR,\"500,00\",\"500,00\"\n\
+        APPLE INC,US0378331005,10,\"195,00\",USD,\"1950,00\",\"975,00\"\n\
+        UK SHARE,GB0000000001,100,\"250,00\",GBX,\"25.000,00\",\"300,00\"\n\
+        BOND,NL0000000002,1000,\"98,50\",EUR,\"985,00\",\"985,00\"\n";
+    let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": degiro })).await;
+    assert_eq!((s, v["broker"].as_str(), v["positions"].as_array().map(Vec::len), v["committed"].as_bool()), (200, Some("DEGIRO"), Some(3), Some(false)), "{v}");
+    assert!(rows("DEGIRO").is_empty(), "a preview writes nothing");
+    let expected = vec![
+        ("GB0000000001".to_string(), 100.0, 0.0, 2.5, "GBP".to_string()),
+        ("NL0000000002".to_string(), 1000.0, 0.0, 0.985, "EUR".to_string()),
+        ("US0378331005".to_string(), 10.0, 0.0, 195.0, "USD".to_string()),
+    ];
+    for _ in 0..2 {
+        let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": degiro, "commit": true })).await;
+        assert_eq!((s, v["committed"].as_bool()), (200, Some(true)), "{v}");
+        assert_eq!(rows("DEGIRO"), expected, "importing again replaces");
+    }
+
+    let head = "Transaction Time (CET),Transaction Category,Transaction Type,Transfer Type,Transaction Amount,Transaction Currency,Cash Balance Amount,Asset Id,Asset Name,Asset Quantity,Asset Price,Asset Currency\n";
+    let bux = |lines: &str| format!("{head}{lines}");
+    // Newest first, with a sale, a 4-for-1 split, a closed position and rows without shares.
+    let good = bux("\
+        2026-03-02 10:00:00,corporate_actions,General Corporate Action,ASSET_DEPOSIT,1000,USD,,US0378331005,Apple,8,125,USD\n\
+        2026-03-02 09:59:00,corporate_actions,General Corporate Action,ASSET_REDEEM,-1000,USD,,US0378331005,Apple,2,500,USD\n\
+        2026-02-01 10:00:00,dividends,Cash Dividend,,3,EUR,10,NL0011821202,ING,,,\n\
+        2026-01-05 10:00:00,trades,Sell Trade,,40,EUR,10,NL0011821202,ING,2,20,EUR\n\
+        2026-01-04 10:00:00,trades,Buy Trade,CASH_DEBIT,-5,EUR,10,IE0000000001,Gone,1,5,EUR\n\
+        2026-01-04 11:00:00,trades,Sell Trade,CASH_CREDIT,5,EUR,10,IE0000000001,Gone,1,5,EUR\n\
+        2026-01-03 10:00:00,trades,Buy Trade,,-800,EUR,10,US0378331005,Apple,2,400,USD\n\
+        2026-01-02 10:00:00,trades,Buy Trade,,-20,EUR,10,NL0011821202,ING,2,14,EUR\n\
+        2026-01-01 10:00:00,trades,Buy Trade,,-20,EUR,10,NL0011821202,ING,2,10,EUR\n");
+    let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": good, "commit": true })).await;
+    assert_eq!((s, v["broker"].as_str()), (200, Some("BUX")), "{v}");
+    let held = vec![("NL0011821202".to_string(), 2.0, 12.0, 20.0, "EUR".to_string()), ("US0378331005".to_string(), 8.0, 100.0, 125.0, "USD".to_string())];
+    assert_eq!(rows("BUX"), held);
+    assert_eq!(rows("DEGIRO"), expected, "other brokers are left alone");
+
+    // Anything that cannot be read with certainty is refused and changes nothing.
+    let t = "2026-01-01 10:00:00";
+    for (content, msg) in [
+        (bux(&format!("{t},trades,Sell Trade,,5,EUR,1,NL1,ING,1,5,EUR\n")), "complete"),
+        (bux(&format!("{t},trades,Swap Trade,,5,EUR,1,NL1,ING,1,5,EUR\n")), "Swap Trade"),
+        (bux(&format!("{t},trades,Buy Trade,,5,EUR,1,NL1,ING,abc,5,EUR\n")), "row 1"),
+        ("Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nX,US1,10,\"1,234\",EUR,\"12,340.00\",1\n".into(), "row 1"),
+        ("Date,Time,Product,ISIN,Reference exchange,Venue,Quantity,Price\n".into(), "Portfolio.csv"),
+        ("date,amount\n2026-01-01,5\n".into(), "not a DEGIRO or BUX"),
+        (bux(""), "no holdings"),
+    ] {
+        let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": content, "commit": true })).await;
+        assert!(s == 400 && v.to_string().contains(msg), "{msg}: {v}");
+    }
+    assert_eq!((rows("BUX"), rows("DEGIRO")), (held, expected));
+}

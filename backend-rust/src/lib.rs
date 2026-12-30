@@ -4,6 +4,7 @@ pub mod cash;
 pub mod config;
 pub mod crypto;
 pub mod csv_import;
+pub mod holdings_csv;
 pub mod db;
 pub mod discovery;
 pub mod error;

@@ -33,8 +33,11 @@ fn bitvavo_api() -> String {
 /// Brokers read with an API key pair: (provider id, name shown to the user and used as the holdings account).
 pub const BROKERS: [(&str, &str); 4] = [("etoro", "eToro"), ("trading212", "Trading 212"), ("okx", "OKX"), ("bitvavo", "Bitvavo")];
 
+/// Brokers without an official API: holdings come from a file the user exports.
+pub const CSV_BROKERS: [(&str, &str); 2] = [("degiro", "DEGIRO"), ("bux", "BUX")];
+
 pub fn broker_name(provider: &str) -> Option<&'static str> {
-    BROKERS.iter().find(|b| b.0 == provider).map(|b| b.1)
+    BROKERS.iter().chain(&CSV_BROKERS).find(|b| b.0 == provider).map(|b| b.1)
 }
 
 #[derive(Serialize)]

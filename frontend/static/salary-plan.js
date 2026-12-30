@@ -1,5 +1,5 @@
 // FIN-008: salary split and emergency fund. Shows advice only; no money is moved.
-import { t } from "./i18n.js?v=2.26.63";
+import { t } from "./i18n.js?v=2.26.64";
 
 const BUCKETS = ["need", "want", "saving"];
 

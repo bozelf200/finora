@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.63";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.63";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.63";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.63";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.63";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.63";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.64";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.64";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.64";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.64";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.64";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.64";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -55,6 +55,8 @@ const BROKERS = {
   okx: { name: "OKX", title: "OKX Portfolio", card: "OKX portfolio (read-only)", keyLabel: "API key", secretLabel: "Secret key", passphrase: true, noDemo: true, sub: "Sync crypto holdings" },
   bitvavo: { name: "Bitvavo", title: "Bitvavo Portfolio", card: "Bitvavo portfolio (read-only)", keyLabel: "API key", secretLabel: "API secret", noDemo: true, sub: "Sync crypto holdings" },
 };
+// Brokers without an official API: holdings come from an exported file.
+const CSV_BROKERS = ["DEGIRO", "BUX"];
 
 function localIsoToday() {
   const d = new Date();
@@ -2993,7 +2995,7 @@ function renderHoldings() {
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
           <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(tr(p.asset_class))} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${fmtQty(p.quantity)}</td>
-          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div>${p.avg_cost > 0 ? `<div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div>` : ""}</td>
+          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div>${p.avg_cost > 0 ? `<div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div>` : ""}${CSV_BROKERS.includes(p.account_name) ? `<div class="tx-sub" data-no-i18n>${esc(t("hcsv.price_tag"))}</div>` : ""}</td>
           <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
           ${p.avg_cost > 0 ? `<td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>` : `<td class="r col-pnl"><span class="tx-sub" data-no-i18n title="${esc(t("broker.no_cost"))}">–</span></td>`}
           <td class="r num col-wt" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
@@ -5541,6 +5543,53 @@ function bindEvents() {
       };
     },
   );
+  // DEGIRO and BUX: choosing a file shows what is in it, importing replaces that broker's holdings.
+  const openHoldingsCsvModal = () => openActionDialog("DEGIRO / BUX", "Import holdings from a CSV file", `
+    <div class="stack u-gap-10" data-no-i18n>
+      <div class="guide-box">
+        <strong>DEGIRO</strong><div class="tx-sub">${esc(t("hcsv.degiro_steps"))}</div>
+        <strong style="display:block;margin-top:8px">BUX</strong><div class="tx-sub">${esc(t("hcsv.bux_steps"))}</div>
+      </div>
+      <label class="field">${esc(t("csv.file_label"))}<input id="m-hc-file" type="file" accept=".csv,text/csv"></label>
+      <div id="m-hc-preview" aria-live="polite"></div>
+      <div class="u-row-end">
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
+        <button class="ctl primary" type="button" id="m-hc-commit" disabled>${esc(t("hcsv.import"))}</button>
+      </div>
+    </div>`, () => {
+    const box = document.getElementById("m-hc-preview");
+    const commitBtn = document.getElementById("m-hc-commit");
+    const send = body => api("/api/imports/holdings", { method: "POST", body: JSON.stringify(body) });
+    const showError = err => { box.innerHTML = `<div class="banner warn" style="margin:0" role="alert">${esc(err.message)}</div>`; };
+    let content = "";
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("m-hc-file").onchange = async e => {
+      commitBtn.disabled = true;
+      box.innerHTML = "";
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        content = await file.text();
+        const r = await send({ content });
+        const old = (state.wealth?.positions || []).filter(p => p.account_name === r.broker && p.source !== "external").length;
+        box.innerHTML = `<strong>${esc(r.broker)} · ${esc(t("hcsv.found", { n: r.positions.length }))}</strong>
+          <div style="max-height:220px;overflow:auto">${r.positions.map(p => `<div class="list-row" style="justify-content:space-between;gap:12px"><span>${esc(p.name)}<br><small class="tx-sub">${esc(p.symbol)}</small></span><span class="num" style="text-align:right">${fmtQty(p.quantity)} × ${fmt(p.current_price, false, p.currency)}</span></div>`).join("")}</div>
+          <p class="tx-sub">${esc(t(r.broker === "BUX" ? "hcsv.no_live_price" : "hcsv.no_cost"))}</p>
+          ${old ? `<p class="tx-sub" style="color:var(--warn)">${esc(t("hcsv.replaces", { n: old, name: r.broker }))}</p>` : ""}`;
+        commitBtn.disabled = false;
+      } catch (err) { showError(err); }
+    };
+    commitBtn.onclick = async () => {
+      commitBtn.disabled = true;
+      try {
+        const r = await send({ content, commit: true });
+        closeActionDialog();
+        toast(t("et.imported", { n: r.positions.length }) + (r.fx_missing ? ` · ${t("et.fx_missing")}` : ""));
+        state.page = "holdings";
+        await loadAll();
+      } catch (err) { showError(err); commitBtn.disabled = false; }
+    };
+  });
   const openExternally = async url => {
     const inv = window.__TAURI__?.core?.invoke;
     if (inv) {
@@ -5839,6 +5888,10 @@ function bindEvents() {
           <div class="tx-sub" ${done ? "data-no-i18n" : ""}>${done ? esc(t("conn.et_already_sub")) : b.sub}</div>
         </button>`;
         }).join("")}
+        <button type="button" class="event-card" id="pick-conn-holdings" style="${activeStyle}" data-no-i18n>
+          <strong>${esc(t("hcsv.title"))}</strong>
+          <div class="tx-sub">${esc(t("hcsv.sub"))}</div>
+        </button>
         <button type="button" class="event-card" id="pick-conn-cash" style="${activeStyle}" data-no-i18n>
           <strong>${esc(t("conn.cash_title"))}</strong>
           <div class="tx-sub">${esc(t("conn.cash_sub"))}</div>
@@ -5850,6 +5903,7 @@ function bindEvents() {
       </div>`,
       () => {
         document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
+        document.getElementById("pick-conn-holdings").onclick = openHoldingsCsvModal;
         document.getElementById("pick-conn-csv").onclick = openCsvModal;
         document.getElementById("pick-conn-eb").onclick = startBankLink;
         document.querySelectorAll("[data-broker-add]:not([disabled])").forEach(b => { b.onclick = () => openBrokerModal(b.dataset.brokerAdd); });
