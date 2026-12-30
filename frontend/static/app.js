@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.64";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.64";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.64";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.64";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.64";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.64";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.65";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.65";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.65";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.65";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.65";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.65";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2786,6 +2786,7 @@ function renderInvestments() {
   const chartData = { ...data, points: chartPoints };
   const selTotal = selectedPos.reduce((acc, p) => acc + Number(p.latest_value || 0), 0);
   const pnlPos = filteredTotal - filteredCost;
+  const noCost = (state.wealth?.positions || []).filter(p => p.avg_cost === 0).length;
   const pnlPct = filteredCost > 0.0001 ? (pnlPos / filteredCost) * 100 : 0;
 
   const ranges = [["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"], ["ytd", "YTD"], ["1y", "1Y"], ["all", "All"]];
@@ -2808,6 +2809,7 @@ function renderInvestments() {
         <div class="tx-sub">${esc(t("inv.cost_basis"))}</div>
         <div class="kpi num">${fmt(filteredCost, false, cur)}</div>
         <div class="tx-sub">${filteredExtCount > 0 ? `+${filteredExtCount} ${esc(t("inv.external_tag"))}` : esc(tr("native"))}</div>
+        ${noCost ? `<div class="tx-sub">${esc(t("broker.no_cost_total", { n: noCost }))}</div>` : ""}
       </div>
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.unrealized_pnl"))}</div>
@@ -2939,7 +2941,7 @@ function renderWealth() {
         <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
         ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
           <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(tr(`${fmtQty(p.quantity)} sh`))} · ${esc(p.account_name)}</div></div>
-          <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
+          <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}${p.avg_cost > 0 ? `<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div>` : ""}</div>
         </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
       </div>
     </div>

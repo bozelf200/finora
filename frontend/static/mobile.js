@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.64";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.65";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -932,7 +932,7 @@ function renderWealthTab() {
             </div>
             <div class="m-pos-r">
               <b>${fmtMoney(val)}</b>
-              <small class="${pnl >= 0 ? "up" : "dn"}">${fmtMoney(pnl, true)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(1)}%)</small>
+              <small class="${pnl >= 0 ? "up" : "dn"}">${p.avg_cost === 0 ? "–" : `${fmtMoney(pnl, true)} (${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(1)}%)`}</small>
             </div>
           </div>`;
         }).join("")}</div>` : `<div class="m-empty" style="padding:18px 10px">${esc(t("mob.no_holdings"))}</div>`}

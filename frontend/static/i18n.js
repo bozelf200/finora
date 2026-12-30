@@ -875,6 +875,7 @@ const DICT = {
     "hcsv.no_cost": "Prices are from the moment you exported the file. DEGIRO does not include what you paid, so no profit is shown. Cash is not included.",
     "hcsv.replaces": "This replaces the {n} holding(s) now listed under {name}.",
     "hcsv.price_tag": "price from file",
+    "broker.no_cost_total": "{n} holding(s) have no known purchase price and count as no gain or loss",
   },
   zh: {
     "nav.overview": "总览",
@@ -1707,6 +1708,7 @@ const DICT = {
     "hcsv.no_cost": "价格是你导出文件时的价格。文件里没有买入价，所以不显示盈亏。不包含现金。",
     "hcsv.replaces": "导入后会替换现在记在 {name} 名下的 {n} 个持仓。",
     "hcsv.price_tag": "文件中的价格",
+    "broker.no_cost_total": "{n} 个持仓的买入价未知，按不赚不亏计算",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -2539,6 +2541,7 @@ const DICT = {
     "hcsv.no_cost": "De koersen zijn van het moment van exporteren. Je aankoopprijs staat niet in het bestand, dus er wordt geen winst getoond. Contant geld is niet inbegrepen.",
     "hcsv.replaces": "Dit vervangt de {n} posities die nu onder {name} staan.",
     "hcsv.price_tag": "koers uit bestand",
+    "broker.no_cost_total": "Van {n} posities is de aankoopprijs onbekend; die tellen als geen winst of verlies",
   },
 };
 
