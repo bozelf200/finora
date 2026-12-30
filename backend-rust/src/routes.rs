@@ -21,9 +21,9 @@ use crate::db::{has_existing_financial_data, normalize_key, open_connection, ope
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
-    eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio, NormalizedEtoroPosition, integration_overview,
-    load_enable_banking_creds, load_etoro_creds, reencrypt_legacy_vault_secrets,
-    replace_etoro_positions, store_eb_balance,
+    eb_list_aspsps, eb_start_auth, broker_name, fetch_broker_positions, BrokerPosition, BROKERS, integration_overview,
+    load_broker_creds, load_enable_banking_creds, reencrypt_legacy_vault_secrets,
+    replace_broker_positions, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
 };
 use crate::lan::{LanSettings, LanSyncManager};
@@ -212,7 +212,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // CSV Import
         .route("/imports/csv/preview", post(csv_preview))
         .route("/imports/csv/commit", post(csv_commit))
-        // Direct Integrations (Enable Banking RS256 + eToro Read-Only + Scheduler)
+        // Direct Integrations (Enable Banking RS256 + read-only brokers + Scheduler)
         .route("/integrations/status", get(get_integrations_status))
         .route("/integrations/settings", get(get_integration_settings))
         .route("/integrations/key-page/:provider", get(get_key_page))
@@ -224,7 +224,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/enable-banking/sync", post(eb_sync))
         .route("/integrations/enable-banking/pending-accounts", get(eb_pending_accounts))
         .route("/integrations/enable-banking/confirm-mapping", post(eb_confirm_mapping))
-        .route("/integrations/etoro/sync", post(etoro_sync))
+        .route("/integrations/etoro/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "etoro")))
+        .route("/integrations/trading212/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "trading212")))
         // Encrypted SQLite Backups (.fosbak v1 passphrase & v2 X25519 public key)
         .route("/backups/status", get(backup_status))
         .route("/backups/keypair", post(backup_generate_keypair))
@@ -4632,11 +4633,11 @@ struct CredentialsInput {
     secret_key: Option<String>,
     environment: Option<String>,
     verify: Option<bool>,
-    /// Turns the daily background refresh on or off while connecting (eToro).
+    /// Turns the daily background refresh on or off while connecting (brokers).
     auto_sync: Option<bool>,
 }
 
-/// Checks credentials against the provider. For eToro the holdings read along the way are returned too.
+/// Checks credentials against the provider. For brokers the holdings read along the way are returned too.
 async fn verify_provider_live(
     provider: &str,
     app_id: Option<&str>,
@@ -4644,7 +4645,7 @@ async fn verify_provider_live(
     pub_k: Option<&str>,
     sec_k: Option<&str>,
     env: Option<&str>,
-) -> AppResult<(String, Option<Vec<NormalizedEtoroPosition>>)> {
+) -> AppResult<(String, Option<Vec<BrokerPosition>>)> {
     match provider {
         "enablebanking" => {
             let aid = app_id
@@ -4663,28 +4664,31 @@ async fn verify_provider_live(
             let count = list.as_array().map(|a| a.len()).unwrap_or(0);
             Ok((format!("Verified with Enable Banking ({count} NL banks reachable)"), None))
         }
-        "etoro" => {
-            let pk = pub_k
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::bad_request("eToro Public API key is required"))?;
-            let sk = sec_k
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::bad_request("eToro User key is required"))?;
+        _ => {
+            let (id, name) = BROKERS
+                .into_iter()
+                .find(|b| b.0 == provider)
+                .ok_or_else(|| AppError::bad_request(format!("Unknown provider: {provider}")))?;
+            let (pub_label, sec_label) = if id == "etoro" { ("Public API key", "User key") } else { ("API key", "API secret key") };
+            let need = |v: Option<&str>, label: &str| {
+                v.map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string().into())
+                    .ok_or_else(|| AppError::bad_request(format!("{name} {label} is required")))
+            };
             let environment = env.unwrap_or("real").trim().to_lowercase();
             if environment != "real" && environment != "demo" {
-                return Err(AppError::bad_request("eToro environment must be real or demo"));
+                return Err(AppError::bad_request(format!("{name} environment must be real or demo")));
             }
-            let creds = crate::integrations::EtoroCreds {
-                public_key: pk.to_string().into(),
-                user_key: sk.to_string().into(),
+            let creds = crate::integrations::BrokerCreds {
+                provider: id,
+                public_key: need(pub_k, pub_label)?,
+                user_key: need(sec_k, sec_label)?,
                 environment,
             };
-            let positions = fetch_etoro_portfolio(&creds).await?;
-            Ok((format!("Verified with eToro ({} position(s) readable)", positions.len()), Some(positions)))
+            let positions = fetch_broker_positions(&creds).await?;
+            Ok((format!("Verified with {name} ({} position(s) readable)", positions.len()), Some(positions)))
         }
-        _ => Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
     }
 }
 
@@ -4732,7 +4736,7 @@ async fn save_credentials(
     let eff_env = pick(&p.environment, ex_env);
 
     // Verify BEFORE writing to SQLite so broken credentials are never saved as connected!
-    let verified = if should_verify && matches!(provider.as_str(), "enablebanking" | "etoro") {
+    let verified = if should_verify && (provider == "enablebanking" || broker_name(&provider).is_some()) {
         Some(
             verify_provider_live(
                 &provider,
@@ -4751,8 +4755,8 @@ async fn save_credentials(
         Some((detail, positions)) => (Some(detail), positions),
         None => (None, None),
     };
-    if positions.is_some() {
-        ensure_usd_fx(&state).await;
+    if let Some(list) = &positions {
+        ensure_fx(&state, list).await;
     }
 
     let conn = state.conn()?;
@@ -4781,15 +4785,15 @@ async fn save_credentials(
            updated_at = CURRENT_TIMESTAMP",
         params![provider, app_id, pem, pub_k, sec_k, p.environment],
     )?;
-    if let (Some(auto), "etoro") = (p.auto_sync, provider.as_str()) {
+    if let (Some(auto), Some(_)) = (p.auto_sync, broker_name(&provider)) {
         seed_default_integration_settings(&conn);
         conn.execute(
-            "UPDATE integration_settings SET auto_sync_enabled = ?1, updated_at = CURRENT_TIMESTAMP WHERE provider = 'etoro'",
-            [auto as i64],
+            "UPDATE integration_settings SET auto_sync_enabled = ?1, updated_at = CURRENT_TIMESTAMP WHERE provider = ?2",
+            params![auto as i64, provider],
         )?;
     }
     // The keys are already saved, so a failure here is reported instead of undoing the connection.
-    let (sync, sync_error) = match positions.map(|list| store_etoro_holdings(&conn, &list)) {
+    let (sync, sync_error) = match positions.map(|list| store_broker_holdings(&conn, &provider, &list)) {
         Some(Ok(summary)) => (Some(summary), None),
         Some(Err(e)) => (None, Some(e.message)),
         None => (None, None),
@@ -4818,14 +4822,17 @@ async fn verify_credentials(
             };
             verify_provider_live("enablebanking", Some(&creds.app_id), Some(&creds.pem), None, None, None).await?
         }
-        "etoro" => {
+        other => {
+            let (id, _) = BROKERS
+                .into_iter()
+                .find(|b| b.0 == other)
+                .ok_or_else(|| AppError::bad_request(format!("Unknown provider: {other}")))?;
             let creds = {
                 let conn = state.conn()?;
-                load_etoro_creds(&conn, &keyring)?
+                load_broker_creds(&conn, &keyring, id)?
             };
-            verify_provider_live("etoro", None, None, Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
+            verify_provider_live(id, None, None, Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
         }
-        _ => return Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
     };
     Ok(Json(json!({ "verified": true, "provider": provider, "detail": detail })))
 }
@@ -4849,7 +4856,7 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
     Ok(Json(json!({ "imported": imported, "skipped_duplicates": skipped })))
 }
 
-/* ================= Direct Integrations: Enable Banking & eToro ================= */
+/* ================= Direct Integrations: Enable Banking & brokers ================= */
 
 async fn get_integrations_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
@@ -4878,6 +4885,7 @@ struct IntegrationSettingInput {
 async fn get_key_page(Path(provider): Path<String>) -> AppResult<Json<Value>> {
     let url = match provider.as_str() {
         "etoro" => "https://www.etoro.com/settings/trade",
+        "trading212" => "https://app.trading212.com/",
         "enablebanking" => "https://enablebanking.com/cp/applications",
         _ => return Err(AppError::not_found("Unsupported integration provider")),
     };
@@ -4889,7 +4897,7 @@ async fn update_integration_settings(
     Path(provider): Path<String>,
     Json(p): Json<IntegrationSettingInput>,
 ) -> AppResult<Json<Value>> {
-    if !matches!(provider.as_str(), "ecb_fx" | "enablebanking" | "etoro") {
+    if !matches!(provider.as_str(), "ecb_fx" | "enablebanking") && broker_name(&provider).is_none() {
         return Err(AppError::bad_request("Unsupported integration provider"));
     }
     let conn = state.conn()?;
@@ -4997,28 +5005,27 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
         json!({ "status": "skipped", "reason": "not configured or no connected accounts" })
     };
 
-    // 3. eToro (only if configured)
-    let et_creds = state
-        .conn()
-        .ok()
-        .and_then(|conn| load_etoro_creds(&conn, &state.active_keyring()).ok());
-    let et_result = if let Some(creds) = et_creds {
-        match fetch_etoro_portfolio(&creds).await {
-            Ok(pos) => match state.conn().and_then(|c| replace_etoro_positions(&c, &pos)) {
-                Ok(n) => json!({ "status": "ok", "position_count": n }),
+    let mut results = json!({ "ecb_fx": ecb_result, "enablebanking": eb_result });
+    // 3. Brokers (only if configured)
+    for (provider, _) in BROKERS {
+        let creds = state
+            .conn()
+            .ok()
+            .and_then(|conn| load_broker_creds(&conn, &state.active_keyring(), provider).ok());
+        results[provider] = if let Some(creds) = creds {
+            match fetch_broker_positions(&creds).await {
+                Ok(pos) => match state.conn().and_then(|c| replace_broker_positions(&c, provider, &pos)) {
+                    Ok(n) => json!({ "status": "ok", "position_count": n }),
+                    Err(e) => json!({ "status": "error", "error": e.message }),
+                },
                 Err(e) => json!({ "status": "error", "error": e.message }),
-            },
-            Err(e) => json!({ "status": "error", "error": e.message }),
-        }
-    } else {
-        json!({ "status": "skipped", "reason": "not configured" })
-    };
+            }
+        } else {
+            json!({ "status": "skipped", "reason": "not configured" })
+        };
+    }
 
-    Ok(Json(json!({
-        "ecb_fx": ecb_result,
-        "enablebanking": eb_result,
-        "etoro": et_result,
-    })))
+    Ok(Json(results))
 }
 
 async fn eb_aspsps(
@@ -5369,13 +5376,14 @@ async fn eb_sync(
     Ok(Json(json!({ "status": "ok", "inserted": total_inserted, "skipped": total_skipped, "date_from": date_from })))
 }
 
-/// eToro reports in USD; fetches ECB rates when none are stored yet. Best effort.
-async fn ensure_usd_fx(state: &AppState) {
-    let has_usd_fx = state.conn().is_ok_and(|conn| {
-        let base = crate::wealth::base_currency(&conn);
-        crate::wealth::lookup_fx_rate(&conn, "USD", &base).1
-    });
-    if !has_usd_fx {
+fn missing_fx(conn: &rusqlite::Connection, positions: &[BrokerPosition]) -> bool {
+    let base = crate::wealth::base_currency(conn);
+    positions.iter().any(|p| !crate::wealth::lookup_fx_rate(conn, &p.currency, &base).1)
+}
+
+/// Fetches ECB rates when one is missing for the holdings' currency. Best effort.
+async fn ensure_fx(state: &AppState, positions: &[BrokerPosition]) {
+    if state.conn().is_ok_and(|conn| missing_fx(&conn, positions)) {
         if let Ok(xml) = fetch_ecb_xml(&state.config.ecb_fx_url).await {
             if let Ok(conn) = state.conn() {
                 let _ = store_ecb_xml(&conn, &xml);
@@ -5384,25 +5392,21 @@ async fn ensure_usd_fx(state: &AppState) {
     }
 }
 
-fn store_etoro_holdings(conn: &rusqlite::Connection, positions: &[NormalizedEtoroPosition]) -> AppResult<Value> {
-    let base = crate::wealth::base_currency(conn);
-    let (fx_rate, fx_ok) = crate::wealth::lookup_fx_rate(conn, "USD", &base);
-    let count = replace_etoro_positions(conn, positions)?;
+fn store_broker_holdings(conn: &rusqlite::Connection, provider: &str, positions: &[BrokerPosition]) -> AppResult<Value> {
+    let count = replace_broker_positions(conn, provider, positions)?;
     Ok(json!({
         "status": "ok",
         "position_count": count,
-        "currency": "USD",
-        "base_currency": base,
-        "fx_rate": fx_rate,
-        "fx_missing": !fx_ok,
+        "base_currency": crate::wealth::base_currency(conn),
+        "fx_missing": missing_fx(conn, positions),
     }))
 }
 
-async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let creds = load_etoro_creds(&state.conn()?, &state.active_keyring())?;
-    ensure_usd_fx(&state).await;
-    let positions = fetch_etoro_portfolio(&creds).await?;
-    Ok(Json(store_etoro_holdings(&state.conn()?, &positions)?))
+async fn broker_sync(state: Arc<AppState>, provider: &'static str) -> AppResult<Json<Value>> {
+    let creds = load_broker_creds(&state.conn()?, &state.active_keyring(), provider)?;
+    let positions = fetch_broker_positions(&creds).await?;
+    ensure_fx(&state, &positions).await;
+    Ok(Json(store_broker_holdings(&state.conn()?, provider, &positions)?))
 }
 
 /* ================= Encrypted Backups (.fosbak v1 & v2 X25519) ================= */

@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.60";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.60";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.60";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.60";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.60";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.60";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.61";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.61";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.61";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.61";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.61";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.61";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -47,6 +47,12 @@ function setEbRedirectUrl(url) {
   else localStorage.removeItem("finora_eb_redirect_url");
 }
 const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#f2ece1"/><path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/><path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/></svg></span>`;
+
+// Brokers connected with an API key pair, read-only.
+const BROKERS = {
+  etoro: { name: "eToro", title: "eToro Portfolio", card: "eToro portfolio (read-only)", keyLabel: "Public API key", secretLabel: "User key", sub: "Sync stock, ETF, and crypto holdings" },
+  trading212: { name: "Trading 212", title: "Trading 212 Portfolio", card: "Trading 212 portfolio (read-only)", keyLabel: "API key", secretLabel: "API Secret Key", sub: "Sync stock and ETF holdings" },
+};
 
 function localIsoToday() {
   const d = new Date();
@@ -134,7 +140,7 @@ const state = {
   reimbursementPurchases: [],
   ebBackfillDate: "",
   syncingAll: false,
-  integrations: { enable_banking: {}, etoro: {}, recent_syncs: [], settings: {} },
+  integrations: { enable_banking: {}, etoro: {}, trading212: {}, recent_syncs: [], settings: {} },
   aspsps: [],
   backupStatus: null,
   networkStatus: null,
@@ -1449,11 +1455,10 @@ function computeTodos() {
   }
 
   const eb = state.integrations?.enable_banking || {};
-  const et = state.integrations?.etoro || {};
   const connDone = Boolean(
     eb.configured
     || (eb.active_sessions || 0) > 0
-    || et.configured
+    || Object.keys(BROKERS).some(id => state.integrations?.[id]?.configured)
     || (s.transaction_count || 0) > 0
     || (state.accountsList?.length || 0) > 0
     || (state.dashboard?.accounts?.length || 0) > 0
@@ -1463,7 +1468,7 @@ function computeTodos() {
   const backupDone = Boolean(state.backupStatus?.backup_public_key);
   const setupItems = [
     { done: prefsDone, title: "Confirm currency & payday", sub: `${state.settings?.base_currency || "EUR"} · cycle day ${state.settings?.month_start_day || 1}`, nav: "general", cta: "Open" },
-    { done: connDone, title: "Connect a bank or add transactions", sub: eb.configured ? "Enable Banking connected" : "Link Enable Banking, eToro, or add manually", nav: "accounts", cta: "Connect" },
+    { done: connDone, title: "Connect a bank or add transactions", sub: eb.configured ? "Enable Banking connected" : "Link Enable Banking, a broker, or add manually", nav: "accounts", cta: "Connect" },
     { done: mfaDone, title: "Turn on 2-step login (2FA)", sub: "Adds a 6-digit phone authenticator check", nav: "settings", cta: "Set up" },
     { done: backupDone, title: "Save a backup recovery key", sub: "Protect against losing this computer", nav: "settings", cta: "Create" },
   ];
@@ -3112,13 +3117,15 @@ function renderTaxStatements() {
 /* ================= Settings ================= */
 function renderAccounts() {
   const eb = state.integrations?.enable_banking || {};
-  const et = state.integrations?.etoro || {};
   const runs = state.integrations?.recent_syncs || [];
   const pendingAccts = state.pendingBankAccounts?.pending || [];
   const localAccts = state.pendingBankAccounts?.local_accounts || [];
   const activeConns = [];
   if (eb.configured) activeConns.push({ id: "eb", title: "Enable Banking", sub: `Bank sync · ${eb.active_sessions || 0} active session(s)`, badge: "Connected" });
-  if (et.configured) activeConns.push({ id: "et", title: "eToro Portfolio", sub: `${tr("Read-only")} · ${tr(et.environment || "real")}`, badge: "Connected" });
+  for (const [id, b] of Object.entries(BROKERS)) {
+    const c = state.integrations?.[id] || {};
+    if (c.configured) activeConns.push({ id, title: b.title, sub: `${tr("Read-only")} · ${tr(c.environment || "real")}`, badge: "Connected" });
+  }
 
   return `
     <div class="settings-col">
@@ -3164,12 +3171,12 @@ function renderAccounts() {
           </div>
           <div class="u-row-wrap">
             ${c.id === "eb" ? `<button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
-            ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
+            ${BROKERS[c.id] ? `<button class="ctl sm" data-broker-sync="${c.id}" type="button">Sync</button><button class="ctl sm ghost" data-broker-edit="${c.id}" type="button">Edit</button>` : ""}
           </div>
         </div>`).join("") : `
           <div class="guide-box">
             <strong>No bank or broker linked yet</strong>
-            <p class="tx-sub" style="margin:3px 0 0">Start with <strong>Link bank account</strong>. For eToro, cash, or a CSV file, use <strong>+ Add connection</strong>.</p>
+            <p class="tx-sub" style="margin:3px 0 0">Start with <strong>Link bank account</strong>. For eToro, Trading 212, cash, or a CSV file, use <strong>+ Add connection</strong>.</p>
           </div>
         `}
       </div>
@@ -3200,7 +3207,7 @@ function renderAccounts() {
             ${[
               ["ecb_fx", "Exchange rates (ECB)", false, true],
               ["enablebanking", "Enable Banking", true, Boolean(eb.configured)],
-              ["etoro", "eToro portfolio", false, Boolean(et.configured)],
+              ...Object.entries(BROKERS).map(([id, b]) => [id, `${b.name} portfolio`, false, Boolean(state.integrations?.[id]?.configured)]),
             ].filter(([, , , visible]) => visible).map(([prov, label, hasLookback]) => {
               const cfg = state.integrations?.settings?.[prov] || { auto_sync_enabled: false, interval_minutes: 1440, lookback_days: hasLookback ? 90 : 0 };
               const lastRun = runs.find(r => r.provider === prov || (prov === "enablebanking" && r.provider === "enable_banking"));
@@ -3220,7 +3227,7 @@ function renderAccounts() {
           </div>
           <div style="border-top:1px solid var(--line-soft);padding-top:10px">
             <strong style="display:block;margin-bottom:6px">Recent sync history</strong>
-            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc({ csv: "CSV", ecb_fx: tr("Exchange rates (ECB)"), etoro: "eToro", enablebanking: "Enable Banking" }[r.provider] || r.provider)}</strong> <span class="tx-sub">· ${esc(tr(r.detail))}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
+            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc({ csv: "CSV", ecb_fx: tr("Exchange rates (ECB)"), enablebanking: "Enable Banking" }[r.provider] || BROKERS[r.provider]?.name || r.provider)}</strong> <span class="tx-sub">· ${esc(tr(r.detail))}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
           </div>
         </div>
       </details>
@@ -4809,7 +4816,7 @@ function bindEvents() {
       const parts = [];
       if (r.ecb_fx?.status === "ok") parts.push(`FX ${r.ecb_fx.synced}`);
       if (r.enablebanking?.status === "ok" || r.enablebanking?.status === "partial") parts.push(`Bank +${r.enablebanking.inserted}`);
-      if (r.etoro?.status === "ok") parts.push(`eToro ${r.etoro.position_count}`);
+      for (const [id, b] of Object.entries(BROKERS)) if (r[id]?.status === "ok") parts.push(`${b.name} ${r[id].position_count}`);
       toast(parts.length ? `Synced: ${parts.join(" · ")}` : "Sync complete (no active bank/broker connections)");
       await loadAll();
     } catch (err) {
@@ -5548,18 +5555,20 @@ function bindEvents() {
   };
   // Direct link, QR code and steps for the page where a provider's API keys are created.
   const keyPageHtml = provider => {
-    const webOnly = provider === "etoro"; // the eToro phone app has no key settings, so no QR code
+    const webOnly = provider === "etoro"; // the eToro phone app has no key settings
+    const isBroker = Boolean(BROKERS[provider]); // a plain link instead of a QR code
     return `<div class="guide-box key-page" data-no-i18n>
       <div>
         <strong>${esc(t(`keypage.${provider}.title`))}</strong>
-        ${webOnly ? `<p style="margin:6px 0"><strong style="color:var(--warn)">${esc(t("keypage.etoro.web_only"))}</strong><br><a href="#" class="text-link" id="key-page-link"></a></p>` : ""}
+        ${webOnly ? `<p style="margin:6px 0"><strong style="color:var(--warn)">${esc(t("keypage.etoro.web_only"))}</strong></p>` : ""}
+        ${isBroker ? `<p style="margin:6px 0"><a href="#" class="text-link" id="key-page-link"></a></p>` : ""}
         <ol class="tx-sub">${t(`keypage.${provider}.steps`).split("|").map(x => `<li>${esc(x)}</li>`).join("")}</ol>
         <div class="u-row-wrap">
           <button class="ctl sm primary" type="button" id="key-page-open" disabled>${esc(t("keypage.open"))}</button>
           <button class="ctl sm" type="button" id="key-page-copy" disabled>${esc(t("keypage.copy"))}</button>
         </div>
       </div>
-      ${webOnly ? "" : `<figure><div class="qr-box" id="key-page-qr"></div><figcaption class="tx-sub">${esc(t("keypage.scan"))}</figcaption></figure>`}
+      ${isBroker ? "" : `<figure><div class="qr-box" id="key-page-qr"></div><figcaption class="tx-sub">${esc(t("keypage.scan"))}</figcaption></figure>`}
     </div>`;
   };
   const bindKeyPage = async provider => {
@@ -5716,10 +5725,10 @@ function bindEvents() {
       };
     },
   );
-  // Result of connecting eToro: the keys are saved either way, so a failed import only offers a retry.
-  const showEtResult = res => {
+  // Result of connecting a broker: the keys are saved either way, so a failed import only offers a retry.
+  const showBrokerResult = (provider, res) => {
     const line = (ok, text) => `<div class="list-row" style="justify-content:flex-start;gap:8px"><span style="color:var(--${ok ? "good" : "warn"})">${ok ? "✓" : "!"}</span><span>${esc(text)}</span></div>`;
-    openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
+    openActionDialog(BROKERS[provider].title, "Read-only holdings sync (credentials stored encrypted on this device)", `
       <div data-no-i18n>
         ${line(true, t("et.keys_saved"))}
         ${res.sync ? line(true, t("et.imported", { n: res.sync.position_count })) : line(false, `${t("et.import_failed")} ${res.translated ? res.sync_error : translateError(res.sync_error)}`)}
@@ -5737,24 +5746,27 @@ function bindEvents() {
         retry.disabled = true;
         let next;
         try {
-          next = { sync: await api("/api/integrations/etoro/sync", { method: "POST" }) };
+          next = { sync: await api(`/api/integrations/${provider}/sync`, { method: "POST" }) };
           await loadAll();
         } catch (err) { next = { sync_error: err.message, translated: true }; }
         closeActionDialog();
-        showEtResult(next);
+        showBrokerResult(provider, next);
       };
     });
   };
-  const openEtModal = () => {
-    const et = state.integrations?.etoro || {};
-    const daily = et.configured ? Boolean(state.integrations?.settings?.etoro?.auto_sync_enabled) : true;
-    openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
+  const openBrokerModal = provider => {
+    const broker = BROKERS[provider];
+    const et = state.integrations?.[provider] || {};
+    const daily = et.configured ? Boolean(state.integrations?.settings?.[provider]?.auto_sync_enabled) : true;
+    const replaced = et.configured ? 0 : (state.wealth?.positions || []).filter(p => p.account_name === broker.name).length;
+    openActionDialog(broker.title, "Read-only holdings sync (credentials stored encrypted on this device)", `
       <form id="m-et-form" class="stack u-gap-10">
-        ${keyPageHtml("etoro")}
+        ${keyPageHtml(provider)}
         <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
-        <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
-        <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        <label class="field">${esc(broker.keyLabel)} ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
+        <label class="field">${esc(broker.secretLabel)} ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
         <label class="switch" data-no-i18n><input type="checkbox" name="auto_sync" ${daily ? "checked" : ""}> <span>${esc(t("et.daily"))}<br><small class="tx-sub">${esc(t("et.daily_hint"))}</small></span></label>
+        ${replaced ? `<p class="tx-sub" style="color:var(--warn)" data-no-i18n>${esc(t("broker.replaces", { n: replaced, name: broker.name }))}</p>` : ""}
         <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
@@ -5762,7 +5774,7 @@ function bindEvents() {
         </div>
       </form>`, () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
-      bindKeyPage("etoro");
+      bindKeyPage(provider);
       document.getElementById("m-et-form").onsubmit = async e => {
         e.preventDefault();
         const errEl = document.getElementById("m-et-err");
@@ -5771,7 +5783,7 @@ function bindEvents() {
         submitBtn.disabled = true;
         submitBtn.textContent = "Verifying…";
         try {
-          const res = await api("/api/credentials/etoro", {
+          const res = await api(`/api/credentials/${provider}`, {
             method: "PUT",
             body: JSON.stringify({
               environment: e.target.env.value,
@@ -5783,7 +5795,7 @@ function bindEvents() {
           });
           await loadAll();
           closeActionDialog();
-          showEtResult(res);
+          showBrokerResult(provider, res);
         } catch (err) {
           errEl.textContent = err.message || "Connection verification failed";
         } finally {
@@ -5800,7 +5812,6 @@ function bindEvents() {
   const btnAddConn = document.getElementById("btn-add-connection");
   if (btnAddConn) btnAddConn.onclick = () => {
     const ebDone = Boolean(state.integrations?.enable_banking?.configured);
-    const etDone = Boolean(state.integrations?.etoro?.configured);
     const disabledStyle = "text-align:left;padding:12px 14px;opacity:0.55;cursor:not-allowed";
     const activeStyle = "text-align:left;padding:12px 14px";
     openActionDialog(
@@ -5814,13 +5825,16 @@ function bindEvents() {
           </div>
           <div class="tx-sub" ${ebDone ? "data-no-i18n" : ""}>${ebDone ? esc(t("conn.eb_already_sub")) : "Recommended — automatic European bank sync"}</div>
         </button>
-        <button type="button" class="event-card" id="pick-conn-et" ${etDone ? "disabled" : ""} style="${etDone ? disabledStyle : activeStyle}">
+        ${Object.entries(BROKERS).map(([id, b]) => {
+          const done = Boolean(state.integrations?.[id]?.configured);
+          return `<button type="button" class="event-card" data-broker-add="${id}" ${done ? "disabled" : ""} style="${done ? disabledStyle : activeStyle}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <strong>eToro portfolio (read-only)</strong>
-            ${etDone ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
+            <strong>${b.card}</strong>
+            ${done ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
           </div>
-          <div class="tx-sub" ${etDone ? "data-no-i18n" : ""}>${etDone ? esc(t("conn.et_already_sub")) : "Sync stock, ETF, and crypto holdings"}</div>
-        </button>
+          <div class="tx-sub" ${done ? "data-no-i18n" : ""}>${done ? esc(t("conn.et_already_sub")) : b.sub}</div>
+        </button>`;
+        }).join("")}
         <button type="button" class="event-card" id="pick-conn-cash" style="${activeStyle}" data-no-i18n>
           <strong>${esc(t("conn.cash_title"))}</strong>
           <div class="tx-sub">${esc(t("conn.cash_sub"))}</div>
@@ -5834,7 +5848,7 @@ function bindEvents() {
         document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
         document.getElementById("pick-conn-csv").onclick = openCsvModal;
         document.getElementById("pick-conn-eb").onclick = startBankLink;
-        if (!etDone) document.getElementById("pick-conn-et").onclick = openEtModal;
+        document.querySelectorAll("[data-broker-add]:not([disabled])").forEach(b => { b.onclick = () => openBrokerModal(b.dataset.brokerAdd); });
       },
     );
   };
@@ -5842,8 +5856,7 @@ function bindEvents() {
   if (btnQuickCsv) btnQuickCsv.onclick = openCsvModal;
   const btnEditEb = document.getElementById("btn-edit-eb");
   if (btnEditEb) btnEditEb.onclick = openEbModal;
-  const btnEditEt = document.getElementById("btn-edit-et");
-  if (btnEditEt) btnEditEt.onclick = openEtModal;
+  document.querySelectorAll("[data-broker-edit]").forEach(b => { b.onclick = () => openBrokerModal(b.dataset.brokerEdit); });
 
   /* MCP server (external AI access) controls */
   const btnMcpToggle = document.getElementById("btn-mcp-toggle");
@@ -6512,13 +6525,15 @@ function bindEvents() {
       toast("eToro credentials encrypted & saved"); await loadAll();
     } catch (err) { toast(err.message); }
   };
-  const etsync = document.getElementById("et-sync-btn");
-  if (etsync) etsync.onclick = async () => {
-    try {
-      const res = await api("/api/integrations/etoro/sync", { method: "POST" });
-      toast(`Synced ${res.position_count} eToro positions`); await loadAll();
-    } catch (err) { toast(err.message); }
-  };
+  document.querySelectorAll("[data-broker-sync]").forEach(btn => {
+    btn.onclick = async () => {
+      const provider = btn.dataset.brokerSync;
+      try {
+        const res = await api(`/api/integrations/${provider}/sync`, { method: "POST" });
+        toast(t("broker.synced", { name: BROKERS[provider].name, n: res.position_count })); await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
 
   /* CSV */
   const cf = document.getElementById("csv-file");

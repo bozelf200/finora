@@ -24,7 +24,7 @@ test("the page leads with a Link bank button whatever the setup state", () => {
 });
 
 test("the bank option in Add connection stays enabled and opens the bank picker once configured", () => {
-  const dialog = app.slice(app.indexOf('id="pick-conn-eb"'), app.indexOf('id="pick-conn-et"'));
+  const dialog = app.slice(app.indexOf('id="pick-conn-eb"'), app.indexOf('data-broker-add='));
   assert.doesNotMatch(dialog, /disabled/);
   assert.match(app, /getElementById\("pick-conn-eb"\)\.onclick = startBankLink/);
   assert.match(app, /const startBankLink = \(\) => \(state\.integrations\?\.enable_banking\?\.configured \? openEbLinkWizard : openEbModal\)\(\)/);

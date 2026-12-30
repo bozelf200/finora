@@ -1514,6 +1514,7 @@ async fn key_page_links_are_fixed_official_urls_with_local_qr() {
     }));
     for (provider, url) in [
         ("etoro", Some("https://www.etoro.com/settings/trade")),
+        ("trading212", Some("https://app.trading212.com/")),
         ("enablebanking", Some("https://enablebanking.com/cp/applications")),
         ("unknown", None),
     ] {
@@ -1960,4 +1961,94 @@ async fn fixed_costs_are_suggested_and_managed_by_the_user() {
     ] {
         assert_eq!(send(&app, "POST", "/api/fixed-costs", bad).await.0, 400);
     }
+}
+
+// FIN-019: Trading 212 works like eToro: verified keys import the holdings right away.
+#[tokio::test]
+async fn trading212_keys_import_holdings_in_account_currency() {
+    use axum::{extract::Path, http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static METADATA_DOWN: AtomicBool = AtomicBool::new(false);
+    static POSITIONS_DOWN: AtomicBool = AtomicBool::new(false);
+
+    let fake = Router::new().route(
+        "/api/v0/equity/*path",
+        get(|Path(path): Path<String>, headers: HeaderMap| async move {
+            // Basic base64("key:secret")
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Basic a2V5OnNlY3JldA==") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            if path == "metadata/instruments" {
+                if METADATA_DOWN.load(Ordering::SeqCst) {
+                    return StatusCode::TOO_MANY_REQUESTS.into_response();
+                }
+                return Json(json!([
+                    { "ticker": "AAPL_US_EQ", "type": "STOCK" }, { "ticker": "VWCEd_EQ", "type": "ETF" }, { "ticker": "VODl_EQ", "type": "STOCK" }
+                ])).into_response();
+            }
+            if POSITIONS_DOWN.load(Ordering::SeqCst) {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let pos = |ticker: &str, name: &str, cur: &str, qty: f64, price: f64, cost: f64, value: f64| json!({
+                "instrument": { "ticker": ticker, "name": name, "currency": cur }, "quantity": qty, "currentPrice": price, "averagePricePaid": price,
+                "walletImpact": { "currency": "EUR", "totalCost": cost, "currentValue": value }
+            });
+            Json(json!([
+                pos("AAPL_US_EQ", "Apple", "USD", 2.0, 250.0, 300.0, 400.0),
+                pos("VWCEd_EQ", "Vanguard FTSE All-World", "EUR", 4.0, 125.0, 440.0, 500.0),
+                pos("VODl_EQ", "Vodafone", "GBX", 100.0, 80.0, 90.0, 95.0), // quoted in pence
+            ])).into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::env::set_var("TRADING212_API_URL", format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("t212.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    conn.execute("INSERT INTO portfolio_positions(symbol, name, account_name, quantity) VALUES ('TSLA', 'Tesla', 'eToro', 1)", []).unwrap();
+    conn.execute("INSERT INTO asset_classes(name) VALUES ('ETF')", []).unwrap(); // only classes the user has are used
+    let app = test_app(&db_path);
+
+    // Wrong keys are never saved.
+    let (s, v) = send(&app, "PUT", "/api/credentials/trading212", json!({ "public_key": "key", "secret_key": "wrong", "environment": "real" })).await;
+    assert_eq!(s, 400);
+    assert!(v.to_string().contains("rejected the keys"), "{v}");
+    let (_, v) = send(&app, "GET", "/api/integrations/status", json!(null)).await;
+    assert_eq!(v["trading212"]["configured"], false);
+
+    let keys = json!({ "public_key": "key", "secret_key": "secret", "environment": "real", "auto_sync": true });
+    let (s, v) = send(&app, "PUT", "/api/credentials/trading212", keys).await;
+    assert_eq!((s, v["sync"]["position_count"].as_i64(), v["sync"]["fx_missing"].as_bool()), (200, Some(3), Some(false)), "{v}");
+    let (_, v) = send(&app, "GET", "/api/integrations/status", json!(null)).await;
+    assert_eq!(v["trading212"]["configured"], true);
+    assert_eq!(v["settings"]["trading212"]["auto_sync_enabled"], true);
+    assert_eq!(v["etoro"]["configured"], false);
+
+    let rows = || -> Vec<(String, String, f64, f64, String)> {
+        conn.prepare("SELECT symbol, asset_class, ROUND(quantity * avg_cost, 2), ROUND(quantity * current_price, 2), currency FROM portfolio_positions WHERE account_name = 'Trading 212' ORDER BY symbol")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let row = |s: &str, c: &str, cost: f64, value: f64| (s.to_string(), c.to_string(), cost, value, "EUR".to_string());
+    let expected = vec![row("AAPL", "Stock", 300.0, 400.0), row("VOD", "Stock", 90.0, 95.0), row("VWCE", "ETF", 440.0, 500.0)];
+    assert_eq!(rows(), expected);
+
+    // Without instrument details an ETF stays an ETF, and syncing again adds nothing twice.
+    METADATA_DOWN.store(true, Ordering::SeqCst);
+    assert_eq!(send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await.0, 200);
+    assert_eq!(rows(), expected);
+
+    // A failed refresh keeps the holdings, and eToro is never touched.
+    POSITIONS_DOWN.store(true, Ordering::SeqCst);
+    assert_eq!(send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await.0, 400);
+    assert_eq!(rows(), expected);
+    let etoro: i64 = conn.query_row("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'", [], |r| r.get(0)).unwrap();
+    assert_eq!(etoro, 1);
 }

@@ -1,7 +1,7 @@
 use crate::db::{open_connection, open_vault_connection};
 use crate::integrations::{
-    eb_fetch_balances, eb_fetch_transactions, fetch_etoro_portfolio, load_enable_banking_creds,
-    load_etoro_creds, replace_etoro_positions, store_eb_balance, store_eb_transactions,
+    eb_fetch_balances, eb_fetch_transactions, fetch_broker_positions, load_broker_creds, load_enable_banking_creds,
+    replace_broker_positions, store_eb_balance, store_eb_transactions, BROKERS,
 };
 use crate::routes::AppState;
 use crate::vault::{keyring_to_dek_hex, load_vault_meta, unwrap_user_dek};
@@ -16,6 +16,7 @@ pub fn seed_default_integration_settings(conn: &Connection) {
         ("ecb_fx", 1, 1440, 0),
         ("enablebanking", 0, 1440, 90),
         ("etoro", 0, 1440, 0),
+        ("trading212", 0, 1440, 0),
     ] {
         let _ = conn.execute(
             "INSERT OR IGNORE INTO integration_settings(provider, auto_sync_enabled, interval_minutes, lookback_days)
@@ -116,15 +117,15 @@ fn open_scheduler_vault(state: &Arc<AppState>) -> Option<(rusqlite::Connection, 
     None
 }
 
-/// Runs a single scheduler tick checking ECB FX, Enable Banking, and eToro independently.
+/// Runs a single scheduler tick checking ECB FX, Enable Banking, and the brokers independently.
 pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
-    let (ecb_due, eb_due, et_due) = match open_scheduler_vault(state) {
+    let (ecb_due, eb_due, brokers_due) = match open_scheduler_vault(state) {
         Some((conn, _)) => {
             seed_default_integration_settings(&conn);
             (
                 is_due(&conn, "ecb_fx"),
                 is_due(&conn, "enablebanking"),
-                is_due(&conn, "etoro"),
+                BROKERS.map(|(provider, name)| (provider, name, is_due(&conn, provider).is_some())),
             )
         }
         None => return,
@@ -180,20 +181,23 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
         }
     }
 
-    if et_due.is_some() {
+    for (provider, name, due) in brokers_due {
+        if !due {
+            continue;
+        }
         let creds = open_scheduler_vault(state).and_then(|(conn, kr)| {
-            load_etoro_creds(&conn, &kr)
-                .or_else(|_| load_etoro_creds(&conn, &state.keyring))
+            load_broker_creds(&conn, &kr, provider)
+                .or_else(|_| load_broker_creds(&conn, &state.keyring, provider))
                 .ok()
         });
         if let Some(creds) = creds {
-            match fetch_etoro_portfolio(&creds).await {
+            match fetch_broker_positions(&creds).await {
                 Ok(pos) => {
                     if let Some((conn, _)) = open_scheduler_vault(state) {
-                        let _ = replace_etoro_positions(&conn, &pos);
+                        let _ = replace_broker_positions(&conn, provider, &pos);
                     }
                 }
-                Err(e) => eprintln!("[scheduler] eToro failed: {}", e.message),
+                Err(e) => eprintln!("[scheduler] {name} failed: {}", e.message),
             }
         }
     }
