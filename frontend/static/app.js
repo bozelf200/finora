@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.59";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.59";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.60";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.60";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -187,24 +187,26 @@ const PAGE_META = {
 };
 
 const CAPABILITIES = [
-  ["Rust + Axum backend (high concurrency)", "settings"],
-  ["AES-256-GCM + AAD credential encryption", "settings"],
-  ["X25519 public-key & Argon2id .fosbak backups", "settings"],
-  ["Zero hardcoded personal/regional rules", "categorySettings"],
-  ["Multi-chart spending & cashflow analytics", "analytics"],
-  ["Category CRUD & live budget sync", "categorySettings"],
-  ["Merchant & regex rules with hit preview", "categorySettings"],
-  ["Split transactions (atomic sum check)", "transactions"],
-  ["Generic transfer & refund matching", "review"],
-  ["Trips & events (allows pre-trip bookings)", "travel"],
-  ["Percentage-tolerance recurring floor", "subscriptions"],
-  ["Holdings CRUD (ETF / Stock / Crypto)", "holdings"],
-  ["Liabilities & debt below €0 axis", "wealthAccounts"],
-  ["Target allocation & rebalancing drift", "wealth"],
-  ["Multi-asset stacked wealth chart", "wealth"],
-  ["ECB daily FX sync & manual overrides", "wealthAccounts"],
-  ["FIFO yearly tax summary foundation", "taxStatements"],
-  ["CSV preview & SHA-256 deduplicated import", "accounts"],
+  ["cap.item.1", "settings"],
+  ["cap.item.2", "settings"],
+  ["cap.item.3", "settings"],
+  ["cap.item.4", "categorySettings"],
+  ["cap.item.5", "analytics"],
+  ["cap.item.6", "categorySettings"],
+  ["cap.item.7", "categorySettings"],
+  ["cap.item.8", "transactions"],
+  ["cap.item.9", "review"],
+  ["cap.item.10", "travel"],
+  ["cap.item.11", "subscriptions"],
+  ["cap.item.12", "investments"],
+  ["cap.item.13", "wealthAccounts"],
+  ["cap.item.14", "wealth"],
+  ["cap.item.15", "wealth"],
+  ["cap.item.16", "wealthAccounts"],
+  ["cap.item.17", "taxStatements"],
+  ["cap.item.18", "accounts"],
+  ["cap.item.19", "devices"],
+  ["cap.item.20", "mcpSettings"],
 ];
 
 function workspaceOf(p) {
@@ -1363,18 +1365,24 @@ function closeDrawers() {
 }
 
 function openFeatures() {
-  const avail = CAPABILITIES.map(([name, target]) => `<li><span>${esc(name)}</span><button class="text-link" data-cap-jump="${target}" type="button">Open →</button></li>`).join("");
-  document.getElementById("cap-content").innerHTML = `
-    <div><strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Implemented (${CAPABILITIES.length})</strong><ul class="cap-list">${avail}</ul></div>
+  const titleEl = document.getElementById("features-title");
+  if (titleEl) titleEl.textContent = t("cap.title");
+  const subEl = document.querySelector("#features-dialog .drawer-head p");
+  if (subEl) subEl.textContent = t("cap.sub");
+  const avail = CAPABILITIES.map(([key, target]) => `<li><span>${esc(t(key))}</span><button class="text-link" data-cap-jump="${target}" type="button">${esc(t("cap.open"))}</button></li>`).join("");
+  const capEl = document.getElementById("cap-content");
+  capEl.setAttribute("data-no-i18n", "");
+  capEl.innerHTML = `
+    <div><strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">${esc(t("cap.implemented", { n: CAPABILITIES.length }))}</strong><ul class="cap-list">${avail}</ul></div>
     <div>
-      <strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Security guarantees</strong>
+      <strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">${esc(t("cap.sec_title"))}</strong>
       <div class="banner u-mt-8">
-        <div><strong>Cipher:</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
-        <div><strong>Key FP:</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
-        <div><strong>Special rules:</strong> Disabled (100% user-defined)</div>
-        <div><strong>External AI access:</strong> Local MCP server (off by default, Bearer token)</div>
+        <div><strong>${esc(t("cap.cipher"))}</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
+        <div><strong>${esc(t("cap.key_fp"))}</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
+        <div><strong>${esc(t("cap.special_rules"))}</strong> ${esc(t("cap.special_rules_val"))}</div>
+        <div><strong>${esc(t("cap.mcp_label"))}</strong> ${esc(t("cap.mcp_val"))}</div>
       </div>
-      <div class="banner warn">Planned: Automated broker PDF/Flex importers (IBKR, DEGIRO, Trade Republic) &amp; multi-user auth.</div>
+      <div class="banner warn">${esc(t("cap.planned"))}</div>
     </div>`;
   document.querySelectorAll("[data-cap-jump]").forEach(b => {
     b.onclick = () => {
@@ -5615,8 +5623,16 @@ function bindEvents() {
               verify: true,
             }),
           });
+          submitBtn.textContent = t("etoro.syncing");
+          let syncMsg = res.detail || "eToro verified & saved";
+          try {
+            const syncRes = await api("/api/integrations/etoro/sync", { method: "POST" });
+            syncMsg = t("etoro.connected_synced", { n: Number(syncRes?.position_count ?? 0) });
+          } catch (syncErr) {
+            syncMsg = t("etoro.saved_sync_failed", { err: syncErr?.message || String(syncErr) });
+          }
           closeActionDialog();
-          toast(res.detail || "eToro verified & saved");
+          toast(syncMsg);
           await loadAll();
         } catch (err) {
           errEl.textContent = err.message || "Connection verification failed";
@@ -6377,7 +6393,13 @@ function bindEvents() {
     e.preventDefault();
     try {
       await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: etf.elements.env.value, public_key: etf.elements.pub.value || null, secret_key: etf.elements.sec.value || null }) });
-      toast("eToro credentials encrypted & saved"); await loadAll();
+      try {
+        const syncRes = await api("/api/integrations/etoro/sync", { method: "POST" });
+        toast(t("etoro.connected_synced", { n: Number(syncRes?.position_count ?? 0) }));
+      } catch (syncErr) {
+        toast(t("etoro.saved_sync_failed", { err: syncErr?.message || String(syncErr) }));
+      }
+      await loadAll();
     } catch (err) { toast(err.message); }
   };
   const etsync = document.getElementById("et-sync-btn");
