@@ -1,5 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
 import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.58";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.58";
 import { bootMobileStandalone } from "./mobile.js?v=2.26.58";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
@@ -147,6 +148,7 @@ const state = {
   csvFilename: "",
   lastBackupEnvelope: null,
   patternPreviewCount: null,
+  mcpDraft: {},
 };
 
 const WORKSPACE_TABS = {
@@ -1799,10 +1801,7 @@ function renderChrome() {
         ${id === "review" && uncat ? `<span class="ws-count">${uncat}</span>` : ""}
         ${id === "holdings" && state.wealth ? `<span class="ws-count blue">${state.wealth.positions.length}</span>` : ""}
       </button>`).join("")}</nav>`;
-    const activeTab = tabsEl.querySelector(".ws-tab.active");
-    if (activeTab && typeof activeTab.scrollIntoView === "function") {
-      activeTab.scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
-    }
+    centerTab(tabsEl.querySelector(".ws-tabs"));
   } else {
     tabsEl.innerHTML = "";
   }
@@ -3271,6 +3270,13 @@ function renderCategorySettings() {
   `;
 }
 
+// Tools added by a newer backend fall back to its own English text.
+function mcpToolText(tool, suffix) {
+  const key = `mcp.tool.${tool.name}${suffix}`;
+  const text = t(key);
+  return text === key ? (suffix ? tool.description : tool.name) : text;
+}
+
 function renderMcpSettings() {
   const m = state.mcpStatus || {};
   if (state.mcpBlockedRemote || m.is_lan_listener) {
@@ -3419,17 +3425,23 @@ function renderMcpSettings() {
           <div class="list-row" style="gap:12px;align-items:center;flex-wrap:wrap">
             <div style="flex:1;min-width:220px">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <strong><code>${esc(t_item.name)}</code></strong>
+                <strong data-no-i18n>${esc(mcpToolText(t_item, ""))}</strong>
+                <code class="tx-sub">${esc(t_item.name)}</code>
                 ${t_item.always_on ? `<span class="tag ok" data-no-i18n>${esc(t("mcp.always_on"))}</span>` : ""}
               </div>
-              <div class="tx-sub">${esc(t_item.description)}</div>
+              <div class="tx-sub" data-no-i18n>${esc(mcpToolText(t_item, ".desc"))}</div>
             </div>
             <label class="switch" style="flex:0 0 auto;margin:0;${t_item.always_on ? "opacity:0.55;cursor:not-allowed" : "cursor:pointer"}" data-no-i18n>
-              <input type="checkbox" ${t_item.active ? "checked" : ""} ${t_item.always_on ? "disabled" : `data-mcp-tool-toggle="${esc(t_item.name)}"`}>
-              <span class="tx-sub">${t_item.active ? esc(t("mcp.tool_on")) : esc(t("mcp.tool_off"))}</span>
+              <input type="checkbox" ${isToolOn(state.mcpDraft, t_item) ? "checked" : ""} ${t_item.always_on ? "disabled" : `data-mcp-tool-toggle="${esc(t_item.name)}"`}>
+              <span class="tx-sub">${isToolOn(state.mcpDraft, t_item) ? esc(t("mcp.tool_on")) : esc(t("mcp.tool_off"))}</span>
             </label>
           </div>
         `).join("")}
+        <div class="save-bar" id="mcp-save-bar" data-no-i18n ${changedTools(state.mcpDraft, tools).length ? "" : "hidden"}>
+          <span id="mcp-save-count" role="status">${esc(t("mcp.unsaved", { n: changedTools(state.mcpDraft, tools).length }))}</span>
+          <button class="ctl ghost" type="button" id="btn-mcp-discard-tools">${esc(t("mcp.discard"))}</button>
+          <button class="ctl primary" type="button" id="btn-mcp-save-tools">${esc(t("mcp.save"))}</button>
+        </div>
       </div>
     </div>
   `;
@@ -5693,30 +5705,40 @@ function bindEvents() {
     } catch (err) { toast(err.message); }
   };
   document.querySelectorAll("[data-mcp-tool-toggle]").forEach(cb => {
-    cb.onchange = async () => {
-      const enabledSet = new Set(
-        (state.mcpStatus?.tools || [])
-          .filter(it => !it.always_on && it.active)
-          .map(it => it.name),
-      );
-      const name = cb.dataset.mcpToolToggle;
-      if (cb.checked) enabledSet.add(name);
-      else enabledSet.delete(name);
-      try {
-        const res = await api("/api/mcp/settings", {
-          method: "PUT",
-          body: JSON.stringify({
-            enabled: Boolean(state.mcpStatus?.enabled),
-            port: Number(state.mcpStatus?.port || 17422),
-            enabled_tools: Array.from(enabledSet),
-          }),
-        });
-        state.mcpStatus = res;
-        toast(`${name}: ${cb.checked ? t("mcp.tool_on") : t("mcp.tool_off")}`);
-        render();
-      } catch (err) { toast(err.message); render(); }
+    cb.onchange = () => {
+      const tools = state.mcpStatus?.tools || [];
+      state.mcpDraft = stageTool(state.mcpDraft, tools, cb.dataset.mcpToolToggle, cb.checked);
+      cb.nextElementSibling.textContent = t(cb.checked ? "mcp.tool_on" : "mcp.tool_off");
+      const n = changedTools(state.mcpDraft, tools).length;
+      document.getElementById("mcp-save-bar").hidden = !n;
+      document.getElementById("mcp-save-count").textContent = t("mcp.unsaved", { n });
     };
   });
+  const btnMcpSave = document.getElementById("btn-mcp-save-tools");
+  if (btnMcpSave) btnMcpSave.onclick = async () => {
+    btnMcpSave.disabled = true;
+    try {
+      state.mcpStatus = await api("/api/mcp/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: Boolean(state.mcpStatus?.enabled),
+          port: Number(state.mcpStatus?.port || 17422),
+          enabled_tools: enabledToolsForSave(state.mcpDraft, state.mcpStatus?.tools || []),
+        }),
+      });
+      state.mcpDraft = {};
+      toast(t("mcp.saved"));
+      render();
+    } catch (err) {
+      btnMcpSave.disabled = false;
+      toast(err.message);
+    }
+  };
+  const btnMcpDiscard = document.getElementById("btn-mcp-discard-tools");
+  if (btnMcpDiscard) btnMcpDiscard.onclick = () => {
+    state.mcpDraft = {};
+    render();
+  };
 
   const btnMcpRefreshExt = document.getElementById("btn-mcp-refresh-ext");
   if (btnMcpRefreshExt) btnMcpRefreshExt.onclick = async () => {
@@ -6737,6 +6759,7 @@ function bindEvents() {
   };
   const btnLogout = document.getElementById("btn-logout");
   if (btnLogout) btnLogout.onclick = async () => {
+    state.mcpDraft = {};
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
     setSessionToken("");
     toast("Signed out");

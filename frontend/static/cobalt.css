@@ -807,6 +807,7 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   .nav-btn { padding: 7px 10px; font-size: 13px; white-space: nowrap; min-height: 36px; flex-shrink: 0; }
   .overview-grid, .grid-2, .grid-3, .grid-4, .events-layout, .cap-cols { grid-template-columns: 1fr; }
   .content { padding: 16px 14px calc(76px + env(safe-area-inset-bottom)); }
+  .save-bar { bottom: calc(76px + env(safe-area-inset-bottom)); }
 }
 
 @media (max-width: 640px) {
@@ -1224,6 +1225,22 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 .settings-head p {
   margin: 0;
 }
+.save-bar {
+  position: sticky;
+  bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--card);
+  box-shadow: 0 6px 20px rgba(15, 28, 46, 0.14);
+  font-size: 13px;
+}
+.save-bar[hidden] { display: none; }
+.save-bar > span { flex: 1; }
 .settings-tip {
   background: var(--surface);
   border-radius: var(--radius-lg);
