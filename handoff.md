@@ -17,3 +17,10 @@ upstream 的 remote 改为 bozelf200/finora，补全历史，从 3e165b4 切到 
 下一步：用户登录后查看工资分配、现金页和固定款项。
 FIN-019 连接 Trading 212（分支 feature/finora-trading212，本地，未推送）：与 eToro 共用连接、保存、每日更新和手动同步代码。成本与现值直接用接口的账户货币金额，股票代码由 ticker 缩短；ETF 类型来自 metadata，读不到时保留原分类。不含账户现金，只支持 Invest 和 Stocks ISA（官方限制）。先红后绿，前端 43 项、Rust 38 项通过（基线 41 与 36），并用假接口在界面中检查连接、错误密钥、导入和同步。未用真实密钥测试。用户同意后已部署（04e6cbf）：Finora.app 已替换并启动，verify-finora.sh 通过，旧版在废纸篓。启动时曾因系统弹窗短暂无响应，随后恢复。
 开放项：FIN-002，FIN-009 至 FIN-016。
+
+## 2026-12-31
+分支 feature/finora-brokers（基于 6e385f7，本地，未推送，未部署）。6a35a92 FIN-020 OKX（欧洲站，合计交易、资金和赚币账户，Passphrase 存入已有的加密列 private_key_pem）；3b5e27a FIN-021 Bitvavo；fe6503a FIN-022 DEGIRO 与 BUX 文件导入（先预览，重复导入为替换，不确定就拒绝）；另有一个提交修正未知成本的显示和表格列距。
+规则：avg_cost 为 0 表示买入价未知，盈亏显示为“–”，合计按不赚不亏计算；首次同步交易所时自动建“Crypto”类别，用户删除后不再重建；交易所里的法币现金不导入。
+验证：均先红后绿，前端 49 项、Rust 41 项通过（基线 43 与 38），桌面壳 cargo check 通过；用本机假接口和自编 CSV 在浏览器走通连接、报错、导入。未用真实密钥或真实导出文件测试。
+新登记 FIN-023 Interactive Brokers、FIN-024 Trade Republic，格式未核实，未开发。
+开放项：FIN-002，FIN-009 至 FIN-016，FIN-023，FIN-024。下一步：用户同意后合并、打包并替换。
