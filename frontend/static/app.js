@@ -181,7 +181,7 @@ const PAGE_META = {
   receivables: ["Wealth", "Money lent to others — tracked separately outside gross assets & net worth"],
   taxStatements: ["Wealth", "FIFO realized gains, dividends, withholding tax & year-end snapshot"],
   general: ["Settings", "Currency, monthly cycle, and everyday preferences"],
-  accounts: ["Settings", "Connect banks, brokers, or import CSV statements"],
+  accounts: ["Accounts & connections", "Connect banks, brokers, or import CSV statements"],
   categorySettings: ["Settings", "Organize categories and automatic labeling rules"],
   mcpSettings: ["Settings", "Local MCP server for external AI tools"],
   devices: ["Settings", "Connect your phone or tablet to sync with this computer"],
@@ -214,6 +214,7 @@ function workspaceOf(p) {
   if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"].includes(p)) return "wealth";
   if (p === "investments" && window.innerWidth <= 640) return "wealth";
+  if (p === "accounts" && window.innerWidth > 640) return null; // own main-menu item; phones keep it under Settings
   if (["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"].includes(p)) return "settings";
   return null;
 }
@@ -1626,6 +1627,7 @@ function renderChrome() {
     budget: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 14h5"/></svg>`,
     wealth: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-5 4 4 7-7"/><path d="M16 8h4v4"/></svg>`,
     investments: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 18v-5M10 18V8M15 18v-7M20 18V5"/></svg>`,
+    accounts: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 4l9 5.5M4.5 20h15M6 10v7M10 10v7M14 10v7M18 10v7"/></svg>`,
     general: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   };
   const navItems = [
@@ -1634,7 +1636,8 @@ function renderChrome() {
     { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: t("nav.plan") },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"], label: t("nav.wealth") },
     { id: "investments", match: ["investments"], label: t("nav.investments") },
-    { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
+    { id: "accounts", match: ["accounts"], label: t("nav.accounts"), badge: (state.pendingBankAccounts?.pending || []).length || "" },
+    { id: "general", match: ["general", ...(window.innerWidth <= 640 ? ["accounts"] : []), "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
   ];
 
   const todos = computeTodos();
@@ -1701,7 +1704,7 @@ function renderChrome() {
   `;
 
   const [h1Raw, sub] = PAGE_META[state.page];
-  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Investments: "nav.investments", Settings: "nav.settings" };
+  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Investments: "nav.investments", Settings: "nav.settings", "Accounts & connections": "nav.accounts" };
   const h1 = h1Map[h1Raw] ? t(h1Map[h1Raw]) : h1Raw;
   const isSettingsPage = ws === "settings";
   const showFilters = ["dashboard", "transactions", "review", "analytics", "budget", "subscriptions"].includes(state.page);
@@ -1797,7 +1800,7 @@ function renderChrome() {
   if (ws) {
     const mobileTabs = (ws === "wealth" && window.innerWidth <= 640)
       ? [...WORKSPACE_TABS[ws].slice(0, 1), ["investments", t("nav.investments")], ...WORKSPACE_TABS[ws].slice(1)]
-      : WORKSPACE_TABS[ws];
+      : WORKSPACE_TABS[ws].filter(([id]) => id !== "accounts" || window.innerWidth <= 640);
     tabsEl.innerHTML = `<nav class="ws-tabs">${mobileTabs.map(([id, lbl]) => `
       <button type="button" class="ws-tab ${state.page === id ? "active" : ""}" data-nav="${id}">
         ${id === "investments" ? esc(t("nav.investments")) : (t(`tab.${id === "wealth" ? "overview" : id}`) !== `tab.${id === "wealth" ? "overview" : id}` ? t(`tab.${id === "wealth" ? "overview" : id}`) : lbl)}
@@ -3128,7 +3131,10 @@ function renderAccounts() {
             <h2>Connected services</h2>
             <p class="tx-sub">Add a bank, broker, or import a CSV statement whenever you need one.</p>
           </div>
-          <button class="ctl sm primary" type="button" id="btn-add-connection">+ Add connection</button>
+          <div class="u-row-wrap">
+            <button class="ctl primary" type="button" id="btn-link-bank">Link bank account</button>
+            <button class="ctl" type="button" id="btn-add-connection">+ Add connection</button>
+          </div>
         </div>
 
         ${activeConns.length ? activeConns.map(c => `<div class="list-row" style="gap:10px;flex-wrap:wrap">
@@ -3137,13 +3143,13 @@ function renderAccounts() {
             <div class="tx-sub">${esc(c.sub)}</div>
           </div>
           <div class="u-row-wrap">
-            ${c.id === "eb" ? `<button class="ctl sm" id="eb-find-btn" type="button">Link bank</button><button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
+            ${c.id === "eb" ? `<button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
             ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
           </div>
         </div>`).join("") : `
           <div class="guide-box">
             <strong>No bank or broker linked yet</strong>
-            <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Add connection</strong> to connect your bank with Enable Banking or link your eToro portfolio.</p>
+            <p class="tx-sub" style="margin:3px 0 0">Start with <strong>Link bank account</strong>. For eToro, cash, or a CSV file, use <strong>+ Add connection</strong>.</p>
           </div>
         `}
       </div>
@@ -5529,7 +5535,9 @@ function bindEvents() {
           });
           closeActionDialog();
           toast(res.detail || "Enable Banking verified & saved");
+          const firstSetup = !state.integrations?.enable_banking?.configured;
           await loadAll();
+          if (firstSetup) startBankLink();
         } catch (err) {
           errEl.textContent = err.message || "Connection verification failed";
         } finally {
@@ -5638,6 +5646,10 @@ function bindEvents() {
       };
     });
   };
+  // Bank keys come first; once they are saved the same button goes straight to choosing a bank.
+  const startBankLink = () => (state.integrations?.enable_banking?.configured ? openEbLinkWizard : openEbModal)();
+  const btnLinkBank = document.getElementById("btn-link-bank");
+  if (btnLinkBank) btnLinkBank.onclick = startBankLink;
   const btnAddConn = document.getElementById("btn-add-connection");
   if (btnAddConn) btnAddConn.onclick = () => {
     const ebDone = Boolean(state.integrations?.enable_banking?.configured);
@@ -5648,7 +5660,7 @@ function bindEvents() {
       "Add a connection",
       "Choose how you want to bring transactions or holdings into Finora",
       `<div class="stack u-gap-10">
-        <button type="button" class="event-card" id="pick-conn-eb" ${ebDone ? "disabled" : ""} style="${ebDone ? disabledStyle : activeStyle}">
+        <button type="button" class="event-card" id="pick-conn-eb" style="${activeStyle}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <strong>Bank sync (Enable Banking)</strong>
             ${ebDone ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
@@ -5674,7 +5686,7 @@ function bindEvents() {
       () => {
         document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
         document.getElementById("pick-conn-csv").onclick = openCsvModal;
-        if (!ebDone) document.getElementById("pick-conn-eb").onclick = openEbModal;
+        document.getElementById("pick-conn-eb").onclick = startBankLink;
         if (!etDone) document.getElementById("pick-conn-et").onclick = openEtModal;
       },
     );
@@ -6282,8 +6294,6 @@ function bindEvents() {
     };
     renderWiz();
   };
-  const ebfind = document.getElementById("eb-find-btn");
-  if (ebfind) ebfind.onclick = openEbLinkWizard;
   const ebPaste = document.getElementById("eb-paste-code-btn");
   if (ebPaste) ebPaste.onclick = openEbPasteModal;
   const ebdf = document.getElementById("eb-date-from");

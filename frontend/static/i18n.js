@@ -145,7 +145,7 @@ const DICT = {
     "enc.mig_backup": "Temporary safety backup saved as",
     "enc.mig_done_btn": "I saved my key — Done",
     "conn.already_badge": "Connected",
-    "conn.eb_already_sub": "Already configured — use Link bank or Edit on the row above",
+    "conn.eb_already_sub": "Already configured — choose a bank to link",
     "conn.et_already_sub": "Already configured — use Sync or Edit on the row above",
     "conn.your_accounts": "Your accounts ({n})",
     "conn.your_accounts_sub": "Rename, sync, or archive accounts you no longer use.",
@@ -748,6 +748,7 @@ const DICT = {
     "mcp.tool.import_external_assets.desc": "Adds cash, holdings, or debts to the separate external list, with an optional preview (up to 100 items).",
     "mcp.tool.clear_external_assets": "Clear external assets",
     "mcp.tool.clear_external_assets.desc": "Deletes entries from the external list, optionally by source or account.",
+    "nav.accounts": "Accounts & connections",
   },
   zh: {
     "nav.overview": "总览",
@@ -850,7 +851,7 @@ const DICT = {
     "enc.mig_backup": "临时安全备份文件",
     "enc.mig_done_btn": "我已保存密钥，完成",
     "conn.already_badge": "已连接",
-    "conn.eb_already_sub": "已配置 — 如需绑定更多银行或修改凭据，请在上方卡片点「绑定银行」或「编辑」",
+    "conn.eb_already_sub": "密钥已配置 — 点击选择要连接的银行",
     "conn.et_already_sub": "已配置 — 如需同步或修改凭据，请在上方卡片点「同步」或「编辑」",
     "conn.your_accounts": "你的账户（{n}）",
     "conn.your_accounts_sub": "重命名、同步或归档不再使用的账户。",
@@ -1453,6 +1454,7 @@ const DICT = {
     "mcp.tool.import_external_assets.desc": "把现金、持仓或负债加入单独的外部清单，可先预览（最多 100 项）。",
     "mcp.tool.clear_external_assets": "清除外部资产",
     "mcp.tool.clear_external_assets.desc": "从外部清单删除记录，可按来源或账户筛选。",
+    "nav.accounts": "账户与连接",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -1555,7 +1557,7 @@ const DICT = {
     "enc.mig_backup": "Tijdelijke veiligheidsback-up",
     "enc.mig_done_btn": "Ik heb mijn sleutel opgeslagen — Klaar",
     "conn.already_badge": "Verbonden",
-    "conn.eb_already_sub": "Al geconfigureerd — gebruik Bank koppelen of Bewerken hierboven",
+    "conn.eb_already_sub": "Al ingesteld — kies een bank om te koppelen",
     "conn.et_already_sub": "Al geconfigureerd — gebruik Synchroniseren of Bewerken hierboven",
     "conn.your_accounts": "Jouw rekeningen ({n})",
     "conn.your_accounts_sub": "Hernoem, synchroniseer of archiveer rekeningen die je niet meer gebruikt.",
@@ -2158,6 +2160,7 @@ const DICT = {
     "mcp.tool.import_external_assets.desc": "Voegt contanten, posities of schulden toe aan de aparte externe lijst, met optionele voorvertoning (maximaal 100 items).",
     "mcp.tool.clear_external_assets": "Externe bezittingen wissen",
     "mcp.tool.clear_external_assets.desc": "Verwijdert items uit de externe lijst, eventueel per bron of rekening.",
+    "nav.accounts": "Rekeningen & koppelingen",
   },
 };
 
@@ -3453,6 +3456,12 @@ const UI_PHRASES = {
     "{0} categories": "{0} 个分类",
     "{0} refunded": "已退款 {0}",
     "{0}% of total": "占总计 {0}%",
+    "Link bank account": "连接银行账户",
+    "Start with": "从",
+    ". For eToro, cash, or a CSV file, use": "开始。eToro、现金或 CSV 文件请点",
+    "Accounts & connections": "账户与连接",
+    "Verified with Enable Banking ({0} NL banks reachable)": "Enable Banking 已验证（可连接 {0} 家荷兰银行）",
+    "Verified with eToro ({0} position(s) readable)": "eToro 已验证（可读取 {0} 个持仓）",
   },
   nl: {
     // Page subtitles
@@ -4655,6 +4664,12 @@ const UI_PHRASES = {
     "{0} categories": "{0} categorieën",
     "{0} refunded": "{0} terugbetaald",
     "{0}% of total": "{0}% van totaal",
+    "Link bank account": "Bankrekening koppelen",
+    "Start with": "Begin met",
+    ". For eToro, cash, or a CSV file, use": ". Gebruik voor eToro, contant geld of een CSV-bestand",
+    "Accounts & connections": "Rekeningen & koppelingen",
+    "Verified with Enable Banking ({0} NL banks reachable)": "Enable Banking gecontroleerd ({0} Nederlandse banken bereikbaar)",
+    "Verified with eToro ({0} position(s) readable)": "eToro gecontroleerd ({0} posities leesbaar)",
   },
 };
 
