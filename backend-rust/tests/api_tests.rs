@@ -445,6 +445,9 @@ async fn lan_sync_defaults_auth_gate_and_tls_cert() {
     // Calling again for same IP reuses exact same cert fingerprint
     let tls_id2 = ensure_lan_tls_cert(dir.path(), "192.168.1.42").await.unwrap();
     assert_eq!(tls_id.fingerprint_sha256, tls_id2.fingerprint_sha256);
+    // Must stay stable across Wi-Fi/Ethernet/DHCP IP changes so pinned mobile clients keep working.
+    let tls_id3 = ensure_lan_tls_cert(dir.path(), "192.168.1.99").await.unwrap();
+    assert_eq!(tls_id.fingerprint_sha256, tls_id3.fingerprint_sha256);
 }
 
 #[tokio::test]

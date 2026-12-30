@@ -74,7 +74,7 @@ ruby -ryaml -e '
   info_props["NSCameraUsageDescription"] = "Finora uses the camera to scan desktop pairing QR codes."
   info_props["NSPhotoLibraryUsageDescription"] = "Finora reads QR codes from photos you select for desktop pairing."
   info_props["NSLocalNetworkUsageDescription"] = "Finora connects to your paired desktop over your local Wi-Fi network for encrypted sync."
-  info_props["NSBonjourServices"] = ["_finora._tcp"]
+  info_props["NSBonjourServices"] = ["_financeos._tcp", "_finora._tcp"]
   info_props["NSFaceIDUsageDescription"] = "Finora uses Face ID to lock and protect your financial data."
 
   # Exclude built static libs so xcodegen does not turn libapp.a copies into duplicate resources.
