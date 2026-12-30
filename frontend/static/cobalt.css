@@ -845,6 +845,8 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
   .tabs::-webkit-scrollbar { display: none; }
   .tab { flex-shrink: 0; min-height: 36px; }
 
+  /* The language switch stays in Settings → General on phones */
+  [data-lang-switch] { display: none; }
   /* Compact topbar & remove duplicate inline add CTA */
   .hide-mobile { display: none !important; }
   .topbar { gap: 10px; margin-bottom: 12px; }

@@ -1,5 +1,5 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.58";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.58";
 import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.58";
 import { bootMobileStandalone } from "./mobile.js?v=2.26.58";
 
@@ -341,14 +341,14 @@ async function api(url, opts = {}) {
       if (data.username) state.authStatus.username = data.username;
       showLockScreen("Locked");
     }
-    const err = new Error(data.error || "Sign in required");
+    const err = new Error(data.error ? translateError(data.error) : "Sign in required");
     err.status = 401;
     err.screenLocked = Boolean(data.screen_locked);
     err.vaultLocked = Boolean(data.vault_locked);
     err.kekMode = data.kek_mode || "managed";
     throw err;
   }
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw new Error(data.error ? translateError(data.error) : `Request failed (${res.status})`);
   return data;
 }
 
@@ -538,7 +538,7 @@ function downloadRecoveryKeyTxt(rk, username, fp) {
     ``,
     `If you lose BOTH your login password and this Recovery Key,`,
     `your SQLCipher AES-256 encrypted vault cannot be recovered.`,
-  ].join("\n");
+  ].map(tr).join("\n");
   const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -559,7 +559,7 @@ function downloadRecoveryCodesTxt(codes, username) {
     ``,
     ...codes.map((c, i) => `${i + 1}. ${c}`),
     ``,
-  ].join("\n");
+  ].map(tr).join("\n");
   const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1719,6 +1719,9 @@ function renderChrome() {
   document.getElementById("topbar").innerHTML = `
     <div data-tauri-drag-region="deep"><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
+      <select class="select" data-lang-switch aria-label="${esc(t("settings.lang_label"))}" title="${esc(t("settings.lang_label"))}" data-no-i18n>
+        ${LANG_OPTIONS.map(o => `<option value="${o.id}" ${getLang() === o.id ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+      </select>
       ${Number(state.syncStatus?.pending_conflicts || 0) > 0 ? `<button type="button" class="sync-pill-btn" id="btn-topbar-conflicts" data-no-i18n>● ${esc(t("sync.conflicts_pill", { n: state.syncStatus.pending_conflicts }))}</button>` : ""}
       ${showFilters ? `
         <span class="seg-toggle" role="group" aria-label="Date mode">
@@ -2037,7 +2040,7 @@ function renderReview() {
         <div><strong>${esc(tx.merchant_name)}</strong><div class="tx-sub">${esc(tx.booked_at)} · ${esc(tx.account_name)} · ${fmt(tx.amount, true, tx.currency)}</div></div>
         <div style="display:flex;gap:8px">
           <select class="mini-select" data-quick-cat="${tx.id}">
-            ${state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            ${state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(tr(c.name))}</option>`).join("")}
           </select>
           <button class="ctl sm" data-open-tx="${tx.id}" type="button">Organize</button>
         </div>
@@ -2135,9 +2138,9 @@ function renderTravel() {
               <button class="ctl sm danger" id="ev-delete" type="button">Delete</button>
             </span>
           </h3>
-          <p class="tx-sub" style="margin:0 0 10px">Pre-trip bookings outside date window are fully allowed — marked as <code>outside dates</code> for clarity.</p>
+          <p class="tx-sub" style="margin:0 0 10px">Pre-trip bookings outside date window are fully allowed — marked as <strong>outside dates</strong> for clarity.</p>
           ${txs.length ? txs.map(t => `<div class="list-row trip-tx-row">
-            <label class="switch" style="color:var(--ink)"><input type="checkbox" data-ev-cb="${t.id}" ${t.selected ? "checked" : ""}><span><strong>${esc(t.merchant_name)}</strong> <span class="tx-sub">· ${esc(t.booked_at)}${t.in_trip_dates ? "" : " · outside dates"}</span></span></label>
+            <label class="switch" style="color:var(--ink)"><input type="checkbox" data-ev-cb="${t.id}" ${t.selected ? "checked" : ""}><span><strong>${esc(t.merchant_name)}</strong> <span class="tx-sub">· ${esc(t.booked_at)}${t.in_trip_dates ? "" : ` · ${tr("outside dates")}`}</span></span></label>
             <strong class="num">${fmt(t.amount, true, t.currency)}</strong>
           </div>`).join("") : `<p class="tx-sub">No expenses available to assign.</p>`}
         ` : `<p class="tx-sub">Create a trip on the left to isolate travel spending.</p>`}
@@ -2196,8 +2199,8 @@ function renderStackedSvg(history) {
     ["crypto", "Crypto", "crypto_total", "var(--crypto)"],
   ].filter(([, lbl, key]) => showLayer(lbl, key));
   const readoutParts = allLayersMeta
-    .map(([, lbl, key]) => `${lbl} ${fmt(curRow[key])}`)
-    .concat([`Debt −${fmt(curRow.liability_total)}`])
+    .map(([, lbl, key]) => `${tr(lbl)} ${fmt(curRow[key])}`)
+    .concat([tr(`Debt −${fmt(curRow.liability_total)}`)])
     .join(" · ");
 
   return `
@@ -2349,7 +2352,7 @@ function renderAnalytics() {
     <div class="analytics-toolbar">
       <div class="seg-toggle" role="group" aria-label="Analytics range">
         ${[["period", t("analytics.current_period")], ["6m", "6M"], ["12m", "12M"], ["ytd", "YTD"], ["all", "All"]].map(([k, lbl]) =>
-          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}" data-no-i18n>${esc(lbl)}</button>`
+          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}" data-no-i18n>${esc(tr(lbl))}</button>`
         ).join("")}
       </div>
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
@@ -2772,7 +2775,7 @@ function renderInvestments() {
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.cost_basis"))}</div>
         <div class="kpi num">${fmt(filteredCost, false, cur)}</div>
-        <div class="tx-sub">${filteredExtCount > 0 ? `+${filteredExtCount} ${esc(t("inv.external_tag"))}` : "native"}</div>
+        <div class="tx-sub">${filteredExtCount > 0 ? `+${filteredExtCount} ${esc(t("inv.external_tag"))}` : esc(tr("native"))}</div>
       </div>
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.unrealized_pnl"))}</div>
@@ -2792,7 +2795,7 @@ function renderInvestments() {
           </div>
         </div>
         <div class="seg" role="group" aria-label="Time range">
-          ${ranges.map(([r, lbl]) => `<button type="button" data-inv-range="${r}" class="${state.invRange === r ? "active" : ""}">${lbl}</button>`).join("")}
+          ${ranges.map(([r, lbl]) => `<button type="button" data-inv-range="${r}" class="${state.invRange === r ? "active" : ""}">${esc(tr(lbl))}</button>`).join("")}
         </div>
       </div>
       ${allAccounts.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px">
@@ -2825,7 +2828,7 @@ function renderInvestments() {
           const pPct = Number(p.pnl_pct || 0);
           const label = groupBy === "position" ? (p.symbol || p.name) : p.name;
           const subLine = groupBy === "position"
-            ? `${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${fmtQty(p.quantity)} sh` : ""}`
+            ? `${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${tr(`${fmtQty(p.quantity)} sh`)}` : ""}`
             : esc(t("inv.n_holdings", { n: p._count || 1 }));
           return `<label class="list-row" data-inv-row="${esc(p.key)}" style="cursor:pointer;gap:12px;align-items:center;${checked ? "" : "opacity:0.55"}">
             <input type="checkbox" data-inv-check="${esc(p.key)}" ${checked ? "checked" : ""}>
@@ -2903,7 +2906,7 @@ function renderWealth() {
       <div class="card">
         <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
         ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
-          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${fmtQty(p.quantity)} sh · ${esc(p.account_name)}</div></div>
+          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(tr(`${fmtQty(p.quantity)} sh`))} · ${esc(p.account_name)}</div></div>
           <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
         </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
       </div>
@@ -2940,7 +2943,7 @@ function renderHoldings() {
   return `
     <div class="search-row">
       <div class="tabs" style="margin:0">
-        ${[["all", "All"], ...allClasses.map(c => [c, c])].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${esc(id)}" data-no-i18n>${esc(lbl)}</button>`).join("")}
+        ${[["all", "All"], ...allClasses.map(c => [c, c])].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${esc(id)}" data-no-i18n>${esc(tr(lbl))}</button>`).join("")}
       </div>
       <div class="u-row-wrap">
         <input class="input" id="hold-search" placeholder="Search symbol or name..." value="${esc(state.holdSearch)}">
@@ -2982,7 +2985,7 @@ function renderWealthAccounts() {
       <div class="card">
         <h3>Liabilities &amp; debt <button class="ctl sm danger" id="add-debt-btn" type="button">+ Add liability</button></h3>
         ${w.liabilities.map(l => `<div class="list-row">
-          <div><strong>${esc(l.name)}</strong>${l.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(l.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(l.liability_type)}${l.source === "external" && l.source_label ? ` · ${esc(l.source_label)}` : ` · ${l.apr}% APR · ${fmt(l.monthly_payment)}/mo`}</div></div>
+          <div><strong>${esc(l.name)}</strong>${l.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(l.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(tr(l.liability_type))}${l.source === "external" && l.source_label ? ` · ${esc(l.source_label)}` : ` · ${tr(`${l.apr}% APR`)} · ${tr(`${fmt(l.monthly_payment)}/mo`)}`}</div></div>
           <div style="display:flex;align-items:center;gap:8px"><strong class="num" style="color:var(--danger)">−${fmt(l.balance_base)}</strong>${l.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-debt="${l.id}" type="button" style="font-size:16px">×</button>`}</div>
         </div>`).join("") || `<p class="tx-sub">No liabilities tracked.</p>`}
       </div>
@@ -3153,7 +3156,7 @@ function renderAccounts() {
         ${state.accountsList.map(a => `<div class="list-row" style="gap:8px;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px">
             <input class="input" data-acct-name="${esc(a.id)}" value="${esc(a.name)}" style="height:32px;padding:0 10px;flex:1;min-width:110px">
-            <span class="tag ${!a.is_active || a.sync_paused ? "warn" : ""}" data-no-i18n>${esc(a.provider)}${!a.is_active ? " · archived" : (a.sync_paused ? ` · ${t("conn.sync_paused_tag")}` : "")}</span>
+            <span class="tag ${!a.is_active || a.sync_paused ? "warn" : ""}" data-no-i18n>${esc(tr(a.provider))}${!a.is_active ? ` · ${tr("archived")}` : (a.sync_paused ? ` · ${t("conn.sync_paused_tag")}` : "")}</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="ctl sm" data-acct-save="${esc(a.id)}" type="button">Save</button>
@@ -3191,7 +3194,7 @@ function renderAccounts() {
           </div>
           <div style="border-top:1px solid var(--line-soft);padding-top:10px">
             <strong style="display:block;margin-bottom:6px">Recent sync history</strong>
-            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc(r.provider)}</strong> <span class="tx-sub">· ${esc(r.detail)}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
+            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc({ csv: "CSV", ecb_fx: tr("Exchange rates (ECB)"), etoro: "eToro", enablebanking: "Enable Banking" }[r.provider] || r.provider)}</strong> <span class="tx-sub">· ${esc(tr(r.detail))}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
           </div>
         </div>
       </details>
@@ -3382,7 +3385,7 @@ function renderMcpSettings() {
                       <div>
                         <strong>${esc(it.symbol ? `${it.symbol} · ${it.name}` : it.name)}</strong>
                         <span class="tag" style="margin-left:6px">${esc(it.kind)}</span>
-                        <div class="tx-sub">${esc(it.as_of_date || "—")} · ${esc(it.asset_class)}${it.quantity && it.quantity !== 1 ? ` · ${fmtQty(it.quantity)} sh` : ""}${it.note ? ` · ${esc(it.note)}` : ""}</div>
+                        <div class="tx-sub">${esc(it.as_of_date || "—")} · ${esc(tr(it.asset_class))}${it.quantity && it.quantity !== 1 ? ` · ${tr(`${fmtQty(it.quantity)} sh`)}` : ""}${it.note ? ` · ${esc(it.note)}` : ""}</div>
                       </div>
                       <div style="text-align:right">
                         <strong class="num">${it.kind === "liability" ? "−" : ""}${fmt(it.value_base, false, state.externalAssetsData?.base_currency || "EUR")}</strong>
@@ -3730,7 +3733,7 @@ function renderWorkspaceSettings() {
           <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
         </div>
         <div class="tx-sub" style="margin-bottom:12px">
-          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
+          ${state.vaultStatus?.vault_file ? `<span>${tr("Vault:")} <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
           <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -3830,11 +3833,12 @@ function render() {
   applyStaticI18n();
   translateUiText(document.getElementById("app-shell"));
   bindEvents();
-  const langSel = document.getElementById("lang-select");
-  if (langSel) langSel.onchange = () => {
-    setLang(langSel.value);
-    render();
-  };
+  document.querySelectorAll("#lang-select, [data-lang-switch]").forEach(sel => {
+    sel.onchange = () => {
+      setLang(sel.value);
+      render();
+    };
+  });
   const themeSel = document.getElementById("theme-select");
   if (themeSel) themeSel.onchange = () => {
     applyTheme(themeSel.value);
@@ -4023,7 +4027,7 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
       ${matched.map(({ tx, dispAmt, isSplit, excludedLoanAmt }) => {
         const tm = extractTxTime(tx);
         const loanNote = excludedLoanAmt > 0
-          ? ` · ${t("analytics.current_period") === "当前周期" ? "已扣除借出" : "excl. loan"} ${fmt(excludedLoanAmt, false, tx.currency)}`
+          ? ` · ${tr("excl. loan")} ${fmt(excludedLoanAmt, false, tx.currency)}`
           : "";
         return `<div class="list-row" style="cursor:pointer;padding:9px 4px;border-radius:6px" data-dd-open-tx="${tx.id}">
           <div style="min-width:0;flex:1">
@@ -4102,7 +4106,7 @@ function openAddTxModal() {
             <option value="__connections__">${esc(t("tx.new_acct_conn_opt"))}</option>
           </select>
         </label>
-        <label class="field">${esc(t("tx.category_auto"))}<select name="cat"><option value="">${esc(getLang() === "zh" ? "自动匹配规则" : (getLang() === "nl" ? "Automatische regels" : "Auto-match rules"))}</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
+        <label class="field">${esc(t("tx.category_auto"))}<select name="cat"><option value="">${esc(getLang() === "zh" ? "自动匹配规则" : (getLang() === "nl" ? "Automatische regels" : "Auto-match rules"))}</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(tr(c.name))}</option>`).join("")}</select></label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button></div>
     </form>`, () => {
@@ -4269,7 +4273,7 @@ function openTxDrawer(id) {
   const txTime = extractTxTime(tx);
   document.getElementById("tx-drawer-sub").textContent = `${String(tx.booked_at || "").slice(0, 10)}${txTime ? ` ${txTime}` : ""} · ${tx.account_name} · ${fmt(tx.amount, true, tx.currency)}`;
   document.getElementById("tx-note").value = tx.note || "";
-  document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(tr(c.name))}</option>`).join("");
   document.getElementById("tx-trip").innerHTML = `<option value="">${esc(t("drawer.no_trip"))}</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
   document.getElementById("tx-rec").checked = !!tx.is_recurring;
 
@@ -4301,7 +4305,7 @@ function openTxDrawer(id) {
           </div>
           <label class="field" style="gap:4px">${esc(t("xfer.target_label"))}
             <select class="mini-select" id="tx-xfer-target" style="width:100%">
-              ${otherAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.provider)} · ${esc(a.currency)})</option>`).join("")}
+              ${otherAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(tr(a.provider))} · ${esc(a.currency)})</option>`).join("")}
             </select>
           </label>
           <label class="switch" style="font-size:12px">
@@ -4454,7 +4458,7 @@ function openTxDrawer(id) {
             <div style="display:grid;grid-template-columns:1fr 88px 24px;gap:6px;align-items:center">
               ${r.is_loan
                 ? `<input class="mini-select" type="text" data-sp-borrower="${i}" placeholder="${esc(t("rec.borrower_ph"))}" value="${esc(r.borrower_name || "")}">`
-                : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`}
+                : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(tr(c.name))}</option>`).join("")}</select>`}
               <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
               <button type="button" class="icon-btn" data-sp-del="${i}" aria-label="${esc(t("drawer.remove_line"))}" style="font-size:16px">×</button>
             </div>
@@ -4893,7 +4897,7 @@ function bindEvents() {
     <form id="f-ev" class="stack u-gap-10">
       <label class="field">Name<input name="name" required placeholder="e.g. Lisbon 2027"></label>
       <div class="grid-2"><label class="field">From<input name="from" type="date" required value="${state.month}-10"></label><label class="field">To<input name="to" type="date" required value="${state.month}-17"></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Create</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Create</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-ev").onsubmit = async e => {
@@ -5127,7 +5131,7 @@ function bindEvents() {
         ${existing ? `<label class="field">Note<input name="note" value="${esc(existing.note || "")}"></label>` : `<label class="field">Accent color<input name="color" type="color" value="#1d4ed8" style="height:38px;padding:2px"></label>`}
       </div>
       ${existing ? "" : `<label class="field">Note (optional)<input name="note" placeholder="e.g. 6 months living expenses"></label>`}
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -5177,7 +5181,7 @@ function bindEvents() {
         <label class="field">Date<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
       </div>
       <label class="field">Note (optional)<input name="note" placeholder="${isWithdraw ? "e.g. Bought flight ticket" : "e.g. Monthly transfer"}"></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -5308,7 +5312,7 @@ function bindEvents() {
       <label class="field">Name<input name="name" required placeholder="Vanguard All-World"></label>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required></label><label class="field">Avg cost<input name="avg" type="number" step="0.01" required></label><label class="field">Price<input name="price" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option><option>CHF</option></select></label><label class="field">Broker<input name="acct" value="eToro" required></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Add</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Add</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-pos").onsubmit = async e => {
@@ -5324,7 +5328,7 @@ function bindEvents() {
     <form id="f-cash" class="stack u-gap-10">
       <label class="field">Account name<input name="name" required placeholder="Checking"></label>
       <div class="grid-2"><label class="field">Balance<input name="bal" type="number" step="0.01" required></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Save</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-cash").onsubmit = async e => {
@@ -5340,7 +5344,7 @@ function bindEvents() {
       <label class="field">Name<input name="name" required placeholder="Auto Loan / Mortgage"></label>
       <div class="grid-2"><label class="field">Type<select name="type"><option>Loan</option><option>Mortgage</option><option>Card</option></select></label><label class="field">Balance<input name="bal" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">APR %<input name="apr" type="number" step="0.1" value="0"></label><label class="field">Monthly payment<input name="mo" type="number" step="1" value="0"></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Save</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-debt").onsubmit = async e => {
@@ -5369,7 +5373,7 @@ function bindEvents() {
       <div class="grid-2"><label class="field">Broker<input name="broker" value="eToro" required></label><label class="field">Symbol<input name="symbol" required placeholder="AAPL"></label></div>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required value="1"></label><label class="field">Unit price<input name="price" type="number" step="0.01" required value="100"></label><label class="field">Withholding tax<input name="wht" type="number" step="0.01" value="0"></label></div>
       <div class="grid-2"><label class="field">Fee<input name="fee" type="number" step="0.01" value="0"></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save event</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Save event</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-iev").onsubmit = async e => {
@@ -5495,7 +5499,7 @@ function bindEvents() {
         </details>
         <div id="m-eb-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="submit" id="m-eb-submit">Verify &amp; save</button>
         </div>
       </form>`, () => {
@@ -5600,7 +5604,7 @@ function bindEvents() {
         <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
         <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="submit" id="m-et-submit">Verify &amp; save</button>
         </div>
       </form>`, () => {
@@ -5887,7 +5891,7 @@ function bindEvents() {
           <div class="guide-step"><span>3</span><div><strong>Scan the QR code</strong><div class="tx-sub">Pairs automatically with the Finora mobile app.</div></div></div>
         </div>
         <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="button" id="m-enable-lan">Turn on &amp; show QR</button>
         </div>
       </div>`,
@@ -5953,19 +5957,7 @@ function bindEvents() {
       toast("Enable Banking credentials encrypted & saved"); await loadAll();
     } catch (err) { toast(err.message); }
   };
-  const EB_COUNTRIES = [
-    ["NL", "Netherlands / 荷兰"], ["BE", "Belgium / 比利时"], ["DE", "Germany / 德国"],
-    ["FR", "France / 法国"], ["ES", "Spain / 西班牙"], ["IT", "Italy / 意大利"],
-    ["AT", "Austria / 奥地利"], ["IE", "Ireland / 爱尔兰"], ["PT", "Portugal / 葡萄牙"],
-    ["PL", "Poland / 波兰"], ["LU", "Luxembourg / 卢森堡"], ["SE", "Sweden / 瑞典"],
-    ["NO", "Norway / 挪威"], ["DK", "Denmark / 丹麦"], ["FI", "Finland / 芬兰"],
-    ["GB", "United Kingdom / 英国"], ["CZ", "Czechia / 捷克"], ["SK", "Slovakia / 斯洛伐克"],
-    ["HU", "Hungary / 匈牙利"], ["RO", "Romania / 罗马尼亚"], ["BG", "Bulgaria / 保加利亚"],
-    ["HR", "Croatia / 克罗地亚"], ["SI", "Slovenia / 斯洛文尼亚"], ["EE", "Estonia / 爱沙尼亚"],
-    ["LV", "Latvia / 拉脱维亚"], ["LT", "Lithuania / 立陶宛"], ["GR", "Greece / 希腊"],
-    ["CY", "Cyprus / 塞浦路斯"], ["MT", "Malta / 马耳他"], ["IS", "Iceland / 冰岛"],
-    ["LI", "Liechtenstein / 列支敦士登"],
-  ];
+  const EB_COUNTRIES = ["NL", "BE", "DE", "FR", "ES", "IT", "AT", "IE", "PT", "PL", "LU", "SE", "NO", "DK", "FI", "GB", "CZ", "SK", "HU", "RO", "BG", "HR", "SI", "EE", "LV", "LT", "GR", "CY", "MT", "IS", "LI"];
   const openEbLinkWizard = () => {
     const wiz = {
       step: 1,
@@ -6073,7 +6065,7 @@ function bindEvents() {
             ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
             <label class="field">${esc(t("ebw.country"))}
               <select id="ebw-country">
-                ${EB_COUNTRIES.map(([code, name]) => `<option value="${code}" ${wiz.country === code ? "selected" : ""}>${code} — ${esc(name)}</option>`).join("")}
+                ${EB_COUNTRIES.map(code => `<option value="${code}" ${wiz.country === code ? "selected" : ""}>${code} — ${esc(countryName(code))}</option>`).join("")}
               </select>
             </label>
             <label class="field">${esc(t("ebw.acct_type"))}
@@ -6432,7 +6424,7 @@ function bindEvents() {
           <label class="field">${esc(t("cat.del_target"))}
             <select id="del-cat-target">
               <option value="other" selected>${esc(t("cat.del_uncat_opt"))}</option>
-              ${others.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}
+              ${others.map(c => `<option value="${esc(c.id)}">${esc(tr(c.name))}</option>`).join("")}
             </select>
           </label>
           <div class="tx-sub" id="del-cat-hint">${esc(t("cat.del_hint_uncat"))}</div>
@@ -6608,7 +6600,7 @@ function bindEvents() {
         <input name="text" id="m-rule-text" required placeholder="e.g. Uber or Albert Heijn" autofocus>
       </label>
       <label class="field">Put into category
-        <select name="cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+        <select name="cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(tr(c.name))}</option>`).join("")}</select>
       </label>
       <details class="auth-adv" id="m-rule-adv">
         <summary>Advanced: regular expression (regex)</summary>
@@ -6618,7 +6610,7 @@ function bindEvents() {
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap">
         <button class="ctl sm" type="button" id="m-rule-check">Check matches</button>
         <div style="display:flex;gap:8px">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="submit">Save rule</button>
         </div>
       </div>
@@ -6672,7 +6664,7 @@ function bindEvents() {
         <label class="field">${esc(t("xfer.pattern"))}<input name="pattern" required autofocus></label>
         <label class="field">${esc(t("xfer.target_label"))}
           <select name="target_account_id" required>
-            ${activeAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.provider)} · ${esc(a.currency)})</option>`).join("")}
+            ${activeAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(tr(a.provider))} · ${esc(a.currency)})</option>`).join("")}
           </select>
         </label>
         <label class="switch"><input type="checkbox" name="is_regex"> ${esc(t("xfer.is_regex"))}</label>
@@ -6780,7 +6772,7 @@ function bindEvents() {
               <input name="code" inputmode="numeric" maxlength="6" placeholder="123456" required autofocus>
             </label>
             <div class="u-row-end">
-              <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+              <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
               <button class="ctl primary" type="submit">Activate 2FA</button>
             </div>
           </form>
@@ -6835,7 +6827,7 @@ function bindEvents() {
     `<form id="f-mfa-disable" class="stack u-gap-10">
       <label class="field">Current password<input name="password" type="password" required></label>
       <label class="field">Authenticator / recovery code<input name="code" required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -6858,7 +6850,7 @@ function bindEvents() {
     `<form id="f-change-pw" class="stack u-gap-10">
       <label class="field">Current password<input name="cur" type="password" required></label>
       <label class="field">New password (min 8 chars)<input name="next" type="password" minlength="8" required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update password</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Update password</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -6894,7 +6886,7 @@ function bindEvents() {
       </label>
       <label class="field" id="enc-pw-wrap">${esc(t("enc.mig_pw"))}<input name="password" type="password" autocomplete="current-password" required></label>
       <div class="banner warn" style="font-size:12px">${esc(t("enc.rk_warn"))}</div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${esc(t("enc.mig_submit"))}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("enc.mig_submit"))}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -6999,7 +6991,7 @@ function bindEvents() {
     t("enc.rk_label"),
     `<form id="f-ver-rk" class="stack u-gap-10" data-no-i18n>
       <label class="field">${esc(t("enc.rk_label"))}<input name="recovery_key" autocomplete="off" placeholder="finora-rk-XXXX-..." required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${esc(t("enc.btn_verify_rk"))}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("enc.btn_verify_rk"))}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7043,7 +7035,7 @@ function bindEvents() {
         </select>
       </label>
       <label class="field" id="rot-pw-wrap">Password (min 8 chars)<input name="pw" type="password" minlength="8" required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update mode</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Update mode</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7223,7 +7215,7 @@ function bindEvents() {
           ${headerHint}
           ${env.dek_fingerprint ? `<div class="tx-sub">Source vault DEK fingerprint: <code>${esc(env.dek_fingerprint)}</code></div>` : ""}
           ${keyInput}
-          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Verify backup</button></div>
+          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Verify backup</button></div>
         </form>`,
         () => {
           document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7242,7 +7234,7 @@ function bindEvents() {
                 <form id="f-restore" class="stack u-gap-10">
                   <div class="banner warn">SHA-256 verified: <code>${esc(v.sha256.slice(0, 16))}…</code>. This replaces the live SQLite database.</div>
                   <label class="field">Type RESTORE to confirm<input name="confirm" required autocomplete="off"></label>
-                  <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
+                  <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl danger" type="submit">Restore now</button></div>
                 </form>`, () => {
                 document.getElementById("ad-cancel").onclick = closeActionDialog;
                 document.getElementById("f-restore").onsubmit = async ev => {
@@ -7639,6 +7631,7 @@ setInterval(() => {
   }
 }, 5000);
 
+startAutoTranslate();
 if (IS_MOBILE_TAURI) {
   bootMobileStandalone().catch(err => {
     console.error("[finora-mobile] boot failed:", err);
