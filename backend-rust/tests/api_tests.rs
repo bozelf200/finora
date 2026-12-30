@@ -1686,3 +1686,197 @@ fn salary_plan_works_on_vaults_from_older_versions() {
     finance_os_server::salary_plan::save(&conn, &plan).unwrap();
     assert_eq!(finance_os_server::salary_plan::load(&conn).unwrap().want, 4.0);
 }
+
+/// Router over a fresh database, plus a helper that sends one JSON request.
+fn test_app(db_path: &std::path::Path) -> axum::Router {
+    use finance_os_server::routes::{build_router, AppState};
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.to_path_buf();
+    cfg.master_key_file = db_path.with_extension("key");
+    cfg.bind_host = "127.0.0.1".into();
+    build_router(std::sync::Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: Default::default(),
+        lan_manager: std::sync::Arc::new(finance_os_server::lan::LanSyncManager::new(db_path, 17420)),
+        mcp_manager: std::sync::Arc::new(finance_os_server::mcp::McpServerManager::new(db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }))
+}
+
+async fn send(app: &axum::Router, method: &str, uri: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+}
+
+// FIN-017: moving money between bank and wallet is neither income nor spending; counting finds the rest.
+#[tokio::test]
+async fn cash_wallet_tracks_balance_and_unrecorded_spending() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("cash.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    let app = test_app(&db_path);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank', 'enablebanking', 'bank', 'ING', 'EUR')", []).unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id) VALUES ('bank', 'atm', ?1, 'Geldmaat', -100.0, 'EUR', 'other')",
+        [&today],
+    )
+    .unwrap();
+    let entry = |kind: &str, amount: f64| json!({ "kind": kind, "amount": amount, "booked_at": today, "label": kind });
+
+    let (_, v) = send(&app, "GET", "/api/cash", json!(null)).await;
+    assert_eq!(v["opened"], false);
+
+    // Opening balance is not income.
+    let (s, v) = send(&app, "POST", "/api/cash/entries", entry("count", 50.0)).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["opened"], true);
+    assert_eq!(v["balance"], 50.0);
+    assert_eq!(v["month"]["income"], 0.0);
+
+    send(&app, "POST", "/api/cash/entries", entry("income", 200.0)).await;
+    let (_, v) = send(&app, "POST", "/api/cash/entries", entry("withdraw", 100.0)).await;
+    assert_eq!(v["balance"], 350.0);
+    assert_eq!(v["month"]["income"], 200.0);
+    assert_eq!(v["month"]["withdrawn"], 100.0);
+    assert_eq!(v["month"]["spent"], 0.0);
+
+    // The bank side is only offered; it changes after the user confirms it, and nothing is counted twice.
+    let pending = v["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "withdraw").unwrap().clone();
+    assert_eq!(pending["matches"][0]["merchant_name"], "Geldmaat");
+    let is_transfer = || -> i64 { conn.query_row("SELECT is_transfer FROM transactions WHERE external_id = 'atm'", [], |r| r.get(0)).unwrap() };
+    assert_eq!(is_transfer(), 0);
+    let uri = format!("/api/cash/entries/{}/match", pending["id"]);
+    let (s, v) = send(&app, "POST", &uri, json!({ "transaction_id": pending["matches"][0]["id"] })).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(is_transfer(), 1);
+    assert_eq!(v["balance"], 350.0);
+    assert_eq!(v["month"]["withdrawn"], 100.0);
+
+    send(&app, "POST", "/api/cash/entries", entry("deposit", 60.0)).await;
+    let mut lunch = entry("expense", 20.0);
+    lunch["category_id"] = json!("dining");
+    send(&app, "POST", "/api/cash/entries", lunch).await;
+    // 270 should be left; counting 80 shows 190 of spending that was not written down.
+    let (_, v) = send(&app, "POST", "/api/cash/entries", entry("count", 80.0)).await;
+    assert_eq!(v["balance"], 80.0);
+    assert_eq!(v["month"]["spent"], 210.0);
+    assert_eq!(v["month"]["income"], 200.0);
+    assert_eq!(v["month"]["deposited"], 60.0);
+
+    // Net worth holds the wallet once, with the counted amount.
+    let wd = wealth_dashboard(&conn).unwrap();
+    assert_eq!(wd.cash_accounts.len(), 1);
+    assert!((wd.cash_accounts[0].balance - 80.0).abs() < 0.001);
+
+    for bad in [entry("income", -5.0), entry("income", 0.0), entry("steal", 5.0), entry("count", -1.0)] {
+        assert_eq!(send(&app, "POST", "/api/cash/entries", bad).await.0, 400);
+    }
+    let mut undated = entry("income", 5.0);
+    undated["booked_at"] = json!("soon");
+    assert_eq!(send(&app, "POST", "/api/cash/entries", undated).await.0, 400);
+}
+
+// FIN-017: the ratio applies to salary plus cash, cash is spent first, savings always come from the bank.
+#[tokio::test]
+async fn salary_split_includes_cash_only_when_enabled() {
+    use finance_os_server::salary_plan::{load, overview, save};
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("mix.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    let app = test_app(&db_path);
+    let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank', 'manual', 'bank', 'ING', 'EUR')", []).unwrap();
+    for (ext, date) in [("nov", "2026-11-25"), ("dec", "2026-12-24")] {
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id) VALUES ('bank', ?1, ?2, 'ACME', 3000.0, 'EUR', 'income')",
+            [ext, date],
+        )
+        .unwrap();
+    }
+    // Before the last salary, in the window, and after this salary: only the middle one counts.
+    for (date, amount) in [("2026-11-20", 70.0), ("2026-12-10", 200.0), ("2026-12-28", 40.0)] {
+        let body = json!({ "kind": "income", "amount": amount, "booked_at": date, "label": "Tutoring" });
+        assert_eq!(send(&app, "POST", "/api/cash/entries", body).await.0, 200);
+    }
+    let amounts = |v: &serde_json::Value, key: &str| -> Vec<f64> { v["allocation"].as_array().unwrap().iter().map(|a| a[key].as_f64().unwrap()).collect() };
+
+    // Off by default: exactly the salary-only result.
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["plan"]["has_cash"], false);
+    assert!(v["cash"].is_null());
+    assert_eq!(amounts(&v, "amount"), [900.0, 1500.0, 600.0]);
+
+    let mut plan = load(&conn).unwrap();
+    plan.has_cash = true;
+    save(&conn, &plan).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["cash"]["received"], 200.0);
+    assert_eq!(amounts(&v, "total"), [960.0, 1600.0, 640.0]);
+    assert_eq!(amounts(&v, "cash"), [0.0, 200.0, 0.0]);
+    assert_eq!(amounts(&v, "amount"), [960.0, 1400.0, 640.0]);
+    assert_eq!(v["cash"]["withdraw"], 0.0);
+    assert_eq!(v["cash"]["deposit"], 0.0);
+
+    // 25% of the 2560 spending money in cash: 440 more has to be withdrawn.
+    plan.cash_share_pct = Some(25.0);
+    save(&conn, &plan).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["cash"]["withdraw"], 440.0);
+    assert_eq!(v["cash"]["share_pct"], 25.0);
+    assert_eq!(amounts(&v, "amount").iter().sum::<f64>() + 440.0, 3000.0);
+
+    // 5% is 128: the other 72 goes to the bank.
+    plan.cash_share_pct = Some(5.0);
+    save(&conn, &plan).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["cash"]["deposit"], 72.0);
+    assert_eq!(amounts(&v, "amount").iter().sum::<f64>() - 72.0, 3000.0);
+
+    plan.cash_share_pct = Some(120.0);
+    assert!(save(&conn, &plan).is_err());
+
+    // More cash than spending money: savings are still fully covered and the rest is deposited.
+    plan.cash_share_pct = None;
+    save(&conn, &plan).unwrap();
+    let body = json!({ "kind": "income", "amount": 14800.0, "booked_at": "2026-12-11", "label": "Car" });
+    send(&app, "POST", "/api/cash/entries", body).await;
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["salary"]["merchant_name"], "ACME", "cash is never taken for the salary");
+    assert_eq!(amounts(&v, "amount"), [0.0, 0.0, 3600.0]);
+    assert_eq!(v["cash"]["deposit"], 600.0);
+}
+
+// FIN-017: the salary table of the previous release gets the cash columns on first use.
+#[test]
+fn salary_plan_adds_cash_columns_to_existing_table() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("prev.sqlite");
+    db::initialize(&path).unwrap();
+    let conn = db::open_connection(&path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE salary_plan;
+         CREATE TABLE salary_plan (id INTEGER PRIMARY KEY CHECK (id = 1), need REAL NOT NULL DEFAULT 3, want REAL NOT NULL DEFAULT 5, saving REAL NOT NULL DEFAULT 2,
+            need_account_id TEXT, want_account_id TEXT, saving_account_id TEXT, salary_payer TEXT NOT NULL DEFAULT '', emergency_target REAL NOT NULL DEFAULT 0,
+            emergency_account_id TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO salary_plan(id, want, emergency_target) VALUES (1, 4, 6000);",
+    )
+    .unwrap();
+    let plan = finance_os_server::salary_plan::load(&conn).unwrap();
+    assert_eq!((plan.want, plan.emergency_target, plan.has_cash), (4.0, 6000.0, false));
+}

@@ -1,5 +1,6 @@
 //! FIN-008: suggests how to spread the monthly salary over accounts, and tracks the emergency fund.
 //! Advice only: nothing here moves money.
+use crate::cash::WALLET_ID;
 use crate::error::{AppError, AppResult};
 use crate::routes::{cycle_month_for_date, resolve_cycle_dates};
 use crate::wealth::{base_currency, lookup_fx_rate};
@@ -26,9 +27,16 @@ pub struct SalaryPlan {
     pub emergency_target: f64,
     #[serde(default)]
     pub emergency_account_id: Option<String>,
+    /// Without cash income everything about cash is hidden and left out of the split.
+    #[serde(default)]
+    pub has_cash: bool,
+    /// Share of the spending money to hold in cash; `None` uses exactly the cash that came in.
+    #[serde(default)]
+    pub cash_share_pct: Option<f64>,
 }
 
 /// Incoming money that counts as income: no own transfers, refunds or repaid loans.
+/// Salary is assumed to be paid into a bank account, so the wallet is excluded where it is looked up.
 const INCOMING: &str = "deleted_at IS NULL AND amount > 0 AND is_transfer = 0 AND refund_of_transaction_id IS NULL
      AND id NOT IN (SELECT repaid_transaction_id FROM receivables WHERE status = 'repaid' AND repaid_transaction_id IS NOT NULL)";
 
@@ -63,10 +71,16 @@ pub const SCHEMA: &str = "
         salary_payer TEXT NOT NULL DEFAULT '',
         emergency_target REAL NOT NULL DEFAULT 0,
         emergency_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+        has_cash INTEGER NOT NULL DEFAULT 0,
+        cash_share_pct REAL,
         updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     INSERT OR IGNORE INTO salary_plan(id) VALUES (1);
 ";
+
+fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
 
 pub fn load(conn: &Connection) -> AppResult<SalaryPlan> {
     // Encrypted vaults only get their tables when created, so older ones need this one added.
@@ -75,8 +89,16 @@ pub fn load(conn: &Connection) -> AppResult<SalaryPlan> {
     if !exists {
         conn.execute_batch(SCHEMA)?;
     }
+    let has_cash_columns: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('salary_plan') WHERE name = 'cash_share_pct')", [], |r| r.get(0))?;
+    if !has_cash_columns {
+        conn.execute_batch(
+            "BEGIN; ALTER TABLE salary_plan ADD COLUMN has_cash INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE salary_plan ADD COLUMN cash_share_pct REAL; COMMIT;",
+        )?;
+    }
     Ok(conn.query_row(
-        "SELECT need, want, saving, need_account_id, want_account_id, saving_account_id, salary_payer, emergency_target, emergency_account_id
+        "SELECT need, want, saving, need_account_id, want_account_id, saving_account_id, salary_payer, emergency_target, emergency_account_id, has_cash, cash_share_pct
          FROM salary_plan WHERE id = 1",
         [],
         |r| {
@@ -90,6 +112,8 @@ pub fn load(conn: &Connection) -> AppResult<SalaryPlan> {
                 salary_payer: r.get(6)?,
                 emergency_target: r.get(7)?,
                 emergency_account_id: r.get(8)?,
+                has_cash: r.get(9)?,
+                cash_share_pct: r.get(10)?,
             })
         },
     )?)
@@ -103,6 +127,9 @@ pub fn save(conn: &Connection, p: &SalaryPlan) -> AppResult<()> {
     if !p.emergency_target.is_finite() || p.emergency_target < 0.0 {
         return Err(AppError::bad_request("Emergency fund target cannot be negative"));
     }
+    if p.cash_share_pct.is_some_and(|v| !(0.0..=100.0).contains(&v)) {
+        return Err(AppError::bad_request("Cash share must be between 0 and 100"));
+    }
     for id in [&p.need_account_id, &p.want_account_id, &p.saving_account_id, &p.emergency_account_id].into_iter().flatten() {
         if account_name(conn, id)?.is_none() {
             return Err(AppError::bad_request("Account not found"));
@@ -111,10 +138,10 @@ pub fn save(conn: &Connection, p: &SalaryPlan) -> AppResult<()> {
     load(conn)?; // makes sure the row exists
     conn.execute(
         "UPDATE salary_plan SET need = ?1, want = ?2, saving = ?3, need_account_id = ?4, want_account_id = ?5, saving_account_id = ?6,
-            salary_payer = ?7, emergency_target = ?8, emergency_account_id = ?9, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
+            salary_payer = ?7, emergency_target = ?8, emergency_account_id = ?9, has_cash = ?10, cash_share_pct = ?11, updated_at = CURRENT_TIMESTAMP WHERE id = 1",
         params![
             p.need, p.want, p.saving, p.need_account_id, p.want_account_id, p.saving_account_id,
-            p.salary_payer.trim(), p.emergency_target, p.emergency_account_id
+            p.salary_payer.trim(), p.emergency_target, p.emergency_account_id, p.has_cash, p.cash_share_pct
         ],
     )?;
     Ok(())
@@ -142,7 +169,7 @@ pub fn overview(conn: &Connection, today: NaiveDate) -> AppResult<Value> {
     let today = today.format("%Y-%m-%d").to_string();
 
     let mut stmt = conn.prepare(&format!(
-        "SELECT merchant_name FROM transactions WHERE {INCOMING} AND booked_at BETWEEN ?1 AND ?2
+        "SELECT merchant_name FROM transactions WHERE {INCOMING} AND account_id != '{WALLET_ID}' AND booked_at BETWEEN ?1 AND ?2
          GROUP BY merchant_name ORDER BY MAX(category_id = 'income') DESC, MAX(amount) DESC LIMIT 20"
     ))?;
     let payers = stmt
@@ -151,11 +178,12 @@ pub fn overview(conn: &Connection, today: NaiveDate) -> AppResult<Value> {
     let payer = if plan.salary_payer.is_empty() { payers.first().cloned().unwrap_or_default() } else { plan.salary_payer.clone() };
 
     let mut salary = None;
+    let mut previous: Option<String> = None;
     for (i, (from, to)) in cycles.iter().enumerate() {
-        salary = conn
+        let found = conn
             .query_row(
                 &format!(
-                    "SELECT t.amount, t.currency, t.booked_at, t.account_id, a.name FROM (SELECT * FROM transactions WHERE {INCOMING}) t
+                    "SELECT t.amount, t.currency, t.booked_at, t.account_id, a.name FROM (SELECT * FROM transactions WHERE {INCOMING} AND account_id != '{WALLET_ID}') t
                      JOIN accounts a ON a.id = t.account_id
                      WHERE t.merchant_name = ?1 AND t.booked_at BETWEEN ?2 AND ?3 AND t.booked_at <= ?4
                      ORDER BY t.amount DESC LIMIT 1"
@@ -169,8 +197,13 @@ pub fn overview(conn: &Connection, today: NaiveDate) -> AppResult<Value> {
                 },
             )
             .optional()?;
-        if salary.is_some() {
-            break;
+        match (found, &salary) {
+            (Some(s), None) => salary = Some(s),
+            (Some((_, date, ..)), Some(_)) => {
+                previous = Some(date);
+                break;
+            }
+            (None, _) => {}
         }
     }
 
@@ -178,9 +211,44 @@ pub fn overview(conn: &Connection, today: NaiveDate) -> AppResult<Value> {
     let sum: f64 = parts.iter().sum();
     let buckets = ["need", "want", "saving"];
     let mut allocation = Vec::new();
-    if let Some((amount, _, received_on, ..)) = &salary {
+    let mut cash = Value::Null;
+    if let Some((amount, booked_at, received_on, ..)) = &salary {
+        // Cash that came in after the previous salary, up to and including this one.
+        let to = NaiveDate::parse_from_str(booked_at.get(..10).unwrap_or(booked_at), "%Y-%m-%d").map_err(|e| AppError::internal(e.to_string()))?;
+        let from = match previous.as_deref().and_then(|d| NaiveDate::parse_from_str(d.get(..10)?, "%Y-%m-%d").ok()) {
+            Some(d) => d + Duration::days(1),
+            None => to - Duration::days(30),
+        };
+        let received: f64 = if plan.has_cash {
+            conn.query_row(
+                &format!("SELECT COALESCE(SUM(amount), 0) FROM transactions WHERE {INCOMING} AND account_id = '{WALLET_ID}' AND substr(booked_at, 1, 10) BETWEEN ?1 AND ?2"),
+                [from.to_string(), to.to_string()],
+                |r| r.get(0),
+            )?
+        } else {
+            0.0
+        };
+        let received = round2(received);
+        let totals = split_cents(amount + received, parts);
+        // Cash is spent, never saved: it covers wants first, then needs. Savings always come from the bank.
+        let spending = round2(totals[0] + totals[1]);
+        let in_cash = match plan.cash_share_pct {
+            Some(p) if plan.has_cash => round2(spending * p / 100.0),
+            _ => received.min(spending),
+        };
+        let from_cash = [round2((in_cash - totals[1]).max(0.0)), in_cash.min(totals[1]), 0.0];
+        if plan.has_cash {
+            cash = json!({
+                "received": received,
+                "from": from.to_string(),
+                "to": to.to_string(),
+                "share_pct": if spending > 0.0 { (in_cash / spending * 1000.0).round() / 10.0 } else { 0.0 },
+                "withdraw": round2((in_cash - received).max(0.0)),
+                "deposit": round2((received - in_cash).max(0.0)),
+            });
+        }
         let targets = [&plan.need_account_id, &plan.want_account_id, &plan.saving_account_id];
-        for (i, bucket_amount) in split_cents(*amount, parts).into_iter().enumerate() {
+        for i in 0..3 {
             let name = match targets[i] {
                 Some(id) => account_name(conn, id)?,
                 None => None,
@@ -188,7 +256,9 @@ pub fn overview(conn: &Connection, today: NaiveDate) -> AppResult<Value> {
             allocation.push(json!({
                 "bucket": buckets[i],
                 "percent": (parts[i] / sum * 1000.0).round() / 10.0,
-                "amount": bucket_amount,
+                "total": totals[i],
+                "cash": from_cash[i],
+                "amount": round2(totals[i] - from_cash[i]),
                 "account_id": targets[i],
                 "account_name": name,
                 "stays": targets[i].as_ref() == Some(received_on),
@@ -237,6 +307,7 @@ pub fn overview(conn: &Connection, today: NaiveDate) -> AppResult<Value> {
             "account_name": account_name, "arrived": arrived, "fx_missing": fx_missing,
         })),
         "allocation": allocation,
+        "cash": cash,
         "emergency": {
             "target": target,
             "saved": saved,

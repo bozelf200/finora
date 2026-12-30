@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod backups;
+pub mod cash;
 pub mod config;
 pub mod crypto;
 pub mod csv_import;

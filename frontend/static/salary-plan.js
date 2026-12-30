@@ -10,10 +10,20 @@ export function allocationRowsHtml(data, { fmt, esc }) {
       : a.stays ? t("salary.stays", { account: a.account_name })
         : t("salary.move_to", { account: a.account_name });
     return `<div class="list-row">
-      <div><strong>${esc(t(`salary.${a.bucket}`))} <span class="tx-sub">${a.percent}%</span></strong><div class="tx-sub">${esc(where)}</div></div>
+      <div><strong>${esc(t(`salary.${a.bucket}`))} <span class="tx-sub">${a.percent}%</span></strong><div class="tx-sub">${esc(where)}</div>${a.cash > 0 ? `<div class="tx-sub">${esc(t("salary.cash_part", { total: fmt(a.total), cash: fmt(a.cash) }))}</div>` : ""}</div>
       <strong class="disp-num" style="font-size:19px">${fmt(a.amount)}</strong>
     </div>`;
   }).join("");
+}
+
+const online = share => Math.round((100 - share) * 10) / 10;
+
+function cashSummaryHtml(c, { fmt, esc }) {
+  if (!c) return "";
+  const row = (label, value) => `<div class="list-row"><span>${esc(label)}</span><strong class="num">${fmt(value)}</strong></div>`;
+  return `${row(t("salary.cash_received", { from: c.from, to: c.to }), c.received)}
+    ${c.withdraw > 0 ? row(t("salary.cash_withdraw"), c.withdraw) : ""}${c.deposit > 0 ? row(t("salary.cash_deposit"), c.deposit) : ""}
+    <div class="tx-sub" style="margin-top:8px">${esc(t("salary.cash_mix", { cash: c.share_pct, online: online(c.share_pct) }))} <button class="text-link" type="button" data-nav="cash">${esc(t("salary.open_cash"))} →</button></div>`;
 }
 
 function emergencyHtml(e, { fmt, esc }) {
@@ -47,6 +57,7 @@ export function salaryPlanHtml(data, deps) {
           ${salary.arrived ? "" : `<div class="tx-sub">${esc(t("salary.showing_last"))}</div>`}
           ${salary.fx_missing ? `<div class="tx-sub" style="color:var(--warn)">${esc(t("salary.fx_missing"))}</div>` : ""}</div>
         ${allocationRowsHtml(data, deps)}
+        ${cashSummaryHtml(data.cash, deps)}
         <p class="tx-sub" style="margin-top:10px">${esc(t("salary.advice"))}</p>`
     : `<p class="tx-sub">${esc(t("salary.none"))}</p>`}
     </div>
@@ -57,6 +68,8 @@ export function salaryPlanHtml(data, deps) {
         <label class="field"><span>${esc(t(`salary.${b}`))} · ${esc(t("salary.share"))} <span class="tx-sub" data-share-pct="${b}"></span></span><input name="${b}" type="number" min="0" max="1000" step="any" required value="${plan[b]}"></label>
         <label class="field">${esc(t("salary.to_account"))}${select(`${b}_account_id`, plan[`${b}_account_id`])}</label>
       </div>`).join("")}
+      <label class="switch"><input type="checkbox" name="has_cash" ${plan.has_cash ? "checked" : ""}> <span>${esc(t("salary.has_cash"))}<br><small class="tx-sub">${esc(t("salary.has_cash_hint"))}</small></span></label>
+      <label class="field" id="cash-options" ${plan.has_cash ? "" : "hidden"}><span>${esc(t("salary.cash_share"))} <span class="tx-sub" id="cash-online"></span></span><input name="cash_share_pct" type="number" min="0" max="100" step="any" placeholder="${esc(t("salary.cash_auto"))}" value="${plan.cash_share_pct ?? ""}"></label>
       <label class="field">${esc(t("salary.payer"))}<select name="salary_payer"><option value="">${esc(t("salary.payer_auto"))}</option>${payers.map(p => `<option value="${esc(p)}" ${p === plan.salary_payer ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></label>
       <div class="grid-2">
         <label class="field"><span>${esc(t("salary.fund"))} · ${esc(t("salary.fund_target"))}</span><input name="emergency_target" type="number" min="0" step="0.01" value="${plan.emergency_target}"></label>
@@ -83,9 +96,17 @@ export function bindSalaryPlan(onSave) {
   form.querySelectorAll("[data-fund-suggest]").forEach(btn => {
     btn.onclick = () => { form.emergency_target.value = btn.dataset.fundSuggest; };
   });
+  const showOnline = () => {
+    const v = form.cash_share_pct.value;
+    document.getElementById("cash-online").textContent = v === "" ? "" : t("salary.cash_online", { n: online(Number(v)) });
+  };
+  form.cash_share_pct.oninput = showOnline;
+  showOnline();
+  form.has_cash.onchange = () => { document.getElementById("cash-options").hidden = !form.has_cash.checked; };
   form.onsubmit = e => {
     e.preventDefault();
-    const body = { salary_payer: form.salary_payer.value, emergency_target: Number(form.emergency_target.value || 0), emergency_account_id: form.emergency_account_id.value || null };
+    const body = { salary_payer: form.salary_payer.value, emergency_target: Number(form.emergency_target.value || 0), emergency_account_id: form.emergency_account_id.value || null,
+      has_cash: form.has_cash.checked, cash_share_pct: form.cash_share_pct.value === "" ? null : Number(form.cash_share_pct.value) };
     BUCKETS.forEach(b => {
       body[b] = Number(form[b].value);
       body[`${b}_account_id`] = form[`${b}_account_id`].value || null;
