@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.58";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.58";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.59";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.59";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -3412,7 +3412,7 @@ function renderMcpSettings() {
 
       <div class="settings-sheet">
         <div class="settings-head">
-          <h2 data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
+          <h2 id="mcp-tools-heading" data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
           <p class="tx-sub" data-no-i18n>${esc(t("mcp.tools_hint"))}</p>
         </div>
         ${tools.map(t_item => `
@@ -3813,11 +3813,16 @@ function render() {
     settings: renderWorkspaceSettings,
   };
   const viewEl = document.getElementById("view");
+  const prevPage = viewEl.dataset.page;
+  const savedScrollY = window.scrollY;
   viewEl.dataset.page = state.page;
   viewEl.innerHTML = map[state.page]();
   applyStaticI18n();
   translateUiText(document.getElementById("app-shell"));
   bindEvents();
+  if (prevPage === state.page && savedScrollY > 0) {
+    window.scrollTo({ top: savedScrollY, behavior: "instant" });
+  }
   const langSel = document.getElementById("lang-select");
   if (langSel) langSel.onchange = () => {
     setLang(langSel.value);
@@ -5700,8 +5705,11 @@ function bindEvents() {
           .map(it => it.name),
       );
       const name = cb.dataset.mcpToolToggle;
-      if (cb.checked) enabledSet.add(name);
+      const desired = cb.checked;
+      if (desired) enabledSet.add(name);
       else enabledSet.delete(name);
+      const lblSpan = cb.closest("label")?.querySelector("span.tx-sub");
+      cb.disabled = true;
       try {
         const res = await api("/api/mcp/settings", {
           method: "PUT",
@@ -5712,9 +5720,26 @@ function bindEvents() {
           }),
         });
         state.mcpStatus = res;
-        toast(`${name}: ${cb.checked ? t("mcp.tool_on") : t("mcp.tool_off")}`);
-        render();
-      } catch (err) { toast(err.message); render(); }
+        const updatedTools = res?.tools || [];
+        const updatedItem = updatedTools.find(it => it.name === name);
+        const isActive = updatedItem ? Boolean(updatedItem.active) : desired;
+        cb.checked = isActive;
+        if (lblSpan) lblSpan.textContent = isActive ? t("mcp.tool_on") : t("mcp.tool_off");
+        const heading = document.getElementById("mcp-tools-heading");
+        if (heading) {
+          heading.textContent = t(res?.running ? "mcp.tools_on" : "mcp.tools_off", {
+            n: updatedTools.filter(it => it.active).length,
+            total: updatedTools.length,
+          });
+        }
+        toast(`${name}: ${isActive ? t("mcp.tool_on") : t("mcp.tool_off")}`);
+      } catch (err) {
+        cb.checked = !desired;
+        if (lblSpan) lblSpan.textContent = !desired ? t("mcp.tool_on") : t("mcp.tool_off");
+        toast(err.message);
+      } finally {
+        cb.disabled = false;
+      }
     };
   });
 
