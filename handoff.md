@@ -1,0 +1,15 @@
+## 2026-12-29
+在项目根目录安装 Finora.app 0.3.0 arm64，保留原始 DMG。SHA-256 与 GitHub 发布记录一致，镜像校验通过，应用版本已核对。仅有临时签名，codesign 和 spctl 检查失败。未启动，未修改系统保护。无 Git 仓库或提交。FIN-001 待用户决定是否信任，再验证首次启动。
+
+用户确认信任后正常打开，未修改系统保护。FIN-001 已完成。原包首页 404，使用启动Finora.command 设置 FINANCE_FRONTEND_DIST，指向 upstream 中发布说明指定的 3e165b4（标签为 d65ed87）。verify-finora.sh 从 404 转为通过，全部前端 JS 语法检查通过，首页及 app.js 与源码一致。已看到中文创建账本页，未创建账户。下次仍用该脚本启动。无待办或新提交。
+
+## 2026-12-30
+upstream 的 remote 改为 bozelf200/finora，补全历史，从 3e165b4 切到 main（3abb69e，含 Revolut 弹窗修复 a1d276b）。无本地提交，未推送。用 rustup 安装 Rust 1.101.0（最小组件，未改 shell 配置；编译前需 `export PATH="$HOME/.cargo/bin:$PATH"`）。make test 27 项通过，make mac-app 成功，产物在 upstream/tauri-app/src-tauri/target/release/bundle/macos/Finora.app。临时数据库启动正常，首页和 app.js 与源码一致。仍为临时签名，版本号仍是 0.3.0。根目录 Finora.app 已替换为新版并启动，verify-finora.sh 通过，旧版移至废纸篓。待办 FIN-002：实测 Revolut 授权。
+
+分支 feature/finora-ux-batch1（本地，未推送），每项功能一个 commit：3607a90 MCP 权限先暂存再保存；201c2ae 语言切换；93aa658 银行入口；be2579b eToro 验证后自动导入持仓；411ebe5 密钥页面直达与二维码；7572fb8 工资分配与紧急备用金。FIN-003 至 FIN-008 均先红后绿，make test 通过（前端 32 项、Rust 32 项，基线为 Rust 27 项），并在临时数据库的浏览器界面中检查。未用真实 eToro 或银行账户测试。
+注意：加密账本只在创建时建表，旧账本不会自动补新表；salary_plan 表改为首次使用时创建，以后新增表也要这样处理。
+用户同意后已部署：upstream 切到 feature/finora-ux-batch1（7572fb8），make test 与 make mac-app 通过，根目录 Finora.app 已替换并启动，verify-finora.sh 通过，旧版在废纸篓。登录后的页面尚未在真实账本中查看。下一步：用户登录后查看工资分配页，再实测 Revolut 授权。
+用户已确认语言切换、MCP 权限和连接银行可用。eToro 手机 App 没有密钥设置，e280390 去掉其二维码，改为网页版说明和链接（前端测试 33 项通过，只改前端，重启应用即生效）。已向用户提出现金收支与现金预算方案，待确认。
+新登记 FIN-013 统计表、FIN-014 旅游识别、FIN-015 年目标与预测、FIN-016 比例建议，只登记未开发。
+应用户要求，待办、未完成事项和本文件移入 upstream 仓库，根目录保留链接。仓库是公开的，不要在这些文件里写账号、金额或密钥。
+开放项：FIN-002，FIN-009 至 FIN-016。
