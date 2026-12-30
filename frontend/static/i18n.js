@@ -801,6 +801,7 @@ const DICT = {
     "salary.save": "Save",
     "salary.saved": "Saved",
     "salary.adjust": "Adjust",
+    "keypage.etoro.web_only": "Use the eToro website in a browser. The phone app does not have this setting.",
   },
   zh: {
     "nav.overview": "总览",
@@ -1559,6 +1560,7 @@ const DICT = {
     "salary.save": "保存",
     "salary.saved": "已保存",
     "salary.adjust": "调整",
+    "keypage.etoro.web_only": "必须用浏览器打开 eToro 网页版，手机 App 里没有这个设置。",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -2317,6 +2319,7 @@ const DICT = {
     "salary.save": "Opslaan",
     "salary.saved": "Opgeslagen",
     "salary.adjust": "Aanpassen",
+    "keypage.etoro.web_only": "Gebruik de eToro-website in een browser. De telefoonapp heeft deze instelling niet.",
   },
 };
 

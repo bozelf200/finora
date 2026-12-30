@@ -25,3 +25,15 @@ test("each provider has numbered steps in every language", () => {
     }
   }
 });
+
+// The eToro phone app has no key settings, so its window must not suggest scanning a code.
+test("eToro says web only and links there; no QR code", () => {
+  const html = app.slice(app.indexOf("const keyPageHtml"), app.indexOf("const bindKeyPage"));
+  assert.match(html, /const webOnly = provider === "etoro"/);
+  assert.match(html, /webOnly \? "" : `<figure>/);
+  assert.match(html, /webOnly \? [^\n]*t\("keypage\.etoro\.web_only"\)[^\n]*id="key-page-link"/);
+  for (const [lang, words] of [["en", /web/i], ["zh", /网页版/], ["nl", /website/i]]) {
+    setLang(lang);
+    assert.match(t("keypage.etoro.web_only"), words, lang);
+  }
+});

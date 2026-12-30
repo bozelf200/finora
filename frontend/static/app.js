@@ -1,8 +1,8 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.59";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.59";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.59";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.59";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.60";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.60";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.60";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.60";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -5503,24 +5503,33 @@ function bindEvents() {
     return Boolean(w);
   };
   // Direct link, QR code and steps for the page where a provider's API keys are created.
-  const keyPageHtml = provider => `<div class="guide-box key-page" data-no-i18n>
+  const keyPageHtml = provider => {
+    const webOnly = provider === "etoro"; // the eToro phone app has no key settings, so no QR code
+    return `<div class="guide-box key-page" data-no-i18n>
       <div>
         <strong>${esc(t(`keypage.${provider}.title`))}</strong>
+        ${webOnly ? `<p style="margin:6px 0"><strong style="color:var(--warn)">${esc(t("keypage.etoro.web_only"))}</strong><br><a href="#" class="text-link" id="key-page-link"></a></p>` : ""}
         <ol class="tx-sub">${t(`keypage.${provider}.steps`).split("|").map(x => `<li>${esc(x)}</li>`).join("")}</ol>
         <div class="u-row-wrap">
           <button class="ctl sm primary" type="button" id="key-page-open" disabled>${esc(t("keypage.open"))}</button>
           <button class="ctl sm" type="button" id="key-page-copy" disabled>${esc(t("keypage.copy"))}</button>
         </div>
       </div>
-      <figure><div class="qr-box" id="key-page-qr"></div><figcaption class="tx-sub">${esc(t("keypage.scan"))}</figcaption></figure>
+      ${webOnly ? "" : `<figure><div class="qr-box" id="key-page-qr"></div><figcaption class="tx-sub">${esc(t("keypage.scan"))}</figcaption></figure>`}
     </div>`;
+  };
   const bindKeyPage = async provider => {
     const openBtn = document.getElementById("key-page-open");
     const copyBtn = document.getElementById("key-page-copy");
     const qr = document.getElementById("key-page-qr");
+    const link = document.getElementById("key-page-link");
     try {
       const page = await api(`/api/integrations/key-page/${provider}`);
-      qr.innerHTML = page.qr_svg;
+      if (qr) qr.innerHTML = page.qr_svg;
+      if (link) {
+        link.href = link.textContent = page.url;
+        link.onclick = e => { e.preventDefault(); openExternally(page.url); };
+      }
       openBtn.onclick = () => openExternally(page.url);
       copyBtn.onclick = async () => {
         try { await navigator.clipboard.writeText(page.url); toast(t("keypage.copied")); }
