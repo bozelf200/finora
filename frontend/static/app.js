@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.60";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.60";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.62";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.62";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -714,6 +714,229 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <div class="auth-footer-links"><button class="text-link" type="button" id="setup-mfa-skip">Skip for now →</button><span>Can enable anytime in Settings</span></div>
         </div>`;
     }
+  } else if (mode === "onboarding") {
+    const defaultOb = {
+      step: 1,
+      ebSub: 1,
+      mfaDone: Boolean(state.authStatus?.mfa_enabled),
+      prefsSaved: false,
+      currency: "EUR",
+      day: 1,
+      theme: localStorage.getItem("finora_theme") || "system",
+      ebAppId: "",
+      ebPemText: "",
+      ebPemName: "",
+      ebConfigured: Boolean(state.integrations?.enable_banking?.configured),
+      ebSessions: Array.isArray(state.integrations?.enable_banking?.sessions) ? state.integrations.enable_banking.sessions : [],
+      etConfigured: Boolean(state.integrations?.etoro?.configured),
+      etPosCount: 0,
+      mcpEnabled: Boolean(state.mcpStatus?.enabled),
+      mcpToken: "",
+    };
+    const ob = { ...defaultOb, ...(extra.ob || {}) };
+    const step = Math.min(6, Math.max(1, Number(ob.step || 1)));
+    const ebSub = Math.min(4, Math.max(1, Number(ob.ebSub || 1)));
+    const checkSvgHtml = (msg, inline = false) => `
+      <div class="onb-celebrate-wrap ${inline ? "inline" : ""}">
+        <div class="onb-check-stage">
+          <span class="onb-check-ripple"></span>
+          <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+          <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+          <svg class="onb-check-svg" viewBox="0 0 64 64" aria-hidden="true">
+            <circle class="onb-check-bg" cx="32" cy="32" r="26"/>
+            <circle class="onb-check-ring" cx="32" cy="32" r="26"/>
+            <path class="onb-check-mark" d="M21 33.2l7.4 7.4L44 24.4"/>
+          </svg>
+        </div>
+        ${msg ? `<div class="onb-celebrate-msg">${esc(msg)}</div>` : ""}
+      </div>`;
+    const progressHtml = `
+      <div class="onb-progress" aria-label="${esc(t("onb.step_label", { n: step, total: 6 }))}">
+        ${[1, 2, 3, 4, 5, 6].map(i => `<span class="onb-progress-bar ${i <= step ? "done" : ""}"></span>`).join("")}
+        <span class="onb-progress-lbl">${esc(t("onb.step_label", { n: step, total: 6 }))}</span>
+        ${step === 3 ? `<span class="onb-sub-badge">${esc(t("onb.sub_label", { n: ebSub, total: 4 }))}</span>` : ""}
+      </div>`;
+    let inner = "";
+    if (step === 1) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s1_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s1_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        ${ob.mfaDone
+          ? `<div class="banner ok" style="margin-bottom:14px">✓ ${esc(t("onb.s1_done"))}</div>
+             <div class="onb-actions"><button class="ctl primary auth-submit" type="button" id="onb-skip-step">${esc(t("onb.next"))}</button></div>`
+          : `<div class="banner" style="margin-bottom:14px">${esc(t("onb.s1_hint"))}</div>
+             <div class="stack" style="gap:10px">
+               <button class="ctl primary auth-submit" type="button" id="onb-setup-mfa-btn">${esc(t("onb.s1_cta"))}</button>
+               <div class="onb-actions" style="justify-content:flex-end">
+                 <button class="ctl ghost" type="button" id="onb-skip-step">${esc(t("onb.skip_step"))} →</button>
+               </div>
+             </div>`}`;
+    } else if (step === 2) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s2_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s2_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="onb-step2-form" class="stack" style="gap:12px">
+          <label class="auth-field">${esc(t("onb.s2_currency"))}
+            <select name="base_currency" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:var(--surface);color:var(--ink)">
+              ${["EUR", "USD", "GBP", "CNY", "CHF", "JPY"].map(c => `<option value="${c}" ${ob.currency === c ? "selected" : ""}>${c}</option>`).join("")}
+            </select>
+          </label>
+          <label class="auth-field">${esc(t("onb.s2_day"))}
+            <input name="month_start_day" type="number" min="1" max="28" value="${esc(ob.day)}" required>
+          </label>
+          <label class="auth-field">${esc(t("onb.s2_theme"))}
+            <select name="theme" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:var(--surface);color:var(--ink)">
+              <option value="system" ${ob.theme === "system" ? "selected" : ""}>${esc(t("onb.theme_system"))}</option>
+              <option value="light" ${ob.theme === "light" ? "selected" : ""}>${esc(t("onb.theme_light"))}</option>
+              <option value="dark" ${ob.theme === "dark" ? "selected" : ""}>${esc(t("onb.theme_dark"))}</option>
+            </select>
+          </label>
+          <div class="onb-actions" style="margin-top:4px">
+            <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+            <button class="ctl primary auth-submit" type="submit">${esc(t("onb.save_next"))}</button>
+            <button class="ctl ghost" type="button" id="onb-skip-step">${esc(t("onb.skip_step"))}</button>
+          </div>
+        </form>`;
+    } else if (step === 3 && ebSub === 1) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_1_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s3_1_sub"))}</p>
+        <div class="banner" style="margin-bottom:12px">${esc(t("onb.s3_1_hint"))}</div>
+        <div class="onb-copy-row" style="margin-bottom:16px">
+          <code>https://enablebanking.com/cp/login</code>
+          <button class="ctl sm" type="button" id="onb-eb-open-cp">${esc(t("onb.open_site"))}</button>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_1_done"))}</button>
+          <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+        </div>`;
+    } else if (step === 3 && ebSub === 2) {
+      const cbUrl = "https://bozelf200.github.io/finora/callback.html";
+      const privUrl = "https://bozelf200.github.io/finora/privacy.html";
+      const termsUrl = "https://bozelf200.github.io/finora/terms.html";
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_2_title"))}</h1>
+        <img class="onb-guide-thumb" id="onb-guide-img" src="/enable-banking-guide.png" alt="Enable Banking setup guide" style="margin-bottom:10px">
+        <div class="stack" style="gap:6px;margin-bottom:10px">
+          <div class="onb-copy-row"><code>${esc(cbUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(cbUrl)}">${esc(t("onb.copy"))}</button></div>
+          <div class="onb-copy-row"><code>${esc(privUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(privUrl)}">${esc(t("onb.copy"))}</button></div>
+          <div class="onb-copy-row"><code>${esc(termsUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(termsUrl)}">${esc(t("onb.copy"))}</button></div>
+        </div>
+        <div class="banner" style="margin-bottom:12px;font-size:12px">${esc(t("onb.s3_2_hint"))}</div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_2_done"))}</button>
+          <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+        </div>`;
+    } else if (step === 3 && ebSub === 3) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_3_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s3_3_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        ${ob.ebConfigured ? `<div class="banner ok" style="margin-bottom:10px">✓ ${esc(t("onb.s3_3_saved"))}</div>` : ""}
+        <form id="onb-eb-cfg-form" class="stack" style="gap:11px">
+          <label class="auth-field">${esc(t("onb.s3_3_appid"))}
+            <input name="app_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="${esc(ob.ebAppId)}" autocomplete="off">
+          </label>
+          <label class="onb-file-drop" for="onb-pem-file">
+            <strong>${esc(t("onb.s3_3_drop"))}</strong>
+            <span>${esc(t("onb.s3_3_drop_sub"))}</span>
+            ${ob.ebPemName ? `<div class="onb-file-pill">✓ ${esc(t("onb.s3_3_loaded", { name: ob.ebPemName }))}</div>` : ""}
+            <input id="onb-pem-file" type="file" accept=".pem,.key,.txt" hidden>
+          </label>
+          <details class="auth-adv">
+            <summary>${esc(t("onb.s3_3_manual"))}</summary>
+            <textarea name="pem_manual" rows="4" placeholder="-----BEGIN PRIVATE KEY-----" style="width:100%;margin-top:6px;font-family:monospace;font-size:11px">${esc(ob.ebPemText)}</textarea>
+          </details>
+          <div class="onb-actions" style="margin-top:2px">
+            <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+            <button class="ctl primary auth-submit" type="submit" id="onb-eb-cfg-submit">${esc(t("onb.s3_3_save"))}</button>
+            <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+          </div>
+        </form>`;
+    } else if (step === 3 && ebSub === 4) {
+      const sessions = Array.isArray(ob.ebSessions) ? ob.ebSessions : [];
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_4_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s3_4_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        ${!ob.ebConfigured ? `<div class="banner warn" style="margin-bottom:10px">${esc(t("onb.s3_4_need_cfg"))}</div>` : ""}
+        <div class="stack" style="gap:8px;margin-bottom:12px">
+          ${sessions.length
+            ? sessions.map(s => `<div class="onb-list-card"><div><strong>${esc(s.aspsp_name || "Bank")}</strong><span>${esc(s.aspsp_country || "")}</span></div><span class="tag ok">✓</span></div>`).join("")
+            : `<div class="tx-sub" style="padding:10px 4px">${esc(t("onb.s3_4_empty"))}</div>`}
+          <button class="ctl" type="button" id="onb-link-bank-btn" ${ob.ebConfigured ? "" : "disabled"} style="width:100%;justify-content:center;border-style:dashed;color:var(--accent);border-color:var(--accent-fill)">
+            ${esc(t(sessions.length ? "onb.s3_4_add_more" : "onb.s3_4_add"))}
+          </button>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_4_next"))}</button>
+          <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_step"))}</button>
+        </div>`;
+    } else if (step === 4) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s4_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s4_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        <div class="stack" style="gap:8px;margin-bottom:14px">
+          <div class="onb-list-card">
+            <div><strong>eToro Portfolio</strong><span>${ob.etConfigured ? esc(t("onb.s4_etoro_synced", { n: ob.etPosCount })) : esc(t("onb.s4_etoro_desc"))}</span></div>
+            <button class="ctl sm ${ob.etConfigured ? "" : "primary"}" type="button" id="onb-etoro-btn">${esc(t(ob.etConfigured ? "onb.s4_edit" : "onb.s4_connect"))}</button>
+          </div>
+          <div class="onb-list-card" style="opacity:0.78">
+            <div><strong>${esc(t("onb.s4_other_t"))}</strong><span>${esc(t("onb.s4_other_d"))}</span></div>
+            <span class="tag">${esc(t("onb.s4_optional"))}</span>
+          </div>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-skip-step">${esc(t("onb.s4_next"))}</button>
+          <button class="ctl ghost" type="button" id="onb-step4-skip">${esc(t("onb.skip_step"))}</button>
+        </div>`;
+    } else if (step === 5) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s5_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s5_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        <div class="banner" style="margin-bottom:12px;font-size:12px">${esc(t("onb.s5_privacy"))}</div>
+        <div class="onb-list-card" style="margin-bottom:12px">
+          <div><strong>MCP Server</strong><span>127.0.0.1:17422/mcp</span></div>
+          <span class="tag ${ob.mcpEnabled ? "ok" : ""}">${esc(t(ob.mcpEnabled ? "onb.s5_status_on" : "onb.s5_status_off"))}</span>
+        </div>
+        ${ob.mcpToken
+          ? `<div class="banner ok" style="margin-bottom:12px">
+               <div style="font-size:11.5px;margin-bottom:6px">${esc(t("onb.s5_token_warn"))}</div>
+               <div class="onb-copy-row"><code>${esc(ob.mcpToken)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(ob.mcpToken)}">${esc(t("onb.copy"))}</button></div>
+             </div>`
+          : (!ob.mcpEnabled ? `<button class="ctl" type="button" id="onb-mcp-enable-btn" style="width:100%;justify-content:center;margin-bottom:12px;color:var(--accent);border-color:var(--accent-fill)">${esc(t("onb.s5_enable"))}</button>` : "")}
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-skip-step">${esc(t("onb.next"))}</button>
+          <button class="ctl ghost" type="button" id="onb-step5-skip">${esc(t("onb.skip_step"))}</button>
+        </div>`;
+    } else {
+      const bankCount = Array.isArray(ob.ebSessions) ? ob.ebSessions.length : 0;
+      inner = `
+        ${checkSvgHtml("", true)}
+        <h1 class="auth-title" style="text-align:center">${esc(t("onb.s6_title"))}</h1>
+        <p class="auth-sub" style="text-align:center">${esc(t("onb.s6_sub"))}</p>
+        <div class="onb-summary-list">
+          <div class="onb-summary-row"><span class="onb-dot ${ob.mfaDone ? "ok" : ""}">${ob.mfaDone ? "✓" : "○"}</span><span>${esc(ob.mfaDone ? t("onb.sum_mfa_on") : t("onb.sum_mfa_off"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${ob.prefsSaved ? "ok" : ""}">${ob.prefsSaved ? "✓" : "○"}</span><span>${esc(ob.prefsSaved ? t("onb.sum_prefs", { cur: ob.currency, day: ob.day }) : t("onb.sum_prefs_skip"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${bankCount > 0 ? "ok" : ""}">${bankCount > 0 ? "✓" : "○"}</span><span>${esc(bankCount > 0 ? t("onb.sum_banks_on", { n: bankCount }) : t("onb.sum_banks_off"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${ob.etConfigured ? "ok" : ""}">${ob.etConfigured ? "✓" : "○"}</span><span>${esc(ob.etConfigured ? t("onb.sum_inv_on", { n: ob.etPosCount }) : t("onb.sum_inv_off"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${ob.mcpEnabled ? "ok" : ""}">${ob.mcpEnabled ? "✓" : "○"}</span><span>${esc(ob.mcpEnabled ? t("onb.sum_mcp_on") : t("onb.sum_mcp_off"))}</span></div>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-enter-app">${esc(t("onb.enter_btn"))}</button>
+        </div>`;
+    }
+    stepHtml = `<div class="auth-step-slide onb-step-enter" data-no-i18n>${progressHtml}${inner}</div>`;
   } else if (mode === "unlock") {
     const kekMode = extra.kekMode || state.authStatus?.kek_mode || "password";
     stepHtml = `
@@ -856,14 +1079,8 @@ function bindAuthPaneEvents(scope, mode, extra) {
       downloadRecoveryKeyTxt(extra.recoveryKey, state.authStatus?.username, extra.recoveryFp);
       rkDl.textContent = "Downloaded ✓";
     };
-    if (rkCont) rkCont.onclick = async () => {
-      try {
-        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
-        renderAuthExperience("setup-mfa", "", { enroll });
-      } catch {
-        showWorkspaceShell();
-        await loadAll();
-      }
+    if (rkCont) rkCont.onclick = () => {
+      renderAuthExperience("onboarding", "", { ob: { step: 1, prefsSaved: false, currency: "EUR", day: 1, theme: localStorage.getItem("finora_theme") || "system", mfaDone: false, source: "" } });
     };
 
     const unlockForm = document.getElementById("vault-unlock-form");
@@ -914,16 +1131,339 @@ function bindAuthPaneEvents(scope, mode, extra) {
         if (res.recovery_key) {
           renderAuthExperience("save-recovery", "", { recoveryKey: res.recovery_key, recoveryFp: res.recovery_fingerprint });
         } else {
-          const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
-          renderAuthExperience("setup-mfa", "", { enroll });
+          renderAuthExperience("onboarding", "", { ob: { step: 1, prefsSaved: false, currency: "EUR", day: 1, theme: localStorage.getItem("finora_theme") || "system", mfaDone: false, source: "" } });
         }
       } catch (err) {
         renderAuthExperience("setup", err.message);
       }
     };
 
+    const playOnbSuccess = (msg, nextFn) => {
+      const vp = document.querySelector("#auth-root .auth-step-viewport");
+      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!vp || reduced) { nextFn(); return; }
+      vp.innerHTML = `
+        <div class="onb-celebrate-wrap">
+          <div class="onb-check-stage">
+            <span class="onb-check-ripple"></span>
+            <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+            <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+            <svg class="onb-check-svg" viewBox="0 0 64 64" aria-hidden="true">
+              <circle class="onb-check-bg" cx="32" cy="32" r="26"/>
+              <circle class="onb-check-ring" cx="32" cy="32" r="26"/>
+              <path class="onb-check-mark" d="M21 33.2l7.4 7.4L44 24.4"/>
+            </svg>
+          </div>
+          <div class="onb-celebrate-msg">${esc(msg)}</div>
+        </div>`;
+      setTimeout(nextFn, 880);
+    };
+    const defaultObState = {
+      step: 1,
+      ebSub: 1,
+      mfaDone: Boolean(state.authStatus?.mfa_enabled),
+      prefsSaved: false,
+      currency: "EUR",
+      day: 1,
+      theme: localStorage.getItem("finora_theme") || "system",
+      ebAppId: "",
+      ebPemText: "",
+      ebPemName: "",
+      ebConfigured: Boolean(state.integrations?.enable_banking?.configured),
+      ebSessions: Array.isArray(state.integrations?.enable_banking?.sessions) ? state.integrations.enable_banking.sessions : [],
+      etConfigured: Boolean(state.integrations?.etoro?.configured),
+      etPosCount: 0,
+      mcpEnabled: Boolean(state.mcpStatus?.enabled),
+      mcpToken: "",
+    };
+    const ob = { ...defaultObState, ...(extra.ob || {}) };
+    const goOb = nextOb => renderAuthExperience("onboarding", "", { ob: nextOb });
+    const goPrev = () => {
+      if (ob.step === 3 && ob.ebSub > 1) return goOb({ ...ob, ebSub: ob.ebSub - 1 });
+      if (ob.step === 4) return goOb({ ...ob, step: 3, ebSub: ob.ebConfigured ? 4 : 1 });
+      return goOb({ ...ob, step: Math.max(1, Number(ob.step || 1) - 1) });
+    };
+    const openOnbExternal = async url => {
+      const inv = window.__TAURI__?.core?.invoke;
+      if (inv) { try { await inv("open_external_url", { url }); return; } catch {} }
+      window.open(url, "_blank", "noopener,noreferrer");
+    };
+    const refreshOnbEb = async baseOb => {
+      try {
+        const ov = await api("/api/integrations/status");
+        state.integrations = ov;
+        return {
+          ...baseOb,
+          ebConfigured: Boolean(ov?.enable_banking?.configured),
+          ebSessions: Array.isArray(ov?.enable_banking?.sessions) ? ov.enable_banking.sessions : [],
+          etConfigured: Boolean(ov?.etoro?.configured),
+        };
+      } catch {
+        return baseOb;
+      }
+    };
+
+    const onbPrev = document.getElementById("onb-prev-step");
+    if (onbPrev) onbPrev.onclick = goPrev;
+    const onbSkipStep = document.getElementById("onb-skip-step");
+    if (onbSkipStep) onbSkipStep.onclick = () => goOb({ ...ob, step: Math.min(6, Number(ob.step || 1) + 1), ebSub: 1 });
+    const onbStep4Skip = document.getElementById("onb-step4-skip");
+    if (onbStep4Skip) onbStep4Skip.onclick = () => goOb({ ...ob, step: 5 });
+    const onbStep5Skip = document.getElementById("onb-step5-skip");
+    if (onbStep5Skip) onbStep5Skip.onclick = () => goOb({ ...ob, step: 6 });
+    const onbSkipBank = document.getElementById("onb-skip-bank");
+    if (onbSkipBank) onbSkipBank.onclick = () => goOb({ ...ob, step: 4 });
+    const onbEbNext = document.getElementById("onb-eb-next");
+    if (onbEbNext) onbEbNext.onclick = async () => {
+      if (ob.ebSub < 4) {
+        const nextSub = ob.ebSub + 1;
+        const cur = nextSub === 4 ? await refreshOnbEb(ob) : ob;
+        goOb({ ...cur, step: 3, ebSub: nextSub });
+      } else {
+        goOb({ ...ob, step: 4 });
+      }
+    };
+
+    scope.querySelectorAll("[data-onb-copy]").forEach(btn => {
+      btn.onclick = async () => {
+        const ok = await copyTextSafe(btn.dataset.onbCopy || "");
+        btn.textContent = ok ? t("onb.copied") : t("onb.copy");
+        if (ok) setTimeout(() => { if (document.contains(btn)) btn.textContent = t("onb.copy"); }, 1500);
+      };
+    });
+
+    const onbMfaBtn = document.getElementById("onb-setup-mfa-btn");
+    if (onbMfaBtn) onbMfaBtn.onclick = async () => {
+      try {
+        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
+        renderAuthExperience("setup-mfa", "", { enroll, fromOnboarding: true, ob });
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message, { ob });
+      }
+    };
+
+    const onbS2 = document.getElementById("onb-step2-form");
+    if (onbS2) onbS2.onsubmit = async e => {
+      e.preventDefault();
+      const currency = e.target.base_currency.value || "EUR";
+      const day = Math.min(28, Math.max(1, Number(e.target.month_start_day.value) || 1));
+      const themeVal = e.target.theme.value || "system";
+      try {
+        await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: currency, month_start_day: day }) });
+        applyTheme(themeVal);
+        const nextOb = { ...ob, step: 3, ebSub: 1, prefsSaved: true, currency, day, theme: themeVal };
+        playOnbSuccess(t("onb.s2_ok_anim"), () => goOb(nextOb));
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message, { ob: { ...ob, step: 2, currency, day, theme: themeVal } });
+      }
+    };
+
+    const onbOpenCp = document.getElementById("onb-eb-open-cp");
+    if (onbOpenCp) onbOpenCp.onclick = () => openOnbExternal("https://enablebanking.com/cp/login");
+
+    const onbGuideImg = document.getElementById("onb-guide-img");
+    if (onbGuideImg) onbGuideImg.onclick = () => {
+      openActionDialog("Enable Banking Guide", "", `<img src="/enable-banking-guide.png" alt="Enable Banking setup guide" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--line)">`);
+    };
+
+    const onbPemFile = document.getElementById("onb-pem-file");
+    if (onbPemFile) onbPemFile.onchange = async e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const appIdVal = document.querySelector("#onb-eb-cfg-form input[name=app_id]")?.value || ob.ebAppId;
+        const guessUuid = (!appIdVal && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pem$/i.test(file.name))
+          ? file.name.replace(/\.pem$/i, "")
+          : appIdVal;
+        goOb({ ...ob, step: 3, ebSub: 3, ebAppId: guessUuid, ebPemText: text, ebPemName: file.name });
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message || "Could not read .pem file", { ob });
+      }
+    };
+
+    const onbEbCfg = document.getElementById("onb-eb-cfg-form");
+    if (onbEbCfg) onbEbCfg.onsubmit = async e => {
+      e.preventDefault();
+      const appId = e.target.app_id.value.trim();
+      const pem = (e.target.pem_manual?.value || ob.ebPemText || "").trim();
+      const btn = document.getElementById("onb-eb-cfg-submit");
+      if (btn) { btn.disabled = true; btn.textContent = "Verifying…"; }
+      try {
+        await api("/api/credentials/enablebanking", {
+          method: "PUT",
+          body: JSON.stringify({ application_id: appId || null, private_key_pem: pem || null, verify: true }),
+        });
+        const refreshed = await refreshOnbEb({ ...ob, ebAppId: appId, ebPemText: pem, ebConfigured: true });
+        playOnbSuccess(t("onb.s3_3_ok_anim"), () => goOb({ ...refreshed, step: 3, ebSub: 4 }));
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message || "Verification failed", { ob: { ...ob, ebAppId: appId, ebPemText: pem } });
+      }
+    };
+
+    const onbLinkBankBtn = document.getElementById("onb-link-bank-btn");
+    if (onbLinkBankBtn) onbLinkBankBtn.onclick = () => {
+      const wiz = { step: 1, country: localStorage.getItem("finora_eb_last_country") || "NL", psuType: "personal", banks: [], search: "", selectedBank: null, redirectUrl: getEbRedirectUrl(), validDays: 89, err: "", loading: false, authUrl: "" };
+      let unlisten = null;
+      const cleanup = () => { if (typeof unlisten === "function") { try { unlisten(); } catch {} unlisten = null; } };
+      const countries = [
+        ["NL", "Netherlands / 荷兰"], ["BE", "Belgium / 比利时"], ["DE", "Germany / 德国"], ["FR", "France / 法国"],
+        ["ES", "Spain / 西班牙"], ["IT", "Italy / 意大利"], ["AT", "Austria / 奥地利"], ["IE", "Ireland / 爱尔兰"],
+        ["PT", "Portugal / 葡萄牙"], ["PL", "Poland / 波兰"], ["LU", "Luxembourg / 卢森堡"], ["SE", "Sweden / 瑞典"],
+        ["NO", "Norway / 挪威"], ["DK", "Denmark / 丹麦"], ["FI", "Finland / 芬兰"], ["GB", "United Kingdom / 英国"],
+        ["CZ", "Czechia / 捷克"], ["SK", "Slovakia / 斯洛伐克"], ["HU", "Hungary / 匈牙利"], ["RO", "Romania / 罗马尼亚"],
+      ];
+      const renderModal = () => {
+        let html = "";
+        if (wiz.step === 1) {
+          html = `<div class="stack u-gap-10" data-no-i18n>
+            ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
+            <label class="field">${esc(t("ebw.country"))}<select id="obw-country">${countries.map(([c, l]) => `<option value="${c}" ${wiz.country === c ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+            <div class="u-row-end"><button class="ctl ghost" type="button" id="obw-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="button" id="obw-next-1" ${wiz.loading ? "disabled" : ""}>${wiz.loading ? esc(t("ebw.loading")) : esc(t("ebw.next"))}</button></div>
+          </div>`;
+        } else if (wiz.step === 2) {
+          const q = wiz.search.trim().toLowerCase();
+          const list = q ? wiz.banks.filter(b => `${b.name} ${b.country}`.toLowerCase().includes(q)) : wiz.banks;
+          html = `<div class="stack u-gap-10" data-no-i18n>
+            <input class="input" id="obw-search" placeholder="${esc(t("ebw.search_ph"))}" value="${esc(wiz.search)}">
+            <div style="max-height:240px;overflow-y:auto;display:grid;gap:6px">${list.map(b => {
+              const picked = wiz.selectedBank && wiz.selectedBank.name === b.name && wiz.selectedBank.country === b.country;
+              return `<button type="button" class="event-card" data-obw-bank="${esc(b.name)}|${esc(b.country)}" style="text-align:left;padding:9px 11px;${picked ? "border-color:var(--cobalt);background:rgba(29,78,216,0.08)" : ""}"><strong>${esc(b.name)}</strong> <span class="tag">${esc(b.country)}</span></button>`;
+            }).join("")}</div>
+            <div class="u-row-end"><button class="ctl ghost" type="button" id="obw-back-2">${esc(t("ebw.back"))}</button><button class="ctl primary" type="button" id="obw-next-2" ${wiz.selectedBank ? "" : "disabled"}>${esc(t("ebw.go"))}</button></div>
+          </div>`;
+        } else {
+          html = `<form id="obw-code-form" class="stack u-gap-10" data-no-i18n>
+            <div class="guide-box" style="margin:0"><strong>${esc(wiz.selectedBank?.name || "")}</strong><div class="tx-sub">${esc(t("ebw.wait_hint"))}</div></div>
+            <label class="field">${esc(t("ebcode.label"))}<textarea name="code" rows="2" placeholder="https://...?code=..." required></textarea></label>
+            <div id="obw-status">${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}</div>
+            <div class="u-row-end" style="justify-content:space-between">
+              <button class="ctl sm ghost" type="button" id="obw-open-browser">${esc(t("ebw.open_browser"))}</button>
+              <div style="display:flex;gap:8px"><button class="ctl ghost" type="button" id="obw-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit" id="obw-submit">${esc(t("ebcode.submit"))}</button></div>
+            </div>
+          </form>`;
+        }
+        openActionDialog(t("ebw.title"), "", html, () => {
+          const cancel = document.getElementById("obw-cancel"); if (cancel) cancel.onclick = () => { cleanup(); closeActionDialog(); };
+          if (wiz.step === 1) {
+            document.getElementById("obw-country").onchange = ev => { wiz.country = ev.target.value; };
+            document.getElementById("obw-next-1").onclick = async () => {
+              wiz.loading = true; wiz.err = ""; renderModal();
+              try {
+                localStorage.setItem("finora_eb_last_country", wiz.country);
+                const list = await api(`/api/integrations/enable-banking/aspsps?country=${encodeURIComponent(wiz.country)}&psu_type=personal`);
+                wiz.banks = Array.isArray(list) ? list : [];
+                wiz.selectedBank = wiz.banks.length === 1 ? wiz.banks[0] : null;
+                wiz.step = 2;
+              } catch (er) { wiz.err = er.message; } finally { wiz.loading = false; renderModal(); }
+            };
+          } else if (wiz.step === 2) {
+            document.getElementById("obw-search").oninput = ev => { wiz.search = ev.target.value; renderModal(); document.getElementById("obw-search")?.focus(); };
+            document.querySelectorAll("[data-obw-bank]").forEach(btn => {
+              btn.onclick = () => { const [n, c] = btn.dataset.obwBank.split("|"); wiz.selectedBank = wiz.banks.find(b => b.name === n && b.country === c) || null; renderModal(); };
+            });
+            document.getElementById("obw-back-2").onclick = () => { wiz.step = 1; renderModal(); };
+            document.getElementById("obw-next-2").onclick = async () => {
+              try {
+                const res = await api("/api/integrations/enable-banking/authorize", { method: "POST", body: JSON.stringify({ aspsp_name: wiz.selectedBank.name, country: wiz.selectedBank.country, redirect_url: wiz.redirectUrl, psu_type: "personal", valid_days: 89 }) });
+                if (res.url) {
+                  wiz.authUrl = res.url; wiz.step = 3; renderModal();
+                  const inv = window.__TAURI__?.core?.invoke;
+                  if (inv) await inv("open_bank_auth_window", { url: res.url }).catch(() => openOnbExternal(res.url));
+                  else openOnbExternal(res.url);
+                }
+              } catch (er) { wiz.err = er.message; wiz.step = 1; renderModal(); }
+            };
+          } else {
+            const doExchange = async codeRaw => {
+              const st = document.getElementById("obw-status");
+              const sub = document.getElementById("obw-submit");
+              if (sub) { sub.disabled = true; sub.textContent = t("ebcode.verifying"); }
+              try {
+                await api("/api/integrations/enable-banking/exchange", { method: "POST", body: JSON.stringify({ code: codeRaw }) });
+                cleanup(); closeActionDialog();
+                const refreshed = await refreshOnbEb(ob);
+                playOnbSuccess(t("onb.s3_4_ok_anim"), () => goOb({ ...refreshed, step: 3, ebSub: 4 }));
+              } catch (er) {
+                if (st) st.innerHTML = `<div class="banner warn" style="margin:0">${esc(er.message)}</div>`;
+                if (sub) { sub.disabled = false; sub.textContent = t("ebcode.submit"); }
+              }
+            };
+            document.getElementById("obw-open-browser").onclick = () => { if (wiz.authUrl) openOnbExternal(wiz.authUrl); };
+            cleanup();
+            if (window.__TAURI__?.event?.listen) {
+              window.__TAURI__.event.listen("bank-auth-result", ev => {
+                const p = ev?.payload || {};
+                if (p.code) doExchange(p.code);
+                else if (p.error) document.getElementById("obw-status").innerHTML = `<div class="banner warn" style="margin:0">${esc(p.error)}</div>`;
+              }).then(fn => { unlisten = fn; }).catch(() => {});
+            }
+            document.getElementById("obw-code-form").onsubmit = ev => { ev.preventDefault(); doExchange(ev.target.code.value.trim()); };
+          }
+        });
+      };
+      renderModal();
+    };
+
+    const onbEtoroBtn = document.getElementById("onb-etoro-btn");
+    if (onbEtoroBtn) onbEtoroBtn.onclick = () => {
+      openActionDialog("eToro Portfolio", "Read-only holdings sync (auto-syncs after connecting)", `
+        <form id="onb-et-form" class="stack u-gap-10">
+          <label class="field">Environment<select name="env"><option value="real">Real</option><option value="demo">Demo</option></select></label>
+          <label class="field">Public API key<input name="pub" type="password" required></label>
+          <label class="field">User key<input name="sec" type="password" required></label>
+          <div id="onb-et-err" class="tx-sub" style="color:var(--bad)" role="alert"></div>
+          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit" id="onb-et-sub">Verify &amp; sync</button></div>
+        </form>`, () => {
+        document.getElementById("ad-cancel").onclick = closeActionDialog;
+        document.getElementById("onb-et-form").onsubmit = async ev => {
+          ev.preventDefault();
+          const btn = document.getElementById("onb-et-sub");
+          const errEl = document.getElementById("onb-et-err");
+          errEl.textContent = ""; btn.disabled = true; btn.textContent = "Verifying…";
+          try {
+            await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: ev.target.env.value, public_key: ev.target.pub.value.trim(), secret_key: ev.target.sec.value.trim(), verify: true }) });
+            btn.textContent = t("etoro.syncing");
+            let count = 0;
+            try { const sr = await api("/api/integrations/etoro/sync", { method: "POST" }); count = Number(sr?.position_count ?? 0); } catch {}
+            closeActionDialog();
+            playOnbSuccess(t("onb.s4_ok_anim"), () => goOb({ ...ob, step: 4, etConfigured: true, etPosCount: count }));
+          } catch (er) {
+            errEl.textContent = er.message || "Verification failed";
+            btn.disabled = false; btn.textContent = "Verify & sync";
+          }
+        };
+      });
+    };
+
+    const onbMcpBtn = document.getElementById("onb-mcp-enable-btn");
+    if (onbMcpBtn) onbMcpBtn.onclick = async () => {
+      onbMcpBtn.disabled = true;
+      try {
+        const res = await api("/api/mcp/settings", { method: "PUT", body: JSON.stringify({ enabled: true, port: Number(state.mcpStatus?.port || 17422) }) });
+        state.mcpStatus = res;
+        const tok = res?.new_token || "";
+        playOnbSuccess(t("onb.s5_ok_anim"), () => goOb({ ...ob, step: 5, mcpEnabled: true, mcpToken: tok }));
+      } catch (er) {
+        renderAuthExperience("onboarding", er.message, { ob });
+      }
+    };
+
+    const onbEnter = document.getElementById("onb-enter-app");
+    if (onbEnter) onbEnter.onclick = async () => {
+      state.page = "dashboard";
+      showWorkspaceShell();
+      await loadAll();
+    };
+
     const smSkip = document.getElementById("setup-mfa-skip");
-    if (smSkip) smSkip.onclick = async () => { showWorkspaceShell(); await loadAll(); };
+    if (smSkip) smSkip.onclick = async () => {
+      if (extra.fromOnboarding) {
+        goOb({ ...ob, step: 2, mfaDone: false });
+      } else {
+        showWorkspaceShell(); await loadAll();
+      }
+    };
 
     const smConfirm = document.getElementById("setup-mfa-confirm");
     if (smConfirm) smConfirm.onsubmit = async e => {
@@ -933,9 +1473,9 @@ function bindAuthPaneEvents(scope, mode, extra) {
           method: "POST",
           body: JSON.stringify({ code: e.target.code.value.trim() }),
         });
-        renderAuthExperience("setup-mfa", "", { recovery: res.recovery_codes });
+        renderAuthExperience("setup-mfa", "", { recovery: res.recovery_codes, fromOnboarding: extra.fromOnboarding, ob: extra.ob });
       } catch (err) {
-        renderAuthExperience("setup-mfa", err.message, { enroll: extra.enroll });
+        renderAuthExperience("setup-mfa", err.message, { enroll: extra.enroll, fromOnboarding: extra.fromOnboarding, ob: extra.ob });
       }
     };
 
@@ -950,7 +1490,13 @@ function bindAuthPaneEvents(scope, mode, extra) {
       setupRcDl.textContent = "Downloaded ✓";
     };
     const smDone = document.getElementById("setup-mfa-done");
-    if (smDone) smDone.onclick = async () => { showWorkspaceShell(); await loadAll(); };
+    if (smDone) smDone.onclick = async () => {
+      if (extra.fromOnboarding) {
+        playOnbSuccess(t("onb.s1_ok_anim"), () => goOb({ ...ob, step: 2, mfaDone: true }));
+      } else {
+        showWorkspaceShell(); await loadAll();
+      }
+    };
 
     const mfaBack = document.getElementById("mfa-back-btn");
     if (mfaBack) mfaBack.onclick = () => { state.mfaChallengeToken = ""; renderAuthExperience("login", ""); };

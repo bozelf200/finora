@@ -857,11 +857,21 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
 
     let (eb_has_app, eb_masked, eb_has_pem, _) = creds("enablebanking");
     let (et_has_pub, et_masked, et_has_sec, et_env) = creds("etoro");
-    let eb_sessions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM provider_sessions WHERE provider = 'enablebanking' AND status = 'active'",
-        [],
-        |r| r.get(0),
+    let mut sess_stmt = conn.prepare(
+        "SELECT aspsp_name, aspsp_country, status FROM provider_sessions
+         WHERE provider = 'enablebanking' AND status = 'active'
+         ORDER BY updated_at DESC",
     )?;
+    let eb_session_list: Vec<Value> = sess_stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "aspsp_name": r.get::<_, String>(0)?,
+                "aspsp_country": r.get::<_, String>(1)?,
+                "status": r.get::<_, String>(2)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let eb_sessions = eb_session_list.len() as i64;
     let mut stmt = conn.prepare(
         "SELECT provider, status, imported_count, detail, finished_at FROM sync_runs ORDER BY id DESC LIMIT 8",
     )?;
@@ -884,6 +894,7 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
             "application_id_masked": eb_masked,
             "has_private_key": eb_has_pem,
             "active_sessions": eb_sessions,
+            "sessions": eb_session_list,
         },
         "etoro": {
             "configured": et_has_pub && et_has_sec,
