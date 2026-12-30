@@ -25,6 +25,7 @@ pub const FINANCIAL_TABLES: &[&str] = &[
     "savings_goal_entries",
     "savings_goals",
     "salary_plan",
+    "fixed_costs",
     "pending_bank_accounts",
     "account_external_links",
     "integration_settings",

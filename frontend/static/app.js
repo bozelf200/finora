@@ -2,6 +2,7 @@
 import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.60";
 import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.60";
 import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.60";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.60";
 import { bindCash, cashHtml } from "./cash.js?v=2.26.60";
 import { bootMobileStandalone } from "./mobile.js?v=2.26.60";
 
@@ -1181,7 +1182,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules, transferRules,
-      transfers, refunds, events, goalsData, salaryPlan, cash, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
+      transfers, refunds, events, goalsData, salaryPlan, cash, fixedCosts, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -1198,6 +1199,7 @@ async function loadAll() {
       api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
       api("/api/salary-plan").catch(() => null),
       api("/api/cash").catch(() => null),
+      api("/api/fixed-costs").catch(() => null),
       api("/api/receivables").catch(() => ({ receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } })),
       api("/api/wealth"),
       api(`/api/investments/trends?range=${encodeURIComponent(state.invRange || "1m")}`).catch(() => null),
@@ -1218,7 +1220,7 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules, transferRules: Array.isArray(transferRules) ? transferRules : [],
-      transfers, refunds, events, goalsData, salaryPlan, cash, receivablesData, wealth, investmentsData, tax, settings,
+      transfers, refunds, events, goalsData, salaryPlan, cash, fixedCosts, receivablesData, wealth, investmentsData, tax, settings,
       externalAssetsData: externalAssetsData || { count: 0, account_count: 0, accounts: [], items: [] },
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
       syncConflicts: syncConflictsResp?.conflicts || [],
@@ -2113,11 +2115,19 @@ function renderBudget() {
   `;
 }
 
+// Fixed costs, next to the salary split and on the Recurring page.
+function fixedCostsPanel() {
+  if (!state.fixedCosts) return "";
+  const need = (state.salaryPlan?.allocation || []).find(a => a.bucket === "need");
+  return fixedCostsHtml(state.fixedCosts, need ? need.total : null, { fmt, esc });
+}
+
 function renderSubscriptions() {
   const recs = (state.txData.transactions || []).filter(t => t.is_recurring);
   const floor = recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
   return `
-    <div class="card">
+    ${fixedCostsPanel()}
+    <div class="card" style="margin-top:16px">
       <h3>Recurring floor (${fmt(floor)}) <span class="sub">Tolerance: ±${state.settings.recurring_tolerance_pct}% (no hardcoded merchant keywords)</span></h3>
       ${recs.length ? recs.map(r => `<div class="list-row">
         <div><strong>${esc(r.note || r.merchant_name)}</strong><div class="tx-sub">${esc(r.booked_at)} · ${esc(r.account_name)}</div></div>
@@ -3833,7 +3843,7 @@ function render() {
     cash: () => state.cash ? cashHtml(state.cash, {
       fmt, esc, today: localIsoToday(), categories: (state.categories || []).filter(c => !["income", "transfer"].includes(c.id)),
     }) : "",
-    salary: () => state.salaryPlan ? salaryPlanHtml(state.salaryPlan, { fmt, esc, accounts: (state.accountsList || []).filter(a => a.id !== "manual-cash-wallet") }) : "",
+    salary: () => state.salaryPlan ? `<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start"><div style="flex:3 1 520px;min-width:0">${salaryPlanHtml(state.salaryPlan, { fmt, esc, accounts: (state.accountsList || []).filter(a => a.id !== "manual-cash-wallet") })}</div><aside style="flex:1 1 280px;min-width:0">${fixedCostsPanel()}</aside></div>` : "",
     wealth: renderWealth,
     investments: renderInvestments,
     holdings: renderHoldings,
@@ -5143,6 +5153,19 @@ function bindEvents() {
       toast(t("salary.saved"));
       render();
     } catch (err) { toast(err.message); }
+  });
+
+  /* Fixed costs */
+  const fixedAction = async (path, method, body) => {
+    try {
+      state.fixedCosts = await api(path, { method, body: body && JSON.stringify(body) });
+      toast(t("salary.saved"));
+      render();
+    } catch (err) { toast(err.message); }
+  };
+  bindFixedCosts(state.fixedCosts, {
+    onSave: (id, body) => fixedAction(id ? `/api/fixed-costs/${id}` : "/api/fixed-costs", id ? "PUT" : "POST", body),
+    onRemove: id => fixedAction(`/api/fixed-costs/${id}`, "DELETE"),
   });
 
   /* Cash wallet */

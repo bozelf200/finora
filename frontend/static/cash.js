@@ -39,7 +39,7 @@ export function cashHtml(data, deps) {
       ${data.entries.map(e => {
         const out = e.kind === "expense" || e.kind === "deposit";
         return `<div class="list-row" style="flex-wrap:wrap">
-          <div><strong>${esc(e.label)}</strong><div class="tx-sub">${esc(e.booked_at.slice(0, 10))} · ${esc(t(`cash.kind.${e.kind}`))}</div></div>
+          <div><strong>${esc(e.kind === "opening" ? t("cash.kind.opening") : e.label)}</strong><div class="tx-sub">${esc(e.booked_at.slice(0, 10))} · ${esc(t(`cash.kind.${e.kind}`))}</div></div>
           <div style="display:flex;gap:12px;align-items:center"><strong class="num">${out ? "−" : "+"}${fmt(e.amount)}</strong>${e.kind === "opening" ? "" : `<button class="ctl sm ghost" type="button" data-cash-del="${e.id}">${esc(t("cash.remove"))}</button>`}</div>
           ${e.matches.map(m => `<div class="tx-sub" style="flex-basis:100%">${esc(t("cash.match", { name: m.merchant_name, date: m.booked_at.slice(0, 10) }))} <button class="ctl sm" type="button" data-cash-match="${e.id}" data-tx="${m.id}">${esc(t("cash.match_yes"))}</button></div>`).join("")}
         </div>`;

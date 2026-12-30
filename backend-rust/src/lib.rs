@@ -7,6 +7,7 @@ pub mod csv_import;
 pub mod db;
 pub mod discovery;
 pub mod error;
+pub mod fixed_costs;
 pub mod integrations;
 pub mod lan;
 pub mod mcp;

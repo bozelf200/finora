@@ -1880,3 +1880,84 @@ fn salary_plan_adds_cash_columns_to_existing_table() {
     let plan = finance_os_server::salary_plan::load(&conn).unwrap();
     assert_eq!((plan.want, plan.emergency_target, plan.has_cash), (4.0, 6000.0, false));
 }
+
+// FIN-018: repeated payments are suggested, and only count once the user accepts them.
+#[tokio::test]
+async fn fixed_costs_are_suggested_and_managed_by_the_user() {
+    use finance_os_server::fixed_costs::overview;
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("fixed.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    conn.execute_batch("DROP TABLE IF EXISTS fixed_costs").unwrap(); // vaults from older versions
+    let app = test_app(&db_path);
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank', 'manual', 'bank', 'ING', 'EUR')", []).unwrap();
+    let tx = |date: &str, who: &str, amount: f64, transfer: i64| {
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id, is_transfer) VALUES ('bank', ?1, ?2, ?3, ?4, 'EUR', 'other', ?5)",
+            params![format!("{who}{date}"), date, who, amount, transfer],
+        )
+        .unwrap();
+    };
+    for m in ["10", "11", "12"] {
+        tx(&format!("2026-{m}-01"), "Landlord", -600.0, 0);
+        tx(&format!("2026-{m}-05"), "Own savings", -300.0, 1);
+        // Weekly shopping at a similar price is not a fixed cost.
+        for d in ["02", "09", "16", "23"] {
+            tx(&format!("2026-{m}-{d}"), "Supermarket", -50.0, 0);
+        }
+    }
+    tx("2025-03-10", "Insurer", -230.0, 0);
+    tx("2026-03-10", "Insurer", -240.0, 0);
+    for m in ["05", "06", "07"] {
+        tx(&format!("2026-{m}-15"), "Old gym", -30.0, 0); // cancelled long ago
+    }
+
+    let v = overview(&conn, today).unwrap();
+    let mut found: Vec<(String, f64, String)> = v["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap().into(), s["amount"].as_f64().unwrap(), s["period"].as_str().unwrap().into()))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(found, vec![("Insurer".to_string(), 240.0, "year".to_string()), ("Landlord".to_string(), 600.0, "month".to_string())]);
+    assert_eq!(v["monthly_total"], 0.0, "suggestions do not count yet");
+
+    for s in v["suggestions"].as_array().unwrap() {
+        assert_eq!(send(&app, "POST", "/api/fixed-costs", s.clone()).await.0, 200);
+    }
+    let (_, v) = send(&app, "POST", "/api/fixed-costs", json!({ "name": "Phone", "amount": 20, "period": "month" })).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+    assert_eq!(v["monthly_total"], 640.0); // 600 + 240 / 12 + 20
+    let insurer = v["items"].as_array().unwrap().iter().find(|i| i["name"] == "Insurer").unwrap();
+    assert_eq!((insurer["monthly"].as_f64(), insurer["due_month"].as_i64()), (Some(20.0), Some(3)));
+    assert!(overview(&conn, today).unwrap()["suggestions"].as_array().unwrap().is_empty(), "nothing is listed twice");
+
+    // Adding the same payment again updates it instead of doubling it.
+    send(&app, "POST", "/api/fixed-costs", json!({ "name": "landlord", "amount": 620, "period": "month" })).await;
+    let v = overview(&conn, today).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+    assert_eq!(v["monthly_total"], 660.0);
+
+    let id = |v: &serde_json::Value, name: &str| v["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().eq_ignore_ascii_case(name)).unwrap()["id"].to_string();
+    let (s, v2) = send(&app, "PUT", &format!("/api/fixed-costs/{}", id(&v, "Phone")), json!({ "name": "Phone", "amount": 25, "period": "month" })).await;
+    assert_eq!((s, v2["monthly_total"].as_f64()), (200, Some(665.0)));
+
+    // A removed item stays away and is not suggested again.
+    send(&app, "DELETE", &format!("/api/fixed-costs/{}", id(&v, "Landlord")), json!(null)).await;
+    let v = overview(&conn, today).unwrap();
+    assert_eq!(v["monthly_total"], 45.0);
+    assert!(v["suggestions"].as_array().unwrap().is_empty());
+
+    for bad in [
+        json!({ "name": " ", "amount": 5, "period": "month" }),
+        json!({ "name": "x", "amount": 0, "period": "month" }),
+        json!({ "name": "x", "amount": 5, "period": "week" }),
+        json!({ "name": "x", "amount": 5, "period": "year", "due_month": 13 }),
+    ] {
+        assert_eq!(send(&app, "POST", "/api/fixed-costs", bad).await.0, 400);
+    }
+}

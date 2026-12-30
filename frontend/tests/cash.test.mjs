@@ -44,3 +44,12 @@ test("the cash page asks for a first count, then lists entries safely", () => {
 test("the cash tab only shows when cash income is switched on", () => {
   assert.match(readStatic("app.js"), /id !== "cash" \|\| state\.salaryPlan\?\.plan\?\.has_cash/);
 });
+
+test("the starting balance is named in the chosen language", () => {
+  setLang("en");
+  const html = cashHtml({ opened: true, balance: 5, month: { income: 0, spent: 0, withdrawn: 0, deposited: 0 }, entries: [
+    { id: 1, kind: "opening", booked_at: "2026-12-30", label: "初始余额", amount: 5, category_id: "transfer", matches: [] },
+  ] }, { ...deps, categories: [], today: "2026-12-30" });
+  assert.ok(!html.includes("初始余额"));
+  assert.doesNotMatch(html, /data-cash-del/);
+});
