@@ -1389,3 +1389,99 @@ fn renamed_account_does_not_duplicate_cash_snapshots_in_wealth() {
     assert_eq!(dash.cash_accounts[0].account_name, "New Name");
     assert!((dash.cash_total - 1200.0).abs() < 0.001);
 }
+
+// FIN-006: verifying eToro keys imports the holdings right away.
+#[tokio::test]
+async fn saving_etoro_keys_syncs_holdings_immediately() {
+    use axum::{body::Body, http::Request, routing::get, Json, Router};
+    use finance_os_server::lan::LanSyncManager;
+    use finance_os_server::routes::{build_router, AppState};
+    use finance_os_server::vault::VaultKeyCache;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let fake = Router::new()
+        .route(
+            "/api/v1/trading/info/demo/pnl",
+            get(|| async {
+                Json(json!({ "clientPortfolio": { "positions": [
+                    { "instrumentID": 1, "units": 2.0, "amount": 200.0 },
+                    { "instrumentID": 2, "units": 1.0, "amount": 50.0 }
+                ]}}))
+            }),
+        )
+        .route(
+            "/ecb.xml",
+            get(|| async { "<Cube><Cube time='2026-12-30'><Cube currency='USD' rate='1.25'/></Cube></Cube>" }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    std::env::set_var("ETORO_API_URL", &base);
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("etoro.sqlite");
+    db::initialize(&db_path).unwrap();
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.bind_host = "127.0.0.1".into();
+    cfg.ecb_fx_url = format!("{base}/ecb.xml");
+    let app = build_router(Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: Arc::new(LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }));
+    let put = |body: Value| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    Request::put("/api/credentials/etoro")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        }
+    };
+    let count = |sql: &str| -> i64 {
+        db::open_connection(&db_path).unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let keys = json!({ "public_key": "p", "secret_key": "s", "environment": "demo", "auto_sync": true });
+
+    let (status, body) = put(keys.clone()).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(body["sync"]["position_count"], 2, "{body}");
+    assert_eq!(body["sync"]["fx_missing"], false, "{body}");
+    assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+    assert_eq!(count("SELECT auto_sync_enabled FROM integration_settings WHERE provider = 'etoro'"), 1);
+
+    // Saving again never duplicates holdings, and leaves the daily setting alone unless told otherwise.
+    let (_, body) = put(json!({ "public_key": "p2" })).await;
+    assert_eq!(body["sync"]["position_count"], 2, "{body}");
+    assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+    assert_eq!(count("SELECT auto_sync_enabled FROM integration_settings WHERE provider = 'etoro'"), 1);
+
+    // If storing the holdings fails, the verified keys are still saved and the reason is reported.
+    db::open_connection(&db_path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER block BEFORE INSERT ON portfolio_positions BEGIN SELECT RAISE(ABORT, 'blocked'); END;")
+        .unwrap();
+    let (status, body) = put(json!({ "public_key": "p3" })).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(body["saved"], true);
+    assert!(body["sync_error"].is_string(), "{body}");
+    assert_eq!(count("SELECT COUNT(*) FROM integration_credentials WHERE provider = 'etoro'"), 1);
+    // A failed refresh keeps the previous holdings instead of leaving the list empty.
+    assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+}

@@ -38,6 +38,7 @@ test("live values are carried into the translation", () => {
   setLang("zh");
   assert.equal(translatePhrase("Cap €300.00"), "上限 €300.00");
   assert.equal(translatePhrase("Implemented (18)"), "已实现（18）");
+  assert.equal(translatePhrase("KEK mode: password"), "解锁模式：密码");
   assert.equal(translatePhrase("Categorize 1 uncategorized transaction"), "给 1 笔未分类交易分类");
   assert.equal(translatePhrase("Categorize 3 uncategorized transactions"), "给 3 笔未分类交易分类");
 });

@@ -749,6 +749,15 @@ const DICT = {
     "mcp.tool.clear_external_assets": "Clear external assets",
     "mcp.tool.clear_external_assets.desc": "Deletes entries from the external list, optionally by source or account.",
     "nav.accounts": "Accounts & connections",
+    "et.keys_saved": "Keys verified and saved encrypted",
+    "et.imported": "{n} holding(s) imported",
+    "et.import_failed": "Holdings could not be imported.",
+    "et.fx_missing": "The USD exchange rate is missing, so totals use 1:1 for now.",
+    "et.view": "View holdings",
+    "et.retry": "Try again",
+    "et.close": "Close",
+    "et.daily": "Update holdings daily",
+    "et.daily_hint": "Runs while Finora is open and unlocked.",
   },
   zh: {
     "nav.overview": "总览",
@@ -1455,6 +1464,15 @@ const DICT = {
     "mcp.tool.clear_external_assets": "清除外部资产",
     "mcp.tool.clear_external_assets.desc": "从外部清单删除记录，可按来源或账户筛选。",
     "nav.accounts": "账户与连接",
+    "et.keys_saved": "密钥验证通过，已加密保存",
+    "et.imported": "已导入 {n} 个持仓",
+    "et.import_failed": "持仓导入失败。",
+    "et.fx_missing": "缺少美元汇率，总额暂按 1:1 计算。",
+    "et.view": "查看持仓",
+    "et.retry": "重试",
+    "et.close": "关闭",
+    "et.daily": "每天自动更新持仓",
+    "et.daily_hint": "在 Finora 打开并解锁时运行。",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -2161,6 +2179,15 @@ const DICT = {
     "mcp.tool.clear_external_assets": "Externe bezittingen wissen",
     "mcp.tool.clear_external_assets.desc": "Verwijdert items uit de externe lijst, eventueel per bron of rekening.",
     "nav.accounts": "Rekeningen & koppelingen",
+    "et.keys_saved": "Sleutels gecontroleerd en versleuteld opgeslagen",
+    "et.imported": "{n} posities geïmporteerd",
+    "et.import_failed": "Posities konden niet worden geïmporteerd.",
+    "et.fx_missing": "De USD-koers ontbreekt; totalen gebruiken voorlopig 1:1.",
+    "et.view": "Posities bekijken",
+    "et.retry": "Opnieuw proberen",
+    "et.close": "Sluiten",
+    "et.daily": "Posities dagelijks bijwerken",
+    "et.daily_hint": "Werkt zolang Finora open en ontgrendeld is.",
   },
 };
 
@@ -3462,6 +3489,16 @@ const UI_PHRASES = {
     "Accounts & connections": "账户与连接",
     "Verified with Enable Banking ({0} NL banks reachable)": "Enable Banking 已验证（可连接 {0} 家荷兰银行）",
     "Verified with eToro ({0} position(s) readable)": "eToro 已验证（可读取 {0} 个持仓）",
+    "password": "密码",
+    "managed": "托管",
+    "same currency": "币种相同",
+    "name match": "名称匹配",
+    "name match + same currency": "名称匹配、币种相同",
+    "same currency + name match": "名称匹配、币种相同",
+    "Read-only": "只读",
+    "real": "真实账户",
+    "demo": "模拟账户",
+    "P&L": "盈亏",
   },
   nl: {
     // Page subtitles
@@ -4670,6 +4707,16 @@ const UI_PHRASES = {
     "Accounts & connections": "Rekeningen & koppelingen",
     "Verified with Enable Banking ({0} NL banks reachable)": "Enable Banking gecontroleerd ({0} Nederlandse banken bereikbaar)",
     "Verified with eToro ({0} position(s) readable)": "eToro gecontroleerd ({0} posities leesbaar)",
+    "password": "wachtwoord",
+    "managed": "beheerd",
+    "same currency": "zelfde valuta",
+    "name match": "naam komt overeen",
+    "name match + same currency": "naam en valuta komen overeen",
+    "same currency + name match": "naam en valuta komen overeen",
+    "Read-only": "Alleen-lezen",
+    "real": "echt",
+    "demo": "demo",
+    "P&L": "Resultaat",
   },
 };
 
@@ -4742,7 +4789,7 @@ const DYNAMIC_PHRASES = {
   ],
 };
 
-// "Cap {0}" -> matcher. Short templates only accept numbers, dates and currency codes, so that
+// "Cap {0}" -> matcher. Short templates without a colon only accept numbers, dates and currency codes, so that
 // user data such as a merchant called "Trip Advisor" is never half-translated.
 const VALUE_ONLY = "(?:[^A-Za-z]|\\b[A-Z]{2,3}\\b)*";
 const templates = {};
@@ -4750,7 +4797,7 @@ function templatesFor(lang) {
   return templates[lang] ??= Object.entries(UI_PHRASES[lang] || {}).filter(([en]) => /\{\d+\}/.test(en)).map(([en, target]) => {
     const words = en.replace(/\{\d+\}/g, "").replace(/[^A-Za-z]/g, "").length;
     const parts = en.split(/\{\d+\}/).map(x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-    const strict = words < 10;
+    const strict = words < 10 && !en.includes(": ");
     return [new RegExp(`^${parts.join(strict ? `(${VALUE_ONLY})` : "(.*?)")}$`, "s"), target, words, new RegExp(`^${parts.join("(.*?)")}$`, "s")];
   }).sort((a, b) => b[2] - a[2]);
 }
@@ -4765,7 +4812,7 @@ export function translatePhrase(text, anyValue = false) {
   if (/[A-Za-z]{2}/.test(text)) {
     for (const [strict, target, , loose] of templatesFor(currentLang)) {
       const m = (anyValue ? loose : strict).exec(text);
-      if (m) return target.replace(/\{(\d+)\}/g, (_, n) => m[Number(n) + 1] ?? "");
+      if (m) return target.replace(/\{(\d+)\}/g, (_, n) => { const v = m[Number(n) + 1] ?? ""; return Object.hasOwn(map, v) ? map[v] : v; });
     }
   }
   return null;
@@ -4817,6 +4864,7 @@ export function translateUiText(root = document.body) {
 
 // Covers everything added after a render: dialogs, toasts, wizards and inline updates.
 export function startAutoTranslate() {
+  applyStaticI18n();
   translateUiText();
   new MutationObserver(records => {
     for (const r of records) {

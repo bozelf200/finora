@@ -2964,7 +2964,7 @@ function renderHoldings() {
         <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (${esc(baseCur)})</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
         <tbody>${list.map(p => `<tr>
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
-          <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(p.asset_class)} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
+          <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(tr(p.asset_class))} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${fmtQty(p.quantity)}</td>
           <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
           <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
@@ -3098,7 +3098,7 @@ function renderAccounts() {
   const localAccts = state.pendingBankAccounts?.local_accounts || [];
   const activeConns = [];
   if (eb.configured) activeConns.push({ id: "eb", title: "Enable Banking", sub: `Bank sync · ${eb.active_sessions || 0} active session(s)`, badge: "Connected" });
-  if (et.configured) activeConns.push({ id: "et", title: "eToro Portfolio", sub: `Read-only · ${et.environment || "real"}`, badge: "Connected" });
+  if (et.configured) activeConns.push({ id: "et", title: "eToro Portfolio", sub: `${tr("Read-only")} · ${tr(et.environment || "real")}`, badge: "Connected" });
 
   return `
     <div class="settings-col">
@@ -5603,13 +5603,44 @@ function bindEvents() {
       };
     },
   );
+  // Result of connecting eToro: the keys are saved either way, so a failed import only offers a retry.
+  const showEtResult = res => {
+    const line = (ok, text) => `<div class="list-row" style="justify-content:flex-start;gap:8px"><span style="color:var(--${ok ? "good" : "warn"})">${ok ? "✓" : "!"}</span><span>${esc(text)}</span></div>`;
+    openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
+      <div data-no-i18n>
+        ${line(true, t("et.keys_saved"))}
+        ${res.sync ? line(true, t("et.imported", { n: res.sync.position_count })) : line(false, `${t("et.import_failed")} ${res.translated ? res.sync_error : translateError(res.sync_error)}`)}
+        ${res.sync?.fx_missing ? line(false, t("et.fx_missing")) : ""}
+        <div class="u-row-end" style="margin-top:14px">
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("et.close"))}</button>
+          ${res.sync ? `<button class="ctl primary" type="button" id="m-et-view">${esc(t("et.view"))}</button>` : `<button class="ctl primary" type="button" id="m-et-retry">${esc(t("et.retry"))}</button>`}
+        </div>
+      </div>`, () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      const view = document.getElementById("m-et-view");
+      if (view) view.onclick = () => { closeActionDialog(); state.page = "holdings"; render(); };
+      const retry = document.getElementById("m-et-retry");
+      if (retry) retry.onclick = async () => {
+        retry.disabled = true;
+        let next;
+        try {
+          next = { sync: await api("/api/integrations/etoro/sync", { method: "POST" }) };
+          await loadAll();
+        } catch (err) { next = { sync_error: err.message, translated: true }; }
+        closeActionDialog();
+        showEtResult(next);
+      };
+    });
+  };
   const openEtModal = () => {
     const et = state.integrations?.etoro || {};
+    const daily = et.configured ? Boolean(state.integrations?.settings?.etoro?.auto_sync_enabled) : true;
     openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
       <form id="m-et-form" class="stack u-gap-10">
         <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
         <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
         <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        <label class="switch" data-no-i18n><input type="checkbox" name="auto_sync" ${daily ? "checked" : ""}> <span>${esc(t("et.daily"))}<br><small class="tx-sub">${esc(t("et.daily_hint"))}</small></span></label>
         <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div class="u-row-end">
           <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
@@ -5631,12 +5662,13 @@ function bindEvents() {
               environment: e.target.env.value,
               public_key: e.target.pub.value || null,
               secret_key: e.target.sec.value || null,
+              auto_sync: e.target.auto_sync.checked,
               verify: true,
             }),
           });
-          closeActionDialog();
-          toast(res.detail || "eToro verified & saved");
           await loadAll();
+          closeActionDialog();
+          showEtResult(res);
         } catch (err) {
           errEl.textContent = err.message || "Connection verification failed";
         } finally {

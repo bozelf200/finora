@@ -21,7 +21,7 @@ use crate::db::{has_existing_financial_data, normalize_key, open_connection, ope
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
-    eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio, integration_overview,
+    eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio, NormalizedEtoroPosition, integration_overview,
     load_enable_banking_creds, load_etoro_creds, reencrypt_legacy_vault_secrets,
     replace_etoro_positions, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
@@ -4554,8 +4554,11 @@ struct CredentialsInput {
     secret_key: Option<String>,
     environment: Option<String>,
     verify: Option<bool>,
+    /// Turns the daily background refresh on or off while connecting (eToro).
+    auto_sync: Option<bool>,
 }
 
+/// Checks credentials against the provider. For eToro the holdings read along the way are returned too.
 async fn verify_provider_live(
     provider: &str,
     app_id: Option<&str>,
@@ -4563,7 +4566,7 @@ async fn verify_provider_live(
     pub_k: Option<&str>,
     sec_k: Option<&str>,
     env: Option<&str>,
-) -> AppResult<String> {
+) -> AppResult<(String, Option<Vec<NormalizedEtoroPosition>>)> {
     match provider {
         "enablebanking" => {
             let aid = app_id
@@ -4580,7 +4583,7 @@ async fn verify_provider_live(
             };
             let list = eb_list_aspsps(&creds, "NL", "personal").await?;
             let count = list.as_array().map(|a| a.len()).unwrap_or(0);
-            Ok(format!("Verified with Enable Banking ({count} NL banks reachable)"))
+            Ok((format!("Verified with Enable Banking ({count} NL banks reachable)"), None))
         }
         "etoro" => {
             let pk = pub_k
@@ -4601,7 +4604,7 @@ async fn verify_provider_live(
                 environment,
             };
             let positions = fetch_etoro_portfolio(&creds).await?;
-            Ok(format!("Verified with eToro ({} position(s) readable)", positions.len()))
+            Ok((format!("Verified with eToro ({} position(s) readable)", positions.len()), Some(positions)))
         }
         _ => Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
     }
@@ -4651,7 +4654,7 @@ async fn save_credentials(
     let eff_env = pick(&p.environment, ex_env);
 
     // Verify BEFORE writing to SQLite so broken credentials are never saved as connected!
-    let verify_detail = if should_verify && matches!(provider.as_str(), "enablebanking" | "etoro") {
+    let verified = if should_verify && matches!(provider.as_str(), "enablebanking" | "etoro") {
         Some(
             verify_provider_live(
                 &provider,
@@ -4666,6 +4669,13 @@ async fn save_credentials(
     } else {
         None
     };
+    let (verify_detail, positions) = match verified {
+        Some((detail, positions)) => (Some(detail), positions),
+        None => (None, None),
+    };
+    if positions.is_some() {
+        ensure_usd_fx(&state).await;
+    }
 
     let conn = state.conn()?;
     let enc = |col: &str, v: Option<&str>| -> AppResult<Option<String>> {
@@ -4693,7 +4703,22 @@ async fn save_credentials(
            updated_at = CURRENT_TIMESTAMP",
         params![provider, app_id, pem, pub_k, sec_k, p.environment],
     )?;
+    if let (Some(auto), "etoro") = (p.auto_sync, provider.as_str()) {
+        seed_default_integration_settings(&conn);
+        conn.execute(
+            "UPDATE integration_settings SET auto_sync_enabled = ?1, updated_at = CURRENT_TIMESTAMP WHERE provider = 'etoro'",
+            [auto as i64],
+        )?;
+    }
+    // The keys are already saved, so a failure here is reported instead of undoing the connection.
+    let (sync, sync_error) = match positions.map(|list| store_etoro_holdings(&conn, &list)) {
+        Some(Ok(summary)) => (Some(summary), None),
+        Some(Err(e)) => (None, Some(e.message)),
+        None => (None, None),
+    };
     Ok(Json(json!({
+        "sync": sync,
+        "sync_error": sync_error,
         "saved": true,
         "verified": verify_detail.is_some(),
         "detail": verify_detail.unwrap_or_default(),
@@ -4707,7 +4732,7 @@ async fn verify_credentials(
     Path(provider): Path<String>,
 ) -> AppResult<Json<Value>> {
     let keyring = state.active_keyring();
-    let detail = match provider.as_str() {
+    let (detail, _) = match provider.as_str() {
         "enablebanking" => {
             let creds = {
                 let conn = state.conn()?;
@@ -5256,33 +5281,40 @@ async fn eb_sync(
     Ok(Json(json!({ "status": "ok", "inserted": total_inserted, "skipped": total_skipped, "date_from": date_from })))
 }
 
-async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let (creds, needs_fx) = {
-        let conn = state.conn()?;
+/// eToro reports in USD; fetches ECB rates when none are stored yet. Best effort.
+async fn ensure_usd_fx(state: &AppState) {
+    let has_usd_fx = state.conn().is_ok_and(|conn| {
         let base = crate::wealth::base_currency(&conn);
-        let (_, has_usd_fx) = crate::wealth::lookup_fx_rate(&conn, "USD", &base);
-        (load_etoro_creds(&conn, &state.active_keyring())?, !has_usd_fx)
-    };
-    if needs_fx {
+        crate::wealth::lookup_fx_rate(&conn, "USD", &base).1
+    });
+    if !has_usd_fx {
         if let Ok(xml) = fetch_ecb_xml(&state.config.ecb_fx_url).await {
             if let Ok(conn) = state.conn() {
                 let _ = store_ecb_xml(&conn, &xml);
             }
         }
     }
-    let positions = fetch_etoro_portfolio(&creds).await?;
-    let conn = state.conn()?;
-    let base = crate::wealth::base_currency(&conn);
-    let (fx_rate, fx_ok) = crate::wealth::lookup_fx_rate(&conn, "USD", &base);
-    let count = replace_etoro_positions(&conn, &positions)?;
-    Ok(Json(json!({
+}
+
+fn store_etoro_holdings(conn: &rusqlite::Connection, positions: &[NormalizedEtoroPosition]) -> AppResult<Value> {
+    let base = crate::wealth::base_currency(conn);
+    let (fx_rate, fx_ok) = crate::wealth::lookup_fx_rate(conn, "USD", &base);
+    let count = replace_etoro_positions(conn, positions)?;
+    Ok(json!({
         "status": "ok",
         "position_count": count,
         "currency": "USD",
         "base_currency": base,
         "fx_rate": fx_rate,
         "fx_missing": !fx_ok,
-    })))
+    }))
+}
+
+async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    let creds = load_etoro_creds(&state.conn()?, &state.active_keyring())?;
+    ensure_usd_fx(&state).await;
+    let positions = fetch_etoro_portfolio(&creds).await?;
+    Ok(Json(store_etoro_holdings(&state.conn()?, &positions)?))
 }
 
 /* ================= Encrypted Backups (.fosbak v1 & v2 X25519) ================= */

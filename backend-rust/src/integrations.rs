@@ -12,7 +12,10 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const ENABLE_BANKING_API: &str = "https://api.enablebanking.com";
-const ETORO_API: &str = "https://public-api.etoro.com";
+/// Overridable so tests can run against a local stand-in.
+fn etoro_api() -> String {
+    std::env::var("ETORO_API_URL").unwrap_or_else(|_| "https://public-api.etoro.com".into())
+}
 
 #[derive(Serialize)]
 struct EbClaims {
@@ -642,7 +645,7 @@ pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<NormalizedEtoroPosition> {
 pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<NormalizedEtoroPosition>> {
     let client = http_client()?;
     let res = client
-        .get(format!("{ETORO_API}/api/v1/trading/info/{}/pnl", creds.environment))
+        .get(format!("{}/api/v1/trading/info/{}/pnl", etoro_api(), creds.environment))
         .header("Accept", "application/json")
         .header("User-Agent", "FinanceOS/0.2")
         .header("x-request-id", Uuid::new_v4().to_string())
@@ -663,7 +666,7 @@ pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<Normaliz
     for p in &mut positions {
         if let Some(id_str) = p.symbol.strip_prefix("ETORO-") {
             if let Ok(resp) = client
-                .get(format!("{ETORO_API}/api/v1/market-data/instruments"))
+                .get(format!("{}/api/v1/market-data/instruments", etoro_api()))
                 .header("Accept", "application/json")
                 .header("x-request-id", Uuid::new_v4().to_string())
                 .header("x-api-key", creds.public_key.as_str())
@@ -713,7 +716,9 @@ pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPo
         }
     }
 
-    conn.execute("DELETE FROM portfolio_positions WHERE account_name = 'eToro'", [])?;
+    // One transaction, so a failed refresh keeps the previous holdings.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM portfolio_positions WHERE account_name = 'eToro'", [])?;
     for p in positions {
         let sym_up = p.symbol.to_uppercase();
         let resolved_class = if let Some(ov) = overrides.get(&sym_up) {
@@ -729,6 +734,7 @@ pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPo
             params![p.symbol, p.name, resolved_class, p.quantity, p.avg_cost, p.current_price, p.currency],
         )?;
     }
+    tx.commit()?;
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let _ = record_net_worth_snapshot(conn, &today);
     conn.execute(
