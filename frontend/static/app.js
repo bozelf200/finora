@@ -5471,11 +5471,53 @@ function bindEvents() {
       };
     },
   );
+  const openExternally = async url => {
+    const inv = window.__TAURI__?.core?.invoke;
+    if (inv) {
+      try {
+        await inv("open_external_url", { url });
+        return true;
+      } catch (e) {
+        toast(e?.message || String(e));
+        return false;
+      }
+    }
+    const w = window.open(url, "_blank", "noopener,noreferrer");
+    return Boolean(w);
+  };
+  // Direct link, QR code and steps for the page where a provider's API keys are created.
+  const keyPageHtml = provider => `<div class="guide-box key-page" data-no-i18n>
+      <div>
+        <strong>${esc(t(`keypage.${provider}.title`))}</strong>
+        <ol class="tx-sub">${t(`keypage.${provider}.steps`).split("|").map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+        <div class="u-row-wrap">
+          <button class="ctl sm primary" type="button" id="key-page-open" disabled>${esc(t("keypage.open"))}</button>
+          <button class="ctl sm" type="button" id="key-page-copy" disabled>${esc(t("keypage.copy"))}</button>
+        </div>
+      </div>
+      <figure><div class="qr-box" id="key-page-qr"></div><figcaption class="tx-sub">${esc(t("keypage.scan"))}</figcaption></figure>
+    </div>`;
+  const bindKeyPage = async provider => {
+    const openBtn = document.getElementById("key-page-open");
+    const copyBtn = document.getElementById("key-page-copy");
+    const qr = document.getElementById("key-page-qr");
+    try {
+      const page = await api(`/api/integrations/key-page/${provider}`);
+      qr.innerHTML = page.qr_svg;
+      openBtn.onclick = () => openExternally(page.url);
+      copyBtn.onclick = async () => {
+        try { await navigator.clipboard.writeText(page.url); toast(t("keypage.copied")); }
+        catch { toast("Copy failed"); }
+      };
+      openBtn.disabled = copyBtn.disabled = false;
+    } catch (err) { toast(err.message); }
+  };
   const openEbModal = () => {
     const eb = state.integrations?.enable_banking || {};
     const curRedirect = getEbRedirectUrl();
     openActionDialog("Enable Banking", "Direct EU bank sync (credentials stored encrypted on this device)", `
       <form id="m-eb-form" class="stack u-gap-10">
+        ${keyPageHtml("enablebanking")}
         <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
         <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="4" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
         <label class="field">Allowed Redirect URL (HTTPS)
@@ -5516,6 +5558,7 @@ function bindEvents() {
           toast(ok ? "URL copied" : "Copy failed");
         };
       });
+      bindKeyPage("enablebanking");
       document.getElementById("m-eb-form").onsubmit = async e => {
         e.preventDefault();
         const errEl = document.getElementById("m-eb-err");
@@ -5637,6 +5680,7 @@ function bindEvents() {
     const daily = et.configured ? Boolean(state.integrations?.settings?.etoro?.auto_sync_enabled) : true;
     openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
       <form id="m-et-form" class="stack u-gap-10">
+        ${keyPageHtml("etoro")}
         <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
         <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
         <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
@@ -5648,6 +5692,7 @@ function bindEvents() {
         </div>
       </form>`, () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
+      bindKeyPage("etoro");
       document.getElementById("m-et-form").onsubmit = async e => {
         e.preventDefault();
         const errEl = document.getElementById("m-et-err");
@@ -6030,20 +6075,6 @@ function bindEvents() {
           return true;
         } catch (e) {
           wiz.err = e?.message || String(e);
-          return false;
-        }
-      }
-      const w = window.open(url, "_blank", "noopener,noreferrer");
-      return Boolean(w);
-    };
-    const openExternally = async url => {
-      const inv = window.__TAURI__?.core?.invoke;
-      if (inv) {
-        try {
-          await inv("open_external_url", { url });
-          return true;
-        } catch (e) {
-          toast(e?.message || String(e));
           return false;
         }
       }

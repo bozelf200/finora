@@ -1485,3 +1485,49 @@ async fn saving_etoro_keys_syncs_holdings_immediately() {
     // A failed refresh keeps the previous holdings instead of leaving the list empty.
     assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
 }
+
+// FIN-007: the QR code and the button lead to the same official page; nothing secret or user-supplied is encoded.
+#[tokio::test]
+async fn key_page_links_are_fixed_official_urls_with_local_qr() {
+    use axum::{body::Body, http::Request};
+    use finance_os_server::auth::render_qr_svg;
+    use finance_os_server::routes::{build_router, AppState};
+    use finance_os_server::vault::VaultKeyCache;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("keys.sqlite");
+    db::initialize(&db_path).unwrap();
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.bind_host = "127.0.0.1".into();
+    let app = build_router(Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: Arc::new(finance_os_server::lan::LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }));
+    for (provider, url) in [
+        ("etoro", Some("https://www.etoro.com/settings/trade")),
+        ("enablebanking", Some("https://enablebanking.com/cp/applications")),
+        ("unknown", None),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(Request::get(format!("/api/integrations/key-page/{provider}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status().is_success(), url.is_some(), "{provider}");
+        if let Some(url) = url {
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["url"], url);
+            assert_eq!(body["qr_svg"], render_qr_svg(url).unwrap());
+        }
+    }
+}

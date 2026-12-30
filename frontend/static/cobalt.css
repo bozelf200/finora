@@ -1227,6 +1227,12 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 .settings-head p {
   margin: 0;
 }
+.key-page { display: flex; gap: 16px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+.key-page > div { flex: 1; min-width: 220px; }
+.key-page ol { margin: 6px 0 12px; padding-left: 18px; display: grid; gap: 4px; }
+.key-page figure { margin: 0; text-align: center; }
+.key-page .qr-box { padding: 6px; min-height: 142px; min-width: 142px; }
+.key-page .qr-box svg { width: 130px; height: 130px; }
 .save-bar {
   position: sticky;
   bottom: 12px;

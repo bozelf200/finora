@@ -206,6 +206,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Direct Integrations (Enable Banking RS256 + eToro Read-Only + Scheduler)
         .route("/integrations/status", get(get_integrations_status))
         .route("/integrations/settings", get(get_integration_settings))
+        .route("/integrations/key-page/:provider", get(get_key_page))
         .route("/integrations/settings/:provider", put(update_integration_settings))
         .route("/integrations/sync-all", post(sync_all_integrations))
         .route("/integrations/enable-banking/aspsps", get(eb_aspsps))
@@ -4794,6 +4795,16 @@ struct IntegrationSettingInput {
     auto_sync_enabled: bool,
     interval_minutes: i64,
     lookback_days: Option<i64>,
+}
+
+/// Where the user creates API keys, as a link and a locally drawn QR code. Fixed public URLs only.
+async fn get_key_page(Path(provider): Path<String>) -> AppResult<Json<Value>> {
+    let url = match provider.as_str() {
+        "etoro" => "https://www.etoro.com/settings/trade",
+        "enablebanking" => "https://enablebanking.com/cp/applications",
+        _ => return Err(AppError::not_found("Unsupported integration provider")),
+    };
+    Ok(Json(json!({ "url": url, "qr_svg": render_qr_svg(url)? })))
 }
 
 async fn update_integration_settings(

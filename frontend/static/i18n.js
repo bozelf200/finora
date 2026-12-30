@@ -758,6 +758,14 @@ const DICT = {
     "et.close": "Close",
     "et.daily": "Update holdings daily",
     "et.daily_hint": "Runs while Finora is open and unlocked.",
+    "keypage.open": "Open on this computer",
+    "keypage.copy": "Copy link",
+    "keypage.copied": "Link copied",
+    "keypage.scan": "Or scan with your phone",
+    "keypage.etoro.title": "Get your eToro keys",
+    "keypage.etoro.steps": "Sign in to eToro. Your account must be verified.|Under Settings → Trading, find API Key Management|Create a key with read-only permission. Real and demo accounts need separate keys.|Copy both keys right away. The User key is shown only once.",
+    "keypage.enablebanking.title": "Get your Enable Banking keys",
+    "keypage.enablebanking.steps": "Sign in with your email|Add an application and choose Production|Save the .pem file. It downloads to the device you use, so this computer is easiest.|Click Activate by linking accounts, then paste the Application ID and key below",
   },
   zh: {
     "nav.overview": "总览",
@@ -1473,6 +1481,14 @@ const DICT = {
     "et.close": "关闭",
     "et.daily": "每天自动更新持仓",
     "et.daily_hint": "在 Finora 打开并解锁时运行。",
+    "keypage.open": "在这台电脑上打开",
+    "keypage.copy": "复制链接",
+    "keypage.copied": "链接已复制",
+    "keypage.scan": "或用手机扫码",
+    "keypage.etoro.title": "获取 eToro 密钥",
+    "keypage.etoro.steps": "登录 eToro（账户需已完成身份验证）|在 Settings → Trading 找到 API Key Management|新建密钥，权限选只读；真实账户和模拟账户的密钥要分开建|马上复制两个密钥，User key 只显示一次",
+    "keypage.enablebanking.title": "获取 Enable Banking 密钥",
+    "keypage.enablebanking.steps": "用邮箱登录|新建应用，环境选 Production|保存 .pem 私钥文件。文件会下载到你操作的设备上，所以用这台电脑最方便|点击 Activate by linking accounts，再把 Application ID 和私钥填到下面",
   },
   nl: {
     "nav.overview": "Overzicht",
@@ -2188,6 +2204,14 @@ const DICT = {
     "et.close": "Sluiten",
     "et.daily": "Posities dagelijks bijwerken",
     "et.daily_hint": "Werkt zolang Finora open en ontgrendeld is.",
+    "keypage.open": "Openen op deze computer",
+    "keypage.copy": "Link kopiëren",
+    "keypage.copied": "Link gekopieerd",
+    "keypage.scan": "Of scan met je telefoon",
+    "keypage.etoro.title": "Haal je eToro-sleutels op",
+    "keypage.etoro.steps": "Log in bij eToro. Je account moet geverifieerd zijn.|Zoek API Key Management onder Settings → Trading|Maak een sleutel met alleen-lezenrechten. Echte en demo-accounts hebben aparte sleutels nodig.|Kopieer beide sleutels direct. De User key wordt maar één keer getoond.",
+    "keypage.enablebanking.title": "Haal je Enable Banking-sleutels op",
+    "keypage.enablebanking.steps": "Log in met je e-mailadres|Voeg een applicatie toe en kies Production|Bewaar het .pem-bestand. Het komt op het apparaat dat je gebruikt; deze computer is het handigst.|Klik op Activate by linking accounts en vul hieronder de Application ID en sleutel in",
   },
 };
 
@@ -3499,6 +3523,8 @@ const UI_PHRASES = {
     "real": "真实账户",
     "demo": "模拟账户",
     "P&L": "盈亏",
+    "User key": "User key（用户密钥）",
+    "User key (Saved encrypted)": "User key（已加密保存）",
   },
   nl: {
     // Page subtitles
@@ -4717,6 +4743,8 @@ const UI_PHRASES = {
     "real": "echt",
     "demo": "demo",
     "P&L": "Resultaat",
+    "User key": "User key",
+    "User key (Saved encrypted)": "User key (versleuteld opgeslagen)",
   },
 };
 

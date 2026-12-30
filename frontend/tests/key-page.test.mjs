@@ -1,0 +1,27 @@
+// FIN-007: both connection windows lead straight to the page where the API keys are created.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readStatic } from "./helpers.mjs";
+
+const app = readStatic("app.js");
+const { setLang, t } = await import("../static/i18n.js");
+
+for (const [name, provider] of [["openEbModal", "enablebanking"], ["openEtModal", "etoro"]]) {
+  test(`${name} shows the key page helper`, () => {
+    const from = app.indexOf(`const ${name} = `);
+    const modal = app.slice(from, app.indexOf("\n  };\n", from));
+    assert.match(modal, new RegExp(`keyPageHtml\\("${provider}"\\)`));
+    assert.match(modal, new RegExp(`bindKeyPage\\("${provider}"\\)`));
+  });
+}
+
+test("each provider has numbered steps in every language", () => {
+  for (const lang of ["en", "zh", "nl"]) {
+    setLang(lang);
+    for (const p of ["enablebanking", "etoro"]) {
+      const key = `keypage.${p}.steps`;
+      assert.notEqual(t(key), key);
+      assert.ok(t(key).split("|").length >= 3, `${lang} ${p}`);
+    }
+  }
+});
