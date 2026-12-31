@@ -135,6 +135,10 @@ pages/            GitHub Pages 纯静态页（Enable Banking 回调、隐私、�
 docs/             本地 MCP 服务指南与提示词模板
 ```
 
+## 参与贡献
+
+欢迎提交 Pull Request！请先阅读 **[CONTRIBUTING.md](CONTRIBUTING.md)**（含「改什么去哪个文件」速查表、PR 合并规则、核心约束与本地测试命令），AI 编程助手可参考 **[AGENTS.md](AGENTS.md)**。
+
 ## 许可证
 
 基于 [MIT License](LICENSE) 开源。

@@ -211,10 +211,72 @@ pub async fn eb_exchange_code(creds: &EnableBankingCreds, code: &str) -> AppResu
     res.json().await.map_err(|_| AppError::bad_request("Invalid session payload"))
 }
 
-pub async fn eb_fetch_transactions(
+fn build_eb_tx_query_params(
+    date_from: Option<&str>,
+    date_to: Option<&str>,
+    status_filter: Option<&str>,
+    strategy: Option<&str>,
+    continuation_key: Option<&str>,
+) -> Vec<(&'static str, String)> {
+    // Strict Berlin Group / XS2A gateways reject redundant filter params alongside continuation_key.
+    if let Some(ck) = continuation_key {
+        return vec![("continuation_key", ck.to_string())];
+    }
+    let mut params = Vec::new();
+    if let Some(st) = status_filter {
+        params.push(("transaction_status", st.to_string()));
+    }
+    if let Some(df) = date_from {
+        params.push(("date_from", df.to_string()));
+    }
+    // Enable Banking ignores `date_to` when `strategy=longest`, so omit it to stay clean.
+    if let Some(dt) = date_to {
+        if strategy != Some("longest") {
+            params.push(("date_to", dt.to_string()));
+        }
+    }
+    if let Some(s) = strategy {
+        params.push(("strategy", s.to_string()));
+    }
+    params
+}
+
+type EbTxFallback = (
+    Option<String>,
+    Option<String>,
+    Option<&'static str>,
+    Option<&'static str>,
+    &'static str,
+);
+
+fn eb_fallback_variants(today: chrono::NaiveDate) -> Vec<EbTxFallback> {
+    let fmt = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
+    let today_s = fmt(today);
+    let d14 = fmt(today - chrono::Duration::days(14));
+
+    // Keep fallback lean to avoid burning PSD2 daily request quotas on banks that reject /transactions.
+    vec![
+        (Some(d14), Some(today_s), None, None, "14d+to"),
+        (None, None, None, None, "no-date"),
+        (None, None, None, Some("longest"), "longest"),
+    ]
+}
+
+fn extract_eb_error_status(msg: &str) -> &str {
+    msg.strip_prefix("Transactions fetch error ")
+        .and_then(|s| s.split(':').next())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("err")
+}
+
+async fn eb_fetch_transactions_query(
     creds: &EnableBankingCreds,
     account_uid: &str,
     date_from: Option<&str>,
+    date_to: Option<&str>,
+    status_filter: Option<&str>,
+    strategy: Option<&str>,
 ) -> AppResult<Vec<Value>> {
     let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
     let client = http_client()?;
@@ -222,16 +284,17 @@ pub async fn eb_fetch_transactions(
     let mut continuation: Option<String> = None;
 
     loop {
-        let mut req = client
+        let query = build_eb_tx_query_params(
+            date_from,
+            date_to,
+            status_filter,
+            strategy,
+            continuation.as_deref(),
+        );
+        let req = client
             .get(format!("{ENABLE_BANKING_API}/accounts/{account_uid}/transactions"))
             .bearer_auth(&jwt)
-            .query(&[("transaction_status", "BOOK")]);
-        if let Some(df) = date_from {
-            req = req.query(&[("date_from", df)]);
-        }
-        if let Some(ref ck) = continuation {
-            req = req.query(&[("continuation_key", ck)]);
-        }
+            .query(&query);
         let res = req
             .send()
             .await
@@ -255,6 +318,188 @@ pub async fn eb_fetch_transactions(
         }
     }
     Ok(all)
+}
+
+#[derive(Debug, Clone)]
+pub struct EbFetchStats {
+    pub book_count: usize,
+    pub pdng_count: usize,
+    pub unfiltered_count: usize,
+    pub pdng_supported: bool,
+    pub used_variant: Option<String>,
+}
+
+impl EbFetchStats {
+    pub fn label(&self) -> String {
+        let pdng = if self.pdng_supported {
+            self.pdng_count.to_string()
+        } else {
+            "n/a".into()
+        };
+        let base = if self.unfiltered_count > 0 {
+            format!("BOOK:{}, PDNG:{pdng}, ALL:{}", self.book_count, self.unfiltered_count)
+        } else {
+            format!("BOOK:{}, PDNG:{pdng}", self.book_count)
+        };
+        if let Some(ref v) = self.used_variant {
+            format!("{base} [{v}]")
+        } else {
+            base
+        }
+    }
+}
+
+/// Fetches booked transactions plus optional pending (`PDNG`) transactions (ignored gracefully
+/// when a bank does not support `PDNG`). Falls back through paired `date_from`/`date_to`
+/// step-down windows, no-date calls, and Enable Banking `strategy` modes (`longest`/`default`)
+/// when the initial fetch returns empty or errors with `ASPSP_ERROR`.
+pub async fn eb_fetch_transactions_with_stats(
+    creds: &EnableBankingCreds,
+    account_uid: &str,
+    date_from: Option<&str>,
+) -> AppResult<(Vec<Value>, EbFetchStats)> {
+    let mut stats = EbFetchStats {
+        book_count: 0,
+        pdng_count: 0,
+        unfiltered_count: 0,
+        pdng_supported: true,
+        used_variant: None,
+    };
+    let mut first_err: Option<AppError> = None;
+
+    let mut combined = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut push_unique = |row: Value| {
+        let key = row
+            .get("transaction_id")
+            .or_else(|| row.get("entry_reference"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| sha256_hex(&row.to_string())[..32].to_string());
+        if seen_ids.insert(key) {
+            combined.push(row);
+        }
+    };
+
+    match eb_fetch_transactions_query(creds, account_uid, date_from, None, Some("BOOK"), None).await {
+        Ok(book_rows) => {
+            stats.book_count = book_rows.len();
+            for r in book_rows {
+                push_unique(r);
+            }
+        }
+        Err(e) => {
+            first_err = Some(e);
+        }
+    }
+
+    match eb_fetch_transactions_query(creds, account_uid, date_from, None, Some("PDNG"), None).await {
+        Ok(pdng_rows) => {
+            stats.pdng_count = pdng_rows.len();
+            for r in pdng_rows {
+                push_unique(r);
+            }
+        }
+        Err(_) => {
+            stats.pdng_supported = false;
+        }
+    }
+
+    if stats.book_count == 0 && stats.pdng_count == 0 {
+        match eb_fetch_transactions_query(creds, account_uid, date_from, None, None, None).await {
+            Ok(raw_rows) => {
+                stats.unfiltered_count = raw_rows.len();
+                for r in raw_rows {
+                    push_unique(r);
+                }
+                first_err = None;
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    // Some banks transiently reject bare 90-day `date_from`; fall back to a lean 3-variant set
+    // (`14d+to`, `no-date`, `longest`) and record each HTTP status when all variants fail.
+    if stats.book_count == 0
+        && stats.pdng_count == 0
+        && stats.unfiltered_count == 0
+        && (date_from.is_some() || first_err.is_some())
+    {
+        let today = chrono::Utc::now().date_naive();
+        let mut any_ok_empty = false;
+        let mut empty_variant: Option<String> = None;
+        let mut failed_variants: Vec<String> = Vec::new();
+        for (df, dt, status_opt, strategy, label) in eb_fallback_variants(today) {
+            match eb_fetch_transactions_query(
+                creds,
+                account_uid,
+                df.as_deref(),
+                dt.as_deref(),
+                status_opt,
+                strategy,
+            )
+            .await
+            {
+                Ok(raw_rows) => {
+                    if !raw_rows.is_empty() {
+                        stats.unfiltered_count = raw_rows.len();
+                        stats.used_variant = Some(label.to_string());
+                        for r in raw_rows {
+                            push_unique(r);
+                        }
+                        first_err = None;
+                        break;
+                    } else {
+                        any_ok_empty = true;
+                        if empty_variant.is_none() {
+                            empty_variant = Some(label.to_string());
+                        }
+                    }
+                }
+                Err(e) => {
+                    let code = extract_eb_error_status(&e.message).to_string();
+                    failed_variants.push(format!("{label}:{code}"));
+                    let is_rate_limited = code == "429";
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                    if is_rate_limited {
+                        break;
+                    }
+                }
+            }
+        }
+        if stats.unfiltered_count == 0 {
+            if any_ok_empty {
+                first_err = None;
+                stats.used_variant = empty_variant;
+            } else if !failed_variants.is_empty() {
+                if let Some(ref mut err) = first_err {
+                    err.message = format!("{} [tried: {}]", err.message, failed_variants.join(", "));
+                }
+            }
+        }
+    }
+    drop(push_unique);
+    if combined.is_empty() {
+        if let Some(err) = first_err {
+            return Err(err);
+        }
+    }
+    Ok((combined, stats))
+}
+
+pub async fn eb_fetch_transactions(
+    creds: &EnableBankingCreds,
+    account_uid: &str,
+    date_from: Option<&str>,
+) -> AppResult<Vec<Value>> {
+    eb_fetch_transactions_with_stats(creds, account_uid, date_from)
+        .await
+        .map(|(rows, _)| rows)
 }
 
 pub async fn eb_fetch_balances(creds: &EnableBankingCreds, account_uid: &str) -> AppResult<Vec<Value>> {
@@ -510,15 +755,26 @@ pub fn store_eb_transactions(conn: &Connection, account_id: &str, rows: &[Value]
             _ => raw_amt,
         };
         let currency = amt_obj.and_then(|a| a.get("currency")).and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
+        let today_fallback = Utc::now().format("%Y-%m-%d").to_string();
         let booked_at = row
             .get("booking_date")
             .or_else(|| row.get("transaction_date"))
             .or_else(|| row.get("value_date"))
+            .or_else(|| row.get("entry_date"))
             .and_then(|v| v.as_str())
-            .unwrap_or("");
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| {
+                if raw_amt.abs() > 0.0001 {
+                    today_fallback.clone()
+                } else {
+                    String::new()
+                }
+            });
         if booked_at.is_empty() {
             continue;
         }
+        let booked_at = booked_at.as_str();
         let external_id = row
             .get("transaction_id")
             .or_else(|| row.get("entry_reference"))
@@ -1233,11 +1489,21 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
             "environment": env,
         })
     };
-    let eb_sessions: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM provider_sessions WHERE provider = 'enablebanking' AND status = 'active'",
-        [],
-        |r| r.get(0),
+    let mut sess_stmt = conn.prepare(
+        "SELECT aspsp_name, aspsp_country, status FROM provider_sessions
+         WHERE provider = 'enablebanking' AND status = 'active'
+         ORDER BY updated_at DESC",
     )?;
+    let eb_session_list: Vec<Value> = sess_stmt
+        .query_map([], |r| {
+            Ok(json!({
+                "aspsp_name": r.get::<_, String>(0)?,
+                "aspsp_country": r.get::<_, String>(1)?,
+                "status": r.get::<_, String>(2)?,
+            }))
+        })?
+        .collect::<Result<_, _>>()?;
+    let eb_sessions = eb_session_list.len() as i64;
     let mut stmt = conn.prepare(
         "SELECT provider, status, imported_count, detail, finished_at FROM sync_runs ORDER BY id DESC LIMIT 8",
     )?;
@@ -1260,6 +1526,7 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
             "application_id_masked": eb_masked,
             "has_private_key": eb_has_pem,
             "active_sessions": eb_sessions,
+            "sessions": eb_session_list,
         },
         "recent_syncs": runs,
     });
@@ -1296,5 +1563,63 @@ mod tests {
         assert!((out[0].quantity - 4.0).abs() < 0.001);
         assert!((out[0].avg_cost - 200.0).abs() < 0.001);
         assert!((out[0].current_price - 225.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn builds_clean_eb_query_params_for_pagination_and_strategy() {
+        let p = build_eb_tx_query_params(
+            Some("2026-10-01"),
+            Some("2026-12-31"),
+            Some("BOOK"),
+            None,
+            None,
+        );
+        assert_eq!(
+            p,
+            vec![
+                ("transaction_status", "BOOK".into()),
+                ("date_from", "2026-10-01".into()),
+                ("date_to", "2026-12-31".into()),
+            ]
+        );
+
+        let paged = build_eb_tx_query_params(
+            Some("2026-10-01"),
+            Some("2026-12-31"),
+            Some("BOOK"),
+            Some("longest"),
+            Some("ck-123"),
+        );
+        assert_eq!(paged, vec![("continuation_key", "ck-123".into())]);
+
+        let longest = build_eb_tx_query_params(
+            Some("2026-10-01"),
+            Some("2026-12-31"),
+            None,
+            Some("longest"),
+            None,
+        );
+        assert_eq!(
+            longest,
+            vec![
+                ("date_from", "2026-10-01".into()),
+                ("strategy", "longest".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn builds_lean_eb_fallback_variants_and_parses_status() {
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let variants = eb_fallback_variants(today);
+        let labels: Vec<&str> = variants.iter().map(|v| v.4).collect();
+        assert_eq!(labels, vec!["14d+to", "no-date", "longest"]);
+        assert_eq!(variants[0].0.as_deref(), Some("2026-12-17"));
+        assert_eq!(variants[0].1.as_deref(), Some("2026-12-31"));
+        assert_eq!(
+            extract_eb_error_status("Transactions fetch error 400: {\"error\":\"ASPSP_ERROR\"}"),
+            "400"
+        );
+        assert_eq!(extract_eb_error_status("Failed fetching bank transactions"), "err");
     }
 }

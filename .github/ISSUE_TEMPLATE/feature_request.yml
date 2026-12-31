@@ -1,0 +1,25 @@
+name: Feature request
+description: Propose a new feature or UX improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use case
+      description: What user problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Include UI ideas or affected platforms if relevant.
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Target platform
+      options:
+        - Desktop (macOS / Windows)
+        - Mobile (Android / iOS)
+        - Both Desktop & Mobile
+        - Backend / Sync / MCP

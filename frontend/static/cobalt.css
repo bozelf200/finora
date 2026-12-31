@@ -624,7 +624,8 @@ html.is-mac-app .auth-pane { padding-top: 52px; }
 }
 .auth-form-box {
   width: 100%;
-  max-width: 392px;
+  max-width: 448px;
+  min-width: 0;
   animation: authFadeUp 420ms cubic-bezier(.22, .85, .28, 1);
 }
 @keyframes authFadeUp {
@@ -1488,7 +1489,8 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 }
 
 /* ================= Animated Screen Lock Overlay ================= */
-#app-shell.is-locked {
+#app-shell.is-locked,
+#auth-root.is-locked {
   filter: blur(18px) saturate(1.15);
   transform: scale(0.985);
   pointer-events: none;
@@ -2209,6 +2211,380 @@ html[data-theme="dark"] .sidebar-toggle-btn {
 .privacy-toggle-btn[aria-pressed="true"] {
   background: rgba(96, 165, 250, 0.28);
   color: #ffffff;
+}
+
+/* Post-signup guided onboarding wizard */
+.onb-progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.onb-progress-bar {
+  flex: 1;
+  height: 4px;
+  border-radius: 99px;
+  background: var(--line);
+  transition: background 180ms ease;
+}
+.onb-progress-bar.done { background: var(--accent-fill); }
+.onb-progress-lbl {
+  font-size: 11.5px;
+  color: var(--ink-2);
+  font-weight: 600;
+  margin-left: 6px;
+  white-space: nowrap;
+}
+.onb-choice-list {
+  display: grid;
+  gap: 9px;
+  margin: 4px 0 14px;
+}
+.onb-choice-card {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 14px;
+  text-align: left;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  color: var(--ink);
+  transition: border-color 140ms ease, background 140ms ease, transform 120ms ease;
+}
+.onb-choice-card:hover {
+  border-color: var(--accent-fill);
+  background: var(--surface);
+  transform: translateY(-1px);
+}
+.onb-choice-card.active {
+  border-color: var(--accent-fill);
+  box-shadow: 0 0 0 1px var(--accent-fill);
+}
+.onb-choice-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+}
+.onb-choice-card strong { display: block; font-size: 13.5px; margin-bottom: 2px; }
+.onb-choice-card span { display: block; font-size: 12px; color: var(--ink-2); line-height: 1.4; }
+.onb-summary-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 16px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.onb-summary-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink);
+}
+.onb-summary-row .onb-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 99px;
+  display: grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex: 0 0 auto;
+  background: var(--line);
+  color: var(--ink-2);
+}
+.onb-summary-row .onb-dot.ok {
+  background: var(--good);
+  color: #fff;
+}
+.onb-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.onb-actions .ctl.primary { flex: 1; }
+
+.onb-sub-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: rgba(29, 78, 216, 0.09);
+  padding: 2px 8px;
+  border-radius: 99px;
+  margin-left: auto;
+  white-space: nowrap;
+}
+.auth-step-slide .stack {
+  grid-template-columns: minmax(0, 1fr);
+}
+.onb-copy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 11.5px;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+.onb-copy-row code {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  flex: 1;
+  min-width: 0;
+}
+.onb-copy-row .ctl {
+  flex: 0 0 auto;
+}
+.onb-guide-wrap {
+  position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: #0b1220;
+  margin-bottom: 10px;
+  cursor: zoom-in;
+}
+.onb-guide-thumb {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: 230px;
+  object-fit: contain;
+  object-position: center;
+  border: 0;
+  border-radius: 0;
+  transition: transform 160ms ease;
+}
+.onb-guide-wrap:hover .onb-guide-thumb {
+  transform: scale(1.015);
+}
+.onb-guide-zoom-pill {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 3px 9px;
+  border-radius: 99px;
+  background: rgba(11, 18, 32, 0.78);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+}
+.onb-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px;
+  background: rgba(6, 12, 24, 0.90);
+  backdrop-filter: blur(10px);
+  animation: onbPopIn 180ms ease both;
+}
+.onb-lightbox img {
+  max-width: 94vw;
+  max-height: 90vh;
+  width: auto;
+  height: auto;
+  border-radius: 12px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  background: #fff;
+  object-fit: contain;
+}
+.onb-lightbox-close {
+  position: fixed;
+  top: 18px;
+  right: 22px;
+  width: 38px;
+  height: 38px;
+  border-radius: 99px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(15, 23, 42, 0.72);
+  color: #fff;
+  font-size: 22px;
+  line-height: 1;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+.onb-lightbox-close:hover { background: rgba(30, 41, 59, 0.95); }
+.onb-file-drop {
+  display: block;
+  border: 1.5px dashed var(--accent-fill);
+  background: rgba(29, 78, 216, 0.05);
+  border-radius: 11px;
+  padding: 14px 12px;
+  text-align: center;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease;
+}
+.onb-file-drop:hover { background: rgba(29, 78, 216, 0.09); }
+.onb-file-drop strong { display: block; font-size: 13px; color: var(--accent); margin-bottom: 3px; }
+.onb-file-drop span { display: block; font-size: 11.5px; color: var(--ink-2); }
+.onb-file-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-top: 8px;
+  padding: 3px 10px;
+  border-radius: 99px;
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--good);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.onb-list-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  padding: 10px 12px;
+  background: var(--card);
+}
+.onb-list-card strong { display: block; font-size: 13px; }
+.onb-list-card span { display: block; font-size: 11.5px; color: var(--ink-2); }
+
+/* Smooth step entrance & fancy green checkmark success celebration */
+.onb-step-enter {
+  animation: onbSlideIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+@keyframes onbSlideIn {
+  from { opacity: 0; transform: translateX(18px) scale(0.99); }
+  to { opacity: 1; transform: translateX(0) scale(1); }
+}
+
+.onb-celebrate-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 16px;
+  text-align: center;
+  gap: 14px;
+  animation: onbPopIn 220ms ease both;
+}
+.onb-celebrate-wrap.inline {
+  padding: 6px 0 2px;
+  gap: 8px;
+}
+.onb-check-stage {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  display: grid;
+  place-items: center;
+}
+.onb-celebrate-wrap.inline .onb-check-stage {
+  width: 64px;
+  height: 64px;
+}
+.onb-check-ripple {
+  position: absolute;
+  inset: 0;
+  border-radius: 99px;
+  background: rgba(16, 185, 129, 0.22);
+  animation: onbRipple 760ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.onb-check-svg {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  filter: drop-shadow(0 6px 14px rgba(16, 185, 129, 0.28));
+  animation: onbCheckSpring 520ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.onb-check-bg {
+  fill: #10b981;
+  transform-origin: center;
+  animation: onbCircleFill 320ms ease both;
+}
+.onb-check-ring {
+  fill: none;
+  stroke: #059669;
+  stroke-width: 2.5;
+  stroke-dasharray: 164;
+  stroke-dashoffset: 164;
+  animation: onbStrokeDraw 420ms cubic-bezier(0.65, 0, 0.45, 1) forwards;
+}
+.onb-check-mark {
+  fill: none;
+  stroke: #ffffff;
+  stroke-width: 4.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 48;
+  stroke-dashoffset: 48;
+  animation: onbStrokeDraw 340ms 190ms cubic-bezier(0.65, 0, 0.45, 1) forwards;
+}
+.onb-spark {
+  position: absolute;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: #10b981;
+  opacity: 0;
+  z-index: 1;
+  animation: onbSparkBurst 640ms 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.onb-spark:nth-child(2) { --dx: -42px; --dy: -26px; background: #34d399; }
+.onb-spark:nth-child(3) { --dx: 42px; --dy: -28px; background: #10b981; }
+.onb-spark:nth-child(4) { --dx: -48px; --dy: 14px; background: #6ee7b7; }
+.onb-spark:nth-child(5) { --dx: 48px; --dy: 16px; background: #34d399; }
+.onb-spark:nth-child(6) { --dx: 0px; --dy: -48px; background: #fbbf24; }
+.onb-spark:nth-child(7) { --dx: 0px; --dy: 48px; background: #10b981; }
+.onb-celebrate-msg {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink);
+  letter-spacing: -0.015em;
+  animation: onbTextUp 320ms 180ms ease both;
+}
+@keyframes onbPopIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes onbCheckSpring {
+  0% { transform: scale(0.55); opacity: 0; }
+  65% { transform: scale(1.08); opacity: 1; }
+  100% { transform: scale(1); opacity: 1; }
+}
+@keyframes onbCircleFill { from { opacity: 0; } to { opacity: 1; } }
+@keyframes onbStrokeDraw { to { stroke-dashoffset: 0; } }
+@keyframes onbRipple {
+  0% { transform: scale(0.65); opacity: 0.75; }
+  100% { transform: scale(1.72); opacity: 0; }
+}
+@keyframes onbSparkBurst {
+  0% { transform: translate(0, 0) scale(0.4); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) scale(0.2); opacity: 0; }
+}
+@keyframes onbTextUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .onb-step-enter, .onb-check-svg, .onb-check-ripple, .onb-spark, .onb-celebrate-msg { animation: none !important; }
+  .onb-check-ring, .onb-check-mark { stroke-dashoffset: 0 !important; }
 }
 
 /* Privacy Mode — amounts are masked to €•••• via fmt() + SVG tick masking across ALL pages */

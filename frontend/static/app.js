@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.66";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.66";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.66";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.66";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.66";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.66";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.69";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.69";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.69";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.69";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.69";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.69";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -208,24 +208,26 @@ const PAGE_META = {
 };
 
 const CAPABILITIES = [
-  ["Rust + Axum backend (high concurrency)", "settings"],
-  ["AES-256-GCM + AAD credential encryption", "settings"],
-  ["X25519 public-key & Argon2id .fosbak backups", "settings"],
-  ["Zero hardcoded personal/regional rules", "categorySettings"],
-  ["Multi-chart spending & cashflow analytics", "analytics"],
-  ["Category CRUD & live budget sync", "categorySettings"],
-  ["Merchant & regex rules with hit preview", "categorySettings"],
-  ["Split transactions (atomic sum check)", "transactions"],
-  ["Generic transfer & refund matching", "review"],
-  ["Trips & events (allows pre-trip bookings)", "travel"],
-  ["Percentage-tolerance recurring floor", "subscriptions"],
-  ["Holdings CRUD (ETF / Stock / Crypto)", "holdings"],
-  ["Liabilities & debt below €0 axis", "wealthAccounts"],
-  ["Target allocation & rebalancing drift", "wealth"],
-  ["Multi-asset stacked wealth chart", "wealth"],
-  ["ECB daily FX sync & manual overrides", "wealthAccounts"],
-  ["FIFO yearly tax summary foundation", "taxStatements"],
-  ["CSV preview & SHA-256 deduplicated import", "accounts"],
+  ["cap.item.1", "settings"],
+  ["cap.item.2", "settings"],
+  ["cap.item.3", "settings"],
+  ["cap.item.4", "categorySettings"],
+  ["cap.item.5", "analytics"],
+  ["cap.item.6", "categorySettings"],
+  ["cap.item.7", "categorySettings"],
+  ["cap.item.8", "transactions"],
+  ["cap.item.9", "review"],
+  ["cap.item.10", "travel"],
+  ["cap.item.11", "subscriptions"],
+  ["cap.item.12", "investments"],
+  ["cap.item.13", "wealthAccounts"],
+  ["cap.item.14", "wealth"],
+  ["cap.item.15", "wealth"],
+  ["cap.item.16", "wealthAccounts"],
+  ["cap.item.17", "taxStatements"],
+  ["cap.item.18", "accounts"],
+  ["cap.item.19", "devices"],
+  ["cap.item.20", "mcpSettings"],
 ];
 
 function workspaceOf(p) {
@@ -393,6 +395,7 @@ function passwordScore(pw) {
 function showWorkspaceShell() {
   clearInterval(authSlideTimer);
   authSlideTimer = null;
+  lastActivityMs = Date.now();
   document.getElementById("auth-root").hidden = true;
   document.getElementById("auth-root").innerHTML = "";
   document.getElementById("app-shell").classList.remove("auth-mode");
@@ -734,6 +737,234 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <div class="auth-footer-links"><button class="text-link" type="button" id="setup-mfa-skip">Skip for now →</button><span>Can enable anytime in Settings</span></div>
         </div>`;
     }
+  } else if (mode === "onboarding") {
+    const defaultOb = {
+      step: 1,
+      ebSub: 1,
+      mfaDone: Boolean(state.authStatus?.mfa_enabled),
+      prefsSaved: false,
+      currency: "EUR",
+      day: 1,
+      theme: localStorage.getItem("finora_theme") || "system",
+      ebAppId: "",
+      ebPemText: "",
+      ebPemName: "",
+      ebConfigured: Boolean(state.integrations?.enable_banking?.configured),
+      ebSessions: Array.isArray(state.integrations?.enable_banking?.sessions) ? state.integrations.enable_banking.sessions : [],
+      etConfigured: Boolean(state.integrations?.etoro?.configured),
+      etPosCount: 0,
+      mcpEnabled: Boolean(state.mcpStatus?.enabled),
+      mcpToken: "",
+    };
+    const ob = { ...defaultOb, ...(extra.ob || {}) };
+    const step = Math.min(6, Math.max(1, Number(ob.step || 1)));
+    const ebSub = Math.min(4, Math.max(1, Number(ob.ebSub || 1)));
+    const checkSvgHtml = (msg, inline = false) => `
+      <div class="onb-celebrate-wrap ${inline ? "inline" : ""}">
+        <div class="onb-check-stage">
+          <span class="onb-check-ripple"></span>
+          <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+          <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+          <svg class="onb-check-svg" viewBox="0 0 64 64" aria-hidden="true">
+            <circle class="onb-check-bg" cx="32" cy="32" r="26"/>
+            <circle class="onb-check-ring" cx="32" cy="32" r="26"/>
+            <path class="onb-check-mark" d="M21 33.2l7.4 7.4L44 24.4"/>
+          </svg>
+        </div>
+        ${msg ? `<div class="onb-celebrate-msg">${esc(msg)}</div>` : ""}
+      </div>`;
+    const progressHtml = `
+      <div class="onb-progress" aria-label="${esc(t("onb.step_label", { n: step, total: 6 }))}">
+        ${[1, 2, 3, 4, 5, 6].map(i => `<span class="onb-progress-bar ${i <= step ? "done" : ""}"></span>`).join("")}
+        <span class="onb-progress-lbl">${esc(t("onb.step_label", { n: step, total: 6 }))}</span>
+        ${step === 3 ? `<span class="onb-sub-badge">${esc(t("onb.sub_label", { n: ebSub, total: 4 }))}</span>` : ""}
+      </div>`;
+    let inner = "";
+    if (step === 1) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s1_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s1_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        ${ob.mfaDone
+          ? `<div class="banner ok" style="margin-bottom:14px">✓ ${esc(t("onb.s1_done"))}</div>
+             <div class="onb-actions"><button class="ctl primary auth-submit" type="button" id="onb-skip-step">${esc(t("onb.next"))}</button></div>`
+          : `<div class="banner" style="margin-bottom:14px">${esc(t("onb.s1_hint"))}</div>
+             <div class="stack" style="gap:10px">
+               <button class="ctl primary auth-submit" type="button" id="onb-setup-mfa-btn">${esc(t("onb.s1_cta"))}</button>
+               <div class="onb-actions" style="justify-content:flex-end">
+                 <button class="ctl ghost" type="button" id="onb-skip-step">${esc(t("onb.skip_step"))} →</button>
+               </div>
+             </div>`}`;
+    } else if (step === 2) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s2_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s2_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="onb-step2-form" class="stack" style="gap:12px">
+          <label class="auth-field">${esc(t("onb.s2_currency"))}
+            <select name="base_currency" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:var(--surface);color:var(--ink)">
+              ${["EUR", "USD", "GBP", "CNY", "CHF", "JPY"].map(c => `<option value="${c}" ${ob.currency === c ? "selected" : ""}>${c}</option>`).join("")}
+            </select>
+          </label>
+          <label class="auth-field">${esc(t("onb.s2_day"))}
+            <input name="month_start_day" type="number" min="1" max="28" value="${esc(ob.day)}" required>
+          </label>
+          <label class="auth-field">${esc(t("onb.s2_theme"))}
+            <select name="theme" style="height:40px;border:1px solid var(--line);border-radius:var(--radius);padding:0 10px;background:var(--surface);color:var(--ink)">
+              <option value="system" ${ob.theme === "system" ? "selected" : ""}>${esc(t("onb.theme_system"))}</option>
+              <option value="light" ${ob.theme === "light" ? "selected" : ""}>${esc(t("onb.theme_light"))}</option>
+              <option value="dark" ${ob.theme === "dark" ? "selected" : ""}>${esc(t("onb.theme_dark"))}</option>
+            </select>
+          </label>
+          <div class="onb-actions" style="margin-top:4px">
+            <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+            <button class="ctl primary auth-submit" type="submit">${esc(t("onb.save_next"))}</button>
+            <button class="ctl ghost" type="button" id="onb-skip-step">${esc(t("onb.skip_step"))}</button>
+          </div>
+        </form>`;
+    } else if (step === 3 && ebSub === 1) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_1_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s3_1_sub"))}</p>
+        <div class="banner" style="margin-bottom:12px">${esc(t("onb.s3_1_hint"))}</div>
+        <div class="onb-copy-row" style="margin-bottom:16px">
+          <code>https://enablebanking.com/sign-in/</code>
+          <button class="ctl sm" type="button" id="onb-eb-open-cp">${esc(t("onb.open_site"))}</button>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_1_done"))}</button>
+          <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+        </div>`;
+    } else if (step === 3 && ebSub === 2) {
+      const cbUrl = "https://bozelf200.github.io/finora/callback.html";
+      const privUrl = "https://bozelf200.github.io/finora/privacy.html";
+      const termsUrl = "https://bozelf200.github.io/finora/terms.html";
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_2_title"))}</h1>
+        <div class="onb-guide-wrap" id="onb-guide-img" role="button" tabindex="0" aria-label="Enlarge Enable Banking guide">
+          <img class="onb-guide-thumb" src="/enable-banking-guide.png" alt="Enable Banking setup guide">
+          <span class="onb-guide-zoom-pill">⤢</span>
+        </div>
+        <div class="stack" style="gap:6px;margin-bottom:10px">
+          <div class="onb-copy-row"><code>${esc(cbUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(cbUrl)}">${esc(t("onb.copy"))}</button></div>
+          <div class="onb-copy-row"><code>${esc(privUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(privUrl)}">${esc(t("onb.copy"))}</button></div>
+          <div class="onb-copy-row"><code>${esc(termsUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(termsUrl)}">${esc(t("onb.copy"))}</button></div>
+        </div>
+        <div class="banner" style="margin-bottom:12px;font-size:12px">${esc(t("onb.s3_2_hint"))}</div>
+        <div class="stack" style="gap:8px">
+          <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_2_done"))}</button>
+          <div class="onb-actions" style="justify-content:space-between">
+            <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+            <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+          </div>
+        </div>`;
+    } else if (step === 3 && ebSub === 3) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_3_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s3_3_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        ${ob.ebConfigured ? `<div class="banner ok" style="margin-bottom:10px">✓ ${esc(t("onb.s3_3_saved"))}</div>` : ""}
+        <form id="onb-eb-cfg-form" class="stack" style="gap:11px">
+          <label class="auth-field">${esc(t("onb.s3_3_appid"))}
+            <input name="app_id" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" value="${esc(ob.ebAppId)}" autocomplete="off">
+          </label>
+          <label class="onb-file-drop" for="onb-pem-file">
+            <strong>${esc(t("onb.s3_3_drop"))}</strong>
+            <span>${esc(t("onb.s3_3_drop_sub"))}</span>
+            ${ob.ebPemName ? `<div class="onb-file-pill">✓ ${esc(t("onb.s3_3_loaded", { name: ob.ebPemName }))}</div>` : ""}
+            <input id="onb-pem-file" type="file" accept=".pem,.key,.txt" hidden>
+          </label>
+          <details class="auth-adv">
+            <summary>${esc(t("onb.s3_3_manual"))}</summary>
+            <textarea name="pem_manual" rows="4" placeholder="-----BEGIN PRIVATE KEY-----" style="width:100%;margin-top:6px;font-family:monospace;font-size:11px">${esc(ob.ebPemText)}</textarea>
+          </details>
+          <div class="onb-actions" style="margin-top:2px">
+            <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+            <button class="ctl primary auth-submit" type="submit" id="onb-eb-cfg-submit">${esc(t("onb.s3_3_save"))}</button>
+            <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+          </div>
+        </form>`;
+    } else if (step === 3 && ebSub === 4) {
+      const sessions = Array.isArray(ob.ebSessions) ? ob.ebSessions : [];
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s3_4_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s3_4_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        ${!ob.ebConfigured ? `<div class="banner warn" style="margin-bottom:10px">${esc(t("onb.s3_4_need_cfg"))}</div>` : ""}
+        <div class="stack" style="gap:8px;margin-bottom:12px">
+          ${sessions.length
+            ? sessions.map(s => `<div class="onb-list-card"><div><strong>${esc(s.aspsp_name || "Bank")}</strong><span>${esc(s.aspsp_country || "")}</span></div><span class="tag ok">✓</span></div>`).join("")
+            : `<div class="tx-sub" style="padding:10px 4px">${esc(t("onb.s3_4_empty"))}</div>`}
+          <button class="ctl" type="button" id="onb-link-bank-btn" ${ob.ebConfigured ? "" : "disabled"} style="width:100%;justify-content:center;border-style:dashed;color:var(--accent);border-color:var(--accent-fill)">
+            ${esc(t(sessions.length ? "onb.s3_4_add_more" : "onb.s3_4_add"))}
+          </button>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_4_next"))}</button>
+          <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_step"))}</button>
+        </div>`;
+    } else if (step === 4) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s4_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s4_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        <div class="stack" style="gap:8px;margin-bottom:14px">
+          <div class="onb-list-card">
+            <div><strong>eToro Portfolio</strong><span>${ob.etConfigured ? esc(t("onb.s4_etoro_synced", { n: ob.etPosCount })) : esc(t("onb.s4_etoro_desc"))}</span></div>
+            <button class="ctl sm ${ob.etConfigured ? "" : "primary"}" type="button" id="onb-etoro-btn">${esc(t(ob.etConfigured ? "onb.s4_edit" : "onb.s4_connect"))}</button>
+          </div>
+          <div class="onb-list-card" style="opacity:0.78">
+            <div><strong>${esc(t("onb.s4_other_t"))}</strong><span>${esc(t("onb.s4_other_d"))}</span></div>
+            <span class="tag">${esc(t("onb.s4_optional"))}</span>
+          </div>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-skip-step">${esc(t("onb.s4_next"))}</button>
+          <button class="ctl ghost" type="button" id="onb-step4-skip">${esc(t("onb.skip_step"))}</button>
+        </div>`;
+    } else if (step === 5) {
+      inner = `
+        <h1 class="auth-title">${esc(t("onb.s5_title"))}</h1>
+        <p class="auth-sub">${esc(t("onb.s5_sub"))}</p>
+        ${errMsg ? `<div class="banner warn" style="margin-bottom:10px">${esc(errMsg)}</div>` : ""}
+        <div class="banner" style="margin-bottom:12px;font-size:12px">${esc(t("onb.s5_privacy"))}</div>
+        <div class="onb-list-card" style="margin-bottom:12px">
+          <div><strong>MCP Server</strong><span>127.0.0.1:17422/mcp</span></div>
+          <span class="tag ${ob.mcpEnabled ? "ok" : ""}">${esc(t(ob.mcpEnabled ? "onb.s5_status_on" : "onb.s5_status_off"))}</span>
+        </div>
+        ${ob.mcpToken
+          ? `<div class="banner ok" style="margin-bottom:12px">
+               <div style="font-size:11.5px;margin-bottom:6px">${esc(t("onb.s5_token_warn"))}</div>
+               <div class="onb-copy-row"><code>${esc(ob.mcpToken)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(ob.mcpToken)}">${esc(t("onb.copy"))}</button></div>
+             </div>`
+          : (!ob.mcpEnabled ? `<button class="ctl" type="button" id="onb-mcp-enable-btn" style="width:100%;justify-content:center;margin-bottom:12px;color:var(--accent);border-color:var(--accent-fill)">${esc(t("onb.s5_enable"))}</button>` : "")}
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-skip-step">${esc(t("onb.next"))}</button>
+          <button class="ctl ghost" type="button" id="onb-step5-skip">${esc(t("onb.skip_step"))}</button>
+        </div>`;
+    } else {
+      const bankCount = Array.isArray(ob.ebSessions) ? ob.ebSessions.length : 0;
+      inner = `
+        ${checkSvgHtml("", true)}
+        <h1 class="auth-title" style="text-align:center">${esc(t("onb.s6_title"))}</h1>
+        <p class="auth-sub" style="text-align:center">${esc(t("onb.s6_sub"))}</p>
+        <div class="onb-summary-list">
+          <div class="onb-summary-row"><span class="onb-dot ${ob.mfaDone ? "ok" : ""}">${ob.mfaDone ? "✓" : "○"}</span><span>${esc(ob.mfaDone ? t("onb.sum_mfa_on") : t("onb.sum_mfa_off"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${ob.prefsSaved ? "ok" : ""}">${ob.prefsSaved ? "✓" : "○"}</span><span>${esc(ob.prefsSaved ? t("onb.sum_prefs", { cur: ob.currency, day: ob.day }) : t("onb.sum_prefs_skip"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${bankCount > 0 ? "ok" : ""}">${bankCount > 0 ? "✓" : "○"}</span><span>${esc(bankCount > 0 ? t("onb.sum_banks_on", { n: bankCount }) : t("onb.sum_banks_off"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${ob.etConfigured ? "ok" : ""}">${ob.etConfigured ? "✓" : "○"}</span><span>${esc(ob.etConfigured ? t("onb.sum_inv_on", { n: ob.etPosCount }) : t("onb.sum_inv_off"))}</span></div>
+          <div class="onb-summary-row"><span class="onb-dot ${ob.mcpEnabled ? "ok" : ""}">${ob.mcpEnabled ? "✓" : "○"}</span><span>${esc(ob.mcpEnabled ? t("onb.sum_mcp_on") : t("onb.sum_mcp_off"))}</span></div>
+        </div>
+        <div class="onb-actions">
+          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+          <button class="ctl primary auth-submit" type="button" id="onb-enter-app">${esc(t("onb.enter_btn"))}</button>
+        </div>`;
+    }
+    stepHtml = `<div class="auth-step-slide onb-step-enter" data-no-i18n>${progressHtml}${inner}</div>`;
   } else if (mode === "unlock") {
     const kekMode = extra.kekMode || state.authStatus?.kek_mode || "password";
     stepHtml = `
@@ -749,6 +980,62 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <button class="text-link" type="button" id="unlock-logout-btn">Sign out</button>
           <span>KEK mode: ${esc(kekMode)}</span>
         </div>
+      </div>`;
+  } else if (mode === "restore-fosbak") {
+    stepHtml = `
+      <div class="auth-step-slide onb-step-enter" data-no-i18n>
+        <h1 class="auth-title">${esc(t("rec.fosbak_title"))}</h1>
+        <p class="auth-sub">${esc(t("rec.fosbak_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="rec-fosbak-form" class="stack" style="gap:11px">
+          ${!state.authStatus?.authenticated ? `
+            <label class="auth-field">Username<input name="username" autocomplete="username" minlength="2" required></label>
+            <label class="auth-field">Password (min 8 chars)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+          ` : ""}
+          <label class="onb-file-drop" for="rec-fosbak-file">
+            <strong>${esc(t("rec.fosbak_pick"))}</strong>
+            ${extra.bakName ? `<div class="onb-file-pill">✓ ${esc(extra.bakName)}</div>` : `<span>.fosbak / .json</span>`}
+            <input id="rec-fosbak-file" type="file" accept=".fosbak,.json" hidden>
+          </label>
+          <label class="auth-field">${esc(t("rec.fosbak_secret"))}
+            <textarea name="secret" rows="2" placeholder="finora-bak-... / passphrase" required style="font-family:monospace;font-size:11.5px"></textarea>
+          </label>
+          <button class="ctl primary auth-submit" type="submit" id="rec-fosbak-btn">${esc(t("rec.fosbak_btn"))}</button>
+        </form>
+        <div class="auth-footer-links">
+          <button class="text-link" type="button" id="rec-back-setup">${esc(t("onb.back"))}</button>
+          <span>AES-256-GCM · X25519</span>
+        </div>
+      </div>`;
+  } else if (mode === "restore-phone") {
+    const qr = extra.qr || null;
+    stepHtml = `
+      <div class="auth-step-slide onb-step-enter" data-no-i18n>
+        <h1 class="auth-title">${esc(t("rec.phone_title"))}</h1>
+        <p class="auth-sub">${esc(t("rec.phone_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <div class="banner warn" style="margin-bottom:12px;font-size:12px">${esc(t("rec.phone_note"))}</div>
+        ${qr ? `
+          <div class="qr-box" style="margin:0 auto 10px">${qr.qr_svg}</div>
+          <div class="tx-sub" style="text-align:center;margin-bottom:8px"><code>${esc(qr.url)}</code></div>
+          <div class="banner" style="text-align:center;font-size:12px" id="rec-phone-wait">${esc(t("rec.phone_waiting"))}</div>
+          <div class="auth-footer-links" style="margin-top:12px">
+            <button class="text-link" type="button" id="rec-phone-cancel">${esc(t("onb.back"))}</button>
+            <span>${esc(qr.username || state.authStatus?.username || "")}</span>
+          </div>
+        ` : `
+          <form id="rec-phone-form" class="stack" style="gap:11px">
+            ${!state.authStatus?.authenticated ? `
+              <label class="auth-field">Username<input name="username" autocomplete="username" minlength="2" required></label>
+              <label class="auth-field">Password (min 8 chars)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+            ` : ""}
+            <button class="ctl primary auth-submit" type="submit" id="rec-phone-btn">${esc(t("rec.phone_start"))}</button>
+          </form>
+          <div class="auth-footer-links">
+            <button class="text-link" type="button" id="rec-back-setup">${esc(t("onb.back"))}</button>
+            <span>TLS SHA-256 Pin</span>
+          </div>
+        `}
       </div>`;
   } else if (isSetup) {
     const isNewAdditional = Boolean(state.authStatus?.auth_configured);
@@ -778,8 +1065,8 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           </details>
           <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
-        <div class="auth-footer-links">
-          ${isNewAdditional ? `<button class="text-link" type="button" id="setup-back-login-btn">← Back to sign in</button>` : `<button class="text-link" type="button" id="have-server-btn">Already have a server? →</button>`}
+        <div class="auth-footer-links" style="flex-wrap:wrap;gap:8px 12px">
+          ${isNewAdditional ? `<button class="text-link" type="button" id="setup-back-login-btn">← Back to sign in</button>` : `<button class="text-link" type="button" id="have-server-btn">Already have a server? →</button><button class="text-link" type="button" id="goto-rec-fosbak" data-no-i18n>${esc(t("rec.fosbak_link"))}</button><button class="text-link" type="button" id="goto-rec-phone" data-no-i18n>${esc(t("rec.phone_link"))}</button>`}
           <span>Argon2id · AES-256-GCM</span>
         </div>
       </div>`;
@@ -821,6 +1108,108 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
 
 function bindAuthPaneEvents(scope, mode, extra) {
   {
+
+    const gotoRecFosbak = document.getElementById("goto-rec-fosbak");
+    if (gotoRecFosbak) gotoRecFosbak.onclick = () => renderAuthExperience("restore-fosbak", "");
+    const gotoRecPhone = document.getElementById("goto-rec-phone");
+    if (gotoRecPhone) gotoRecPhone.onclick = () => renderAuthExperience("restore-phone", "");
+    const recBack = document.getElementById("rec-back-setup");
+    if (recBack) recBack.onclick = () => { if (window._finoraRecPoll) { clearInterval(window._finoraRecPoll); window._finoraRecPoll = null; } renderAuthExperience("setup", ""); };
+    const recPhoneCancel = document.getElementById("rec-phone-cancel");
+    if (recPhoneCancel) recPhoneCancel.onclick = () => { if (window._finoraRecPoll) { clearInterval(window._finoraRecPoll); window._finoraRecPoll = null; } renderAuthExperience("restore-phone", ""); };
+
+    const recBakFile = document.getElementById("rec-fosbak-file");
+    if (recBakFile) recBakFile.onchange = async e => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const env = JSON.parse(text);
+        window._finoraPendingBakEnv = env;
+        const secretKeep = document.querySelector("#rec-fosbak-form [name=secret]")?.value || "";
+        const userKeep = document.querySelector("#rec-fosbak-form [name=username]")?.value || "";
+        renderAuthExperience("restore-fosbak", "", { bakName: f.name });
+        const sEl = document.querySelector("#rec-fosbak-form [name=secret]"); if (sEl) sEl.value = secretKeep;
+        const uEl = document.querySelector("#rec-fosbak-form [name=username]"); if (uEl) uEl.value = userKeep;
+      } catch (er) {
+        renderAuthExperience("restore-fosbak", er.message || "Invalid .fosbak file");
+      }
+    };
+    const recBakForm = document.getElementById("rec-fosbak-form");
+    if (recBakForm) recBakForm.onsubmit = async e => {
+      e.preventDefault();
+      const env = window._finoraPendingBakEnv;
+      if (!env) return renderAuthExperience("restore-fosbak", "Please select a .fosbak file first", { bakName: extra.bakName });
+      const btn = document.getElementById("rec-fosbak-btn");
+      if (btn) { btn.disabled = true; btn.textContent = "Restoring…"; }
+      try {
+        if (!state.authStatus?.authenticated) {
+          const setupRes = await api("/api/auth/setup", {
+            method: "POST",
+            body: JSON.stringify({
+              username: e.target.username.value.trim(),
+              password: e.target.password.value,
+              kek_mode: "password",
+              device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+            }),
+          });
+          setSessionToken(setupRes.session_token);
+          state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: setupRes.username, vault_locked: false, kek_mode: "password" };
+        }
+        const secret = e.target.secret.value.trim();
+        const isV2 = Number(env.version || 1) >= 2 || env.mode === "public_key";
+        const creds = isV2 ? { private_key: secret } : { passphrase: secret };
+        const v = await api("/api/backups/verify", { method: "POST", body: JSON.stringify({ envelope: env, ...creds }) });
+        await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ envelope: env, ...creds, confirm: "RESTORE" }) });
+        window._finoraPendingBakEnv = null;
+        showWorkspaceShell();
+        toast(t("rec.fosbak_ok", { n: v.transaction_count || 0 }));
+        await loadAll();
+      } catch (er) {
+        renderAuthExperience("restore-fosbak", er.message || "Restore failed", { bakName: extra.bakName });
+      }
+    };
+
+    const recPhoneForm = document.getElementById("rec-phone-form");
+    if (recPhoneForm) recPhoneForm.onsubmit = async e => {
+      e.preventDefault();
+      const btn = document.getElementById("rec-phone-btn");
+      if (btn) { btn.disabled = true; btn.textContent = "Starting…"; }
+      try {
+        if (!state.authStatus?.authenticated) {
+          const setupRes = await api("/api/auth/setup", {
+            method: "POST",
+            body: JSON.stringify({
+              username: e.target.username.value.trim(),
+              password: e.target.password.value,
+              kek_mode: "password",
+              device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+            }),
+          });
+          setSessionToken(setupRes.session_token);
+          state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: setupRes.username, vault_locked: false, kek_mode: "password" };
+        }
+        await api("/api/network/settings", { method: "PUT", body: JSON.stringify({ lan_enabled: true, port: 17421, tls_enabled: true }) });
+        const qr = await api("/api/sync/pairing-qr?restore=1");
+        renderAuthExperience("restore-phone", "", { qr });
+        if (window._finoraRecPoll) clearInterval(window._finoraRecPoll);
+        window._finoraRecPoll = setInterval(async () => {
+          try {
+            const st = await api("/api/sync/status");
+            const txCnt = Number(st?.transaction_count || 0);
+            if (txCnt > 0) {
+              clearInterval(window._finoraRecPoll);
+              window._finoraRecPoll = null;
+              showWorkspaceShell();
+              toast(t("rec.phone_ok", { n: txCnt }));
+              await loadAll();
+            }
+          } catch {}
+        }, 2500);
+      } catch (er) {
+        renderAuthExperience("restore-phone", er.message || "Failed starting phone restore");
+      }
+    };
 
     const pwInp = document.getElementById("onb-pw");
     const pwMeter = document.getElementById("onb-pw-meter");
@@ -876,14 +1265,8 @@ function bindAuthPaneEvents(scope, mode, extra) {
       downloadRecoveryKeyTxt(extra.recoveryKey, state.authStatus?.username, extra.recoveryFp);
       rkDl.textContent = "Downloaded ✓";
     };
-    if (rkCont) rkCont.onclick = async () => {
-      try {
-        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
-        renderAuthExperience("setup-mfa", "", { enroll });
-      } catch {
-        showWorkspaceShell();
-        await loadAll();
-      }
+    if (rkCont) rkCont.onclick = () => {
+      renderAuthExperience("onboarding", "", { ob: { step: 1, prefsSaved: false, currency: "EUR", day: 1, theme: localStorage.getItem("finora_theme") || "system", mfaDone: false, source: "" } });
     };
 
     const unlockForm = document.getElementById("vault-unlock-form");
@@ -934,16 +1317,357 @@ function bindAuthPaneEvents(scope, mode, extra) {
         if (res.recovery_key) {
           renderAuthExperience("save-recovery", "", { recoveryKey: res.recovery_key, recoveryFp: res.recovery_fingerprint });
         } else {
-          const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
-          renderAuthExperience("setup-mfa", "", { enroll });
+          renderAuthExperience("onboarding", "", { ob: { step: 1, prefsSaved: false, currency: "EUR", day: 1, theme: localStorage.getItem("finora_theme") || "system", mfaDone: false, source: "" } });
         }
       } catch (err) {
         renderAuthExperience("setup", err.message);
       }
     };
 
+    const playOnbSuccess = (msg, nextFn) => {
+      const vp = document.querySelector("#auth-root .auth-step-viewport");
+      const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (!vp || reduced) { nextFn(); return; }
+      vp.innerHTML = `
+        <div class="onb-celebrate-wrap">
+          <div class="onb-check-stage">
+            <span class="onb-check-ripple"></span>
+            <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+            <span class="onb-spark"></span><span class="onb-spark"></span><span class="onb-spark"></span>
+            <svg class="onb-check-svg" viewBox="0 0 64 64" aria-hidden="true">
+              <circle class="onb-check-bg" cx="32" cy="32" r="26"/>
+              <circle class="onb-check-ring" cx="32" cy="32" r="26"/>
+              <path class="onb-check-mark" d="M21 33.2l7.4 7.4L44 24.4"/>
+            </svg>
+          </div>
+          <div class="onb-celebrate-msg">${esc(msg)}</div>
+        </div>`;
+      setTimeout(nextFn, 880);
+    };
+    const defaultObState = {
+      step: 1,
+      ebSub: 1,
+      mfaDone: Boolean(state.authStatus?.mfa_enabled),
+      prefsSaved: false,
+      currency: "EUR",
+      day: 1,
+      theme: localStorage.getItem("finora_theme") || "system",
+      ebAppId: "",
+      ebPemText: "",
+      ebPemName: "",
+      ebConfigured: Boolean(state.integrations?.enable_banking?.configured),
+      ebSessions: Array.isArray(state.integrations?.enable_banking?.sessions) ? state.integrations.enable_banking.sessions : [],
+      etConfigured: Boolean(state.integrations?.etoro?.configured),
+      etPosCount: 0,
+      mcpEnabled: Boolean(state.mcpStatus?.enabled),
+      mcpToken: "",
+    };
+    const ob = { ...defaultObState, ...(extra.ob || {}) };
+    const goOb = nextOb => renderAuthExperience("onboarding", "", { ob: nextOb });
+    const goPrev = () => {
+      if (ob.step === 3 && ob.ebSub > 1) return goOb({ ...ob, ebSub: ob.ebSub - 1 });
+      if (ob.step === 4) return goOb({ ...ob, step: 3, ebSub: ob.ebConfigured ? 4 : 1 });
+      return goOb({ ...ob, step: Math.max(1, Number(ob.step || 1) - 1) });
+    };
+    const openOnbExternal = async url => {
+      const inv = window.__TAURI__?.core?.invoke;
+      if (inv) { try { await inv("open_external_url", { url }); return; } catch {} }
+      window.open(url, "_blank", "noopener,noreferrer");
+    };
+    const refreshOnbEb = async baseOb => {
+      try {
+        const ov = await api("/api/integrations/status");
+        state.integrations = ov;
+        return {
+          ...baseOb,
+          ebConfigured: Boolean(ov?.enable_banking?.configured),
+          ebSessions: Array.isArray(ov?.enable_banking?.sessions) ? ov.enable_banking.sessions : [],
+          etConfigured: Boolean(ov?.etoro?.configured),
+        };
+      } catch {
+        return baseOb;
+      }
+    };
+
+    const onbPrev = document.getElementById("onb-prev-step");
+    if (onbPrev) onbPrev.onclick = goPrev;
+    const onbSkipStep = document.getElementById("onb-skip-step");
+    if (onbSkipStep) onbSkipStep.onclick = () => goOb({ ...ob, step: Math.min(6, Number(ob.step || 1) + 1), ebSub: 1 });
+    const onbStep4Skip = document.getElementById("onb-step4-skip");
+    if (onbStep4Skip) onbStep4Skip.onclick = () => goOb({ ...ob, step: 5 });
+    const onbStep5Skip = document.getElementById("onb-step5-skip");
+    if (onbStep5Skip) onbStep5Skip.onclick = () => goOb({ ...ob, step: 6 });
+    const onbSkipBank = document.getElementById("onb-skip-bank");
+    if (onbSkipBank) onbSkipBank.onclick = () => goOb({ ...ob, step: 4 });
+    const onbEbNext = document.getElementById("onb-eb-next");
+    if (onbEbNext) onbEbNext.onclick = async () => {
+      if (ob.ebSub < 4) {
+        const nextSub = ob.ebSub + 1;
+        const cur = nextSub === 4 ? await refreshOnbEb(ob) : ob;
+        goOb({ ...cur, step: 3, ebSub: nextSub });
+      } else {
+        goOb({ ...ob, step: 4 });
+      }
+    };
+
+    scope.querySelectorAll("[data-onb-copy]").forEach(btn => {
+      btn.onclick = async () => {
+        const ok = await copyTextSafe(btn.dataset.onbCopy || "");
+        btn.textContent = ok ? t("onb.copied") : t("onb.copy");
+        if (ok) setTimeout(() => { if (document.contains(btn)) btn.textContent = t("onb.copy"); }, 1500);
+      };
+    });
+
+    const onbMfaBtn = document.getElementById("onb-setup-mfa-btn");
+    if (onbMfaBtn) onbMfaBtn.onclick = async () => {
+      try {
+        const enroll = await api("/api/auth/mfa/enroll", { method: "POST" });
+        renderAuthExperience("setup-mfa", "", { enroll, fromOnboarding: true, ob });
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message, { ob });
+      }
+    };
+
+    const onbS2 = document.getElementById("onb-step2-form");
+    if (onbS2) onbS2.onsubmit = async e => {
+      e.preventDefault();
+      const currency = e.target.base_currency.value || "EUR";
+      const day = Math.min(28, Math.max(1, Number(e.target.month_start_day.value) || 1));
+      const themeVal = e.target.theme.value || "system";
+      try {
+        await api("/api/settings", { method: "PUT", body: JSON.stringify({ base_currency: currency, month_start_day: day }) });
+        applyTheme(themeVal);
+        const nextOb = { ...ob, step: 3, ebSub: 1, prefsSaved: true, currency, day, theme: themeVal };
+        playOnbSuccess(t("onb.s2_ok_anim"), () => goOb(nextOb));
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message, { ob: { ...ob, step: 2, currency, day, theme: themeVal } });
+      }
+    };
+
+    const onbOpenCp = document.getElementById("onb-eb-open-cp");
+    if (onbOpenCp) onbOpenCp.onclick = () => openOnbExternal("https://enablebanking.com/sign-in/");
+
+    const onbGuideImg = document.getElementById("onb-guide-img");
+    const openGuideLightbox = () => {
+      document.getElementById("onb-lightbox")?.remove();
+      const overlay = document.createElement("div");
+      overlay.id = "onb-lightbox";
+      overlay.className = "onb-lightbox";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.innerHTML = `<button type="button" class="onb-lightbox-close" aria-label="Close">×</button><img src="/enable-banking-guide.png" alt="Enable Banking setup guide">`;
+      const close = () => {
+        document.removeEventListener("keydown", onEsc);
+        overlay.remove();
+      };
+      const onEsc = ev => { if (ev.key === "Escape") close(); };
+      overlay.onclick = ev => { if (ev.target === overlay || ev.target.closest(".onb-lightbox-close")) close(); };
+      document.addEventListener("keydown", onEsc);
+      document.body.appendChild(overlay);
+    };
+    if (onbGuideImg) {
+      onbGuideImg.onclick = openGuideLightbox;
+      onbGuideImg.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openGuideLightbox(); } };
+    }
+
+    const onbPemFile = document.getElementById("onb-pem-file");
+    if (onbPemFile) onbPemFile.onchange = async e => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const appIdVal = document.querySelector("#onb-eb-cfg-form input[name=app_id]")?.value || ob.ebAppId;
+        const guessUuid = (!appIdVal && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pem$/i.test(file.name))
+          ? file.name.replace(/\.pem$/i, "")
+          : appIdVal;
+        goOb({ ...ob, step: 3, ebSub: 3, ebAppId: guessUuid, ebPemText: text, ebPemName: file.name });
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message || "Could not read .pem file", { ob });
+      }
+    };
+
+    const onbEbCfg = document.getElementById("onb-eb-cfg-form");
+    if (onbEbCfg) onbEbCfg.onsubmit = async e => {
+      e.preventDefault();
+      const appId = e.target.app_id.value.trim();
+      const pem = (e.target.pem_manual?.value || ob.ebPemText || "").trim();
+      const btn = document.getElementById("onb-eb-cfg-submit");
+      if (btn) { btn.disabled = true; btn.textContent = "Verifying…"; }
+      try {
+        await api("/api/credentials/enablebanking", {
+          method: "PUT",
+          body: JSON.stringify({ application_id: appId || null, private_key_pem: pem || null, verify: true }),
+        });
+        const refreshed = await refreshOnbEb({ ...ob, ebAppId: appId, ebPemText: pem, ebConfigured: true });
+        playOnbSuccess(t("onb.s3_3_ok_anim"), () => goOb({ ...refreshed, step: 3, ebSub: 4 }));
+      } catch (err) {
+        renderAuthExperience("onboarding", err.message || "Verification failed", { ob: { ...ob, ebAppId: appId, ebPemText: pem } });
+      }
+    };
+
+    const onbLinkBankBtn = document.getElementById("onb-link-bank-btn");
+    if (onbLinkBankBtn) onbLinkBankBtn.onclick = () => {
+      const wiz = { step: 1, country: localStorage.getItem("finora_eb_last_country") || "NL", psuType: "personal", banks: [], search: "", selectedBank: null, redirectUrl: getEbRedirectUrl(), validDays: 89, err: "", loading: false, authUrl: "" };
+      let unlisten = null;
+      const cleanup = () => { if (typeof unlisten === "function") { try { unlisten(); } catch {} unlisten = null; } };
+      const countries = [
+        ["NL", countryName("NL")], ["BE", countryName("BE")], ["DE", countryName("DE")], ["FR", countryName("FR")],
+        ["ES", countryName("ES")], ["IT", countryName("IT")], ["AT", countryName("AT")], ["IE", countryName("IE")],
+        ["PT", countryName("PT")], ["PL", countryName("PL")], ["LU", countryName("LU")], ["SE", countryName("SE")],
+        ["NO", countryName("NO")], ["DK", countryName("DK")], ["FI", countryName("FI")], ["GB", countryName("GB")],
+        ["CZ", countryName("CZ")], ["SK", countryName("SK")], ["HU", countryName("HU")], ["RO", countryName("RO")],
+      ];
+      const renderModal = () => {
+        let html = "";
+        if (wiz.step === 1) {
+          html = `<div class="stack u-gap-10" data-no-i18n>
+            ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
+            <label class="field">${esc(t("ebw.country"))}<select id="obw-country">${countries.map(([c, l]) => `<option value="${c}" ${wiz.country === c ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+            <div class="u-row-end"><button class="ctl ghost" type="button" id="obw-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="button" id="obw-next-1" ${wiz.loading ? "disabled" : ""}>${wiz.loading ? esc(t("ebw.loading")) : esc(t("ebw.next"))}</button></div>
+          </div>`;
+        } else if (wiz.step === 2) {
+          const q = wiz.search.trim().toLowerCase();
+          const list = q ? wiz.banks.filter(b => `${b.name} ${b.country}`.toLowerCase().includes(q)) : wiz.banks;
+          html = `<div class="stack u-gap-10" data-no-i18n>
+            <input class="input" id="obw-search" placeholder="${esc(t("ebw.search_ph"))}" value="${esc(wiz.search)}">
+            <div style="max-height:240px;overflow-y:auto;display:grid;gap:6px">${list.map(b => {
+              const picked = wiz.selectedBank && wiz.selectedBank.name === b.name && wiz.selectedBank.country === b.country;
+              return `<button type="button" class="event-card" data-obw-bank="${esc(b.name)}|${esc(b.country)}" style="text-align:left;padding:9px 11px;${picked ? "border-color:var(--cobalt);background:rgba(29,78,216,0.08)" : ""}"><strong>${esc(b.name)}</strong> <span class="tag">${esc(b.country)}</span></button>`;
+            }).join("")}</div>
+            <div class="u-row-end"><button class="ctl ghost" type="button" id="obw-back-2">${esc(t("ebw.back"))}</button><button class="ctl primary" type="button" id="obw-next-2" ${wiz.selectedBank ? "" : "disabled"}>${esc(t("ebw.go"))}</button></div>
+          </div>`;
+        } else {
+          html = `<form id="obw-code-form" class="stack u-gap-10" data-no-i18n>
+            <div class="guide-box" style="margin:0"><strong>${esc(wiz.selectedBank?.name || "")}</strong><div class="tx-sub">${esc(t("ebw.wait_hint"))}</div></div>
+            <label class="field">${esc(t("ebcode.label"))}<textarea name="code" rows="2" placeholder="https://...?code=..." required></textarea></label>
+            <div id="obw-status">${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}</div>
+            <div class="u-row-end" style="justify-content:space-between">
+              <button class="ctl sm ghost" type="button" id="obw-open-browser">${esc(t("ebw.open_browser"))}</button>
+              <div style="display:flex;gap:8px"><button class="ctl ghost" type="button" id="obw-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit" id="obw-submit">${esc(t("ebcode.submit"))}</button></div>
+            </div>
+          </form>`;
+        }
+        openActionDialog(t("ebw.title"), "", html, () => {
+          const cancel = document.getElementById("obw-cancel"); if (cancel) cancel.onclick = () => { cleanup(); closeActionDialog(); };
+          if (wiz.step === 1) {
+            document.getElementById("obw-country").onchange = ev => { wiz.country = ev.target.value; };
+            document.getElementById("obw-next-1").onclick = async () => {
+              wiz.loading = true; wiz.err = ""; renderModal();
+              try {
+                localStorage.setItem("finora_eb_last_country", wiz.country);
+                const list = await api(`/api/integrations/enable-banking/aspsps?country=${encodeURIComponent(wiz.country)}&psu_type=personal`);
+                wiz.banks = Array.isArray(list) ? list : [];
+                wiz.selectedBank = wiz.banks.length === 1 ? wiz.banks[0] : null;
+                wiz.step = 2;
+              } catch (er) { wiz.err = er.message; } finally { wiz.loading = false; renderModal(); }
+            };
+          } else if (wiz.step === 2) {
+            document.getElementById("obw-search").oninput = ev => { wiz.search = ev.target.value; renderModal(); document.getElementById("obw-search")?.focus(); };
+            document.querySelectorAll("[data-obw-bank]").forEach(btn => {
+              btn.onclick = () => { const [n, c] = btn.dataset.obwBank.split("|"); wiz.selectedBank = wiz.banks.find(b => b.name === n && b.country === c) || null; renderModal(); };
+            });
+            document.getElementById("obw-back-2").onclick = () => { wiz.step = 1; renderModal(); };
+            document.getElementById("obw-next-2").onclick = async () => {
+              try {
+                const res = await api("/api/integrations/enable-banking/authorize", { method: "POST", body: JSON.stringify({ aspsp_name: wiz.selectedBank.name, country: wiz.selectedBank.country, redirect_url: wiz.redirectUrl, psu_type: "personal", valid_days: 89 }) });
+                if (res.url) {
+                  wiz.authUrl = res.url; wiz.step = 3; renderModal();
+                  const inv = window.__TAURI__?.core?.invoke;
+                  if (inv) await inv("open_bank_auth_window", { url: res.url }).catch(() => openOnbExternal(res.url));
+                  else openOnbExternal(res.url);
+                }
+              } catch (er) { wiz.err = er.message; wiz.step = 1; renderModal(); }
+            };
+          } else {
+            const doExchange = async codeRaw => {
+              const st = document.getElementById("obw-status");
+              const sub = document.getElementById("obw-submit");
+              if (sub) { sub.disabled = true; sub.textContent = t("ebcode.verifying"); }
+              try {
+                await api("/api/integrations/enable-banking/exchange", { method: "POST", body: JSON.stringify({ code: codeRaw }) });
+                cleanup(); closeActionDialog();
+                const refreshed = await refreshOnbEb(ob);
+                playOnbSuccess(t("onb.s3_4_ok_anim"), () => goOb({ ...refreshed, step: 3, ebSub: 4 }));
+              } catch (er) {
+                if (st) st.innerHTML = `<div class="banner warn" style="margin:0">${esc(er.message)}</div>`;
+                if (sub) { sub.disabled = false; sub.textContent = t("ebcode.submit"); }
+              }
+            };
+            document.getElementById("obw-open-browser").onclick = () => { if (wiz.authUrl) openOnbExternal(wiz.authUrl); };
+            cleanup();
+            if (window.__TAURI__?.event?.listen) {
+              window.__TAURI__.event.listen("bank-auth-result", ev => {
+                const p = ev?.payload || {};
+                if (p.code) doExchange(p.code);
+                else if (p.error) document.getElementById("obw-status").innerHTML = `<div class="banner warn" style="margin:0">${esc(p.error)}</div>`;
+              }).then(fn => { unlisten = fn; }).catch(() => {});
+            }
+            document.getElementById("obw-code-form").onsubmit = ev => { ev.preventDefault(); doExchange(ev.target.code.value.trim()); };
+          }
+        });
+      };
+      renderModal();
+    };
+
+    const onbEtoroBtn = document.getElementById("onb-etoro-btn");
+    if (onbEtoroBtn) onbEtoroBtn.onclick = () => {
+      openActionDialog("eToro Portfolio", "Read-only holdings sync (auto-syncs after connecting)", `
+        <form id="onb-et-form" class="stack u-gap-10">
+          <label class="field">Environment<select name="env"><option value="real">Real</option><option value="demo">Demo</option></select></label>
+          <label class="field">Public API key<input name="pub" type="password" required></label>
+          <label class="field">User key<input name="sec" type="password" required></label>
+          <div id="onb-et-err" class="tx-sub" style="color:var(--bad)" role="alert"></div>
+          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit" id="onb-et-sub">Verify &amp; sync</button></div>
+        </form>`, () => {
+        document.getElementById("ad-cancel").onclick = closeActionDialog;
+        document.getElementById("onb-et-form").onsubmit = async ev => {
+          ev.preventDefault();
+          const btn = document.getElementById("onb-et-sub");
+          const errEl = document.getElementById("onb-et-err");
+          errEl.textContent = ""; btn.disabled = true; btn.textContent = "Verifying…";
+          try {
+            await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: ev.target.env.value, public_key: ev.target.pub.value.trim(), secret_key: ev.target.sec.value.trim(), verify: true }) });
+            btn.textContent = t("etoro.syncing");
+            let count = 0;
+            try { const sr = await api("/api/integrations/etoro/sync", { method: "POST" }); count = Number(sr?.position_count ?? 0); } catch {}
+            closeActionDialog();
+            playOnbSuccess(t("onb.s4_ok_anim"), () => goOb({ ...ob, step: 4, etConfigured: true, etPosCount: count }));
+          } catch (er) {
+            errEl.textContent = er.message || "Verification failed";
+            btn.disabled = false; btn.textContent = "Verify & sync";
+          }
+        };
+      });
+    };
+
+    const onbMcpBtn = document.getElementById("onb-mcp-enable-btn");
+    if (onbMcpBtn) onbMcpBtn.onclick = async () => {
+      onbMcpBtn.disabled = true;
+      try {
+        const res = await api("/api/mcp/settings", { method: "PUT", body: JSON.stringify({ enabled: true, port: Number(state.mcpStatus?.port || 17422) }) });
+        state.mcpStatus = res;
+        const tok = res?.new_token || "";
+        playOnbSuccess(t("onb.s5_ok_anim"), () => goOb({ ...ob, step: 5, mcpEnabled: true, mcpToken: tok }));
+      } catch (er) {
+        renderAuthExperience("onboarding", er.message, { ob });
+      }
+    };
+
+    const onbEnter = document.getElementById("onb-enter-app");
+    if (onbEnter) onbEnter.onclick = async () => {
+      state.page = "dashboard";
+      showWorkspaceShell();
+      await loadAll();
+    };
+
     const smSkip = document.getElementById("setup-mfa-skip");
-    if (smSkip) smSkip.onclick = async () => { showWorkspaceShell(); await loadAll(); };
+    if (smSkip) smSkip.onclick = async () => {
+      if (extra.fromOnboarding) {
+        goOb({ ...ob, step: 2, mfaDone: false });
+      } else {
+        showWorkspaceShell(); await loadAll();
+      }
+    };
 
     const smConfirm = document.getElementById("setup-mfa-confirm");
     if (smConfirm) smConfirm.onsubmit = async e => {
@@ -953,9 +1677,9 @@ function bindAuthPaneEvents(scope, mode, extra) {
           method: "POST",
           body: JSON.stringify({ code: e.target.code.value.trim() }),
         });
-        renderAuthExperience("setup-mfa", "", { recovery: res.recovery_codes });
+        renderAuthExperience("setup-mfa", "", { recovery: res.recovery_codes, fromOnboarding: extra.fromOnboarding, ob: extra.ob });
       } catch (err) {
-        renderAuthExperience("setup-mfa", err.message, { enroll: extra.enroll });
+        renderAuthExperience("setup-mfa", err.message, { enroll: extra.enroll, fromOnboarding: extra.fromOnboarding, ob: extra.ob });
       }
     };
 
@@ -970,7 +1694,13 @@ function bindAuthPaneEvents(scope, mode, extra) {
       setupRcDl.textContent = "Downloaded ✓";
     };
     const smDone = document.getElementById("setup-mfa-done");
-    if (smDone) smDone.onclick = async () => { showWorkspaceShell(); await loadAll(); };
+    if (smDone) smDone.onclick = async () => {
+      if (extra.fromOnboarding) {
+        playOnbSuccess(t("onb.s1_ok_anim"), () => goOb({ ...ob, step: 2, mfaDone: true }));
+      } else {
+        showWorkspaceShell(); await loadAll();
+      }
+    };
 
     const mfaBack = document.getElementById("mfa-back-btn");
     if (mfaBack) mfaBack.onclick = () => { state.mfaChallengeToken = ""; renderAuthExperience("login", ""); };
@@ -1388,18 +2118,24 @@ function closeDrawers() {
 }
 
 function openFeatures() {
-  const avail = CAPABILITIES.map(([name, target]) => `<li><span>${esc(name)}</span><button class="text-link" data-cap-jump="${target}" type="button">Open →</button></li>`).join("");
-  document.getElementById("cap-content").innerHTML = `
-    <div><strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Implemented (${CAPABILITIES.length})</strong><ul class="cap-list">${avail}</ul></div>
+  const titleEl = document.getElementById("features-title");
+  if (titleEl) titleEl.textContent = t("cap.title");
+  const subEl = document.querySelector("#features-dialog .drawer-head p");
+  if (subEl) subEl.textContent = t("cap.sub");
+  const avail = CAPABILITIES.map(([key, target]) => `<li><span>${esc(t(key))}</span><button class="text-link" data-cap-jump="${target}" type="button">${esc(t("cap.open"))}</button></li>`).join("");
+  const capEl = document.getElementById("cap-content");
+  capEl.setAttribute("data-no-i18n", "");
+  capEl.innerHTML = `
+    <div><strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">${esc(t("cap.implemented", { n: CAPABILITIES.length }))}</strong><ul class="cap-list">${avail}</ul></div>
     <div>
-      <strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">Security guarantees</strong>
+      <strong style="font-size:12px;text-transform:uppercase;color:var(--ink-2)">${esc(t("cap.sec_title"))}</strong>
       <div class="banner u-mt-8">
-        <div><strong>Cipher:</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
-        <div><strong>Key FP:</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
-        <div><strong>Special rules:</strong> Disabled (100% user-defined)</div>
-        <div><strong>External AI access:</strong> Local MCP server (off by default, Bearer token)</div>
+        <div><strong>${esc(t("cap.cipher"))}</strong> ${esc(state.security?.cipher || "AES-256-GCM")}</div>
+        <div><strong>${esc(t("cap.key_fp"))}</strong> <code>${esc(state.security?.key_fingerprint || "—")}</code></div>
+        <div><strong>${esc(t("cap.special_rules"))}</strong> ${esc(t("cap.special_rules_val"))}</div>
+        <div><strong>${esc(t("cap.mcp_label"))}</strong> ${esc(t("cap.mcp_val"))}</div>
       </div>
-      <div class="banner warn">Planned: Automated broker PDF/Flex importers (IBKR, DEGIRO, Trade Republic) &amp; multi-user auth.</div>
+      <div class="banner warn">${esc(t("cap.planned"))}</div>
     </div>`;
   document.querySelectorAll("[data-cap-jump]").forEach(b => {
     b.onclick = () => {
@@ -2136,16 +2872,26 @@ function fixedCostsPanel() {
 }
 
 function renderSubscriptions() {
-  const recs = (state.txData.transactions || []).filter(t => t.is_recurring);
-  const floor = recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
+  const dashItems = Array.isArray(state.dashboard?.recurring_items) ? state.dashboard.recurring_items : null;
+  const recs = dashItems ?? (state.txData.transactions || []).filter(t => t.is_recurring);
+  const periodFloor = Number(state.dashboard?.summary?.fixed_floor || 0);
+  const allFloor = dashItems
+    ? Number(state.dashboard?.summary?.recurring_floor_all || 0)
+    : recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
   return `
     ${fixedCostsPanel()}
-    <div class="card" style="margin-top:16px">
-      <h3>Recurring floor (${fmt(floor)}) <span class="sub">Tolerance: ±${state.settings.recurring_tolerance_pct}% (no hardcoded merchant keywords)</span></h3>
+    <div class="card" style="margin-top:16px" data-no-i18n>
+      <h3>${esc(t("rec_floor.title", { all: fmt(allFloor) }))} <span class="sub">${esc(t("rec_floor.sub", { period: fmt(periodFloor), tol: state.settings.recurring_tolerance_pct }))}</span></h3>
       ${recs.length ? recs.map(r => `<div class="list-row">
-        <div><strong>${esc(r.note || r.merchant_name)}</strong><div class="tx-sub">${esc(r.booked_at)} · ${esc(r.account_name)}</div></div>
-        <div style="display:flex;gap:12px;align-items:center"><strong class="num">${fmt(r.amount, true, r.currency)}</strong><button class="ctl sm ghost" data-unrec="${r.id}" type="button">Remove</button></div>
-      </div>`).join("") : `<p class="tx-sub">No recurring payments tagged yet. Click any transaction and toggle "Track in monthly recurring floor", or record 2+ monthly entries within ±${state.settings.recurring_tolerance_pct}%.</p>`}
+        <div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>${esc(r.note || r.merchant_name)}</strong>
+            ${r.in_period === false ? `<span class="tag">${esc(t("rec_floor.other_period"))}</span>` : ""}
+          </div>
+          <div class="tx-sub">${esc(String(r.booked_at || "").slice(0, 10))} · ${esc(r.account_name || "")}</div>
+        </div>
+        <div style="display:flex;gap:12px;align-items:center"><strong class="num">${fmt(r.amount, true, r.currency)}</strong><button class="ctl sm ghost" data-unrec="${r.id}" type="button">${esc(t("rec_floor.remove"))}</button></div>
+      </div>`).join("") : `<p class="tx-sub">${esc(t("rec_floor.empty"))}</p>`}
     </div>
   `;
 }
@@ -3471,7 +4217,7 @@ function renderMcpSettings() {
 
       <div class="settings-sheet">
         <div class="settings-head">
-          <h2 data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
+          <h2 id="mcp-tools-heading" data-no-i18n>${esc(t(m.running ? "mcp.tools_on" : "mcp.tools_off", { n: tools.filter(t => t.active).length, total: tools.length }))}</h2>
           <p class="tx-sub" data-no-i18n>${esc(t("mcp.tools_hint"))}</p>
         </div>
         ${tools.map(t_item => `
@@ -3882,11 +4628,16 @@ function render() {
     settings: renderWorkspaceSettings,
   };
   const viewEl = document.getElementById("view");
+  const prevPage = viewEl.dataset.page;
+  const savedScrollY = window.scrollY;
   viewEl.dataset.page = state.page;
   viewEl.innerHTML = map[state.page]();
   applyStaticI18n();
   translateUiText(document.getElementById("app-shell"));
   bindEvents();
+  if (prevPage === state.page && savedScrollY > 0) {
+    window.scrollTo({ top: savedScrollY, behavior: "instant" });
+  }
   document.querySelectorAll("#lang-select, [data-lang-switch]").forEach(sel => {
     sel.onchange = () => {
       setLang(sel.value);
@@ -6595,7 +7346,13 @@ function bindEvents() {
     e.preventDefault();
     try {
       await api("/api/credentials/etoro", { method: "PUT", body: JSON.stringify({ environment: etf.elements.env.value, public_key: etf.elements.pub.value || null, secret_key: etf.elements.sec.value || null }) });
-      toast("eToro credentials encrypted & saved"); await loadAll();
+      try {
+        const syncRes = await api("/api/integrations/etoro/sync", { method: "POST" });
+        toast(t("etoro.connected_synced", { n: Number(syncRes?.position_count ?? 0) }));
+      } catch (syncErr) {
+        toast(t("etoro.saved_sync_failed", { err: syncErr?.message || String(syncErr) }));
+      }
+      await loadAll();
     } catch (err) { toast(err.message); }
   };
   document.querySelectorAll("[data-broker-sync]").forEach(btn => {
@@ -7618,9 +8375,12 @@ function formatLockClock() {
 function showLockScreen(reason = "Locked") {
   const root = document.getElementById("lock-screen");
   const shell = document.getElementById("app-shell");
+  const authRoot = document.getElementById("auth-root");
   if (!root) return;
+  document.getElementById("onb-lightbox")?.remove();
   isScreenLockedUi = true;
   if (shell) shell.classList.add("is-locked");
+  if (authRoot && !authRoot.hidden) authRoot.classList.add("is-locked");
   const user = state.authStatus?.username || "Finora";
   const { time, date } = formatLockClock();
 
@@ -7720,8 +8480,9 @@ function showLockScreen(reason = "Locked") {
           state.authStatus.screen_locked = false;
           state.authStatus.vault_locked = false;
           lastActivityMs = Date.now();
+          const stayInAuth = !document.getElementById("auth-root")?.hidden;
           hideLockScreen();
-          await loadAll();
+          if (!stayInAuth) await loadAll();
         } catch (err) {
           const msg = String(err || "");
           if (!msg.toLowerCase().includes("cancel")) errEl.textContent = msg;
@@ -7790,8 +8551,9 @@ function showLockScreen(reason = "Locked") {
       state.authStatus.screen_locked = false;
       state.authStatus.vault_locked = false;
       lastActivityMs = Date.now();
+      const stayInAuth = !document.getElementById("auth-root")?.hidden;
       hideLockScreen();
-      await loadAll();
+      if (!stayInAuth) await loadAll();
     } catch {
       errEl.textContent = "Unable to reach backend";
     }
@@ -7819,9 +8581,11 @@ function showLockScreen(reason = "Locked") {
 function hideLockScreen(instant = false) {
   const root = document.getElementById("lock-screen");
   const shell = document.getElementById("app-shell");
+  const authRoot = document.getElementById("auth-root");
   if (lockClockTimer) { clearInterval(lockClockTimer); lockClockTimer = null; }
   isScreenLockedUi = false;
   if (shell) shell.classList.remove("is-locked");
+  if (authRoot) authRoot.classList.remove("is-locked");
   if (!root) return;
   if (instant) {
     root.hidden = true;
@@ -7836,8 +8600,13 @@ function hideLockScreen(instant = false) {
   }, 420);
 }
 
+function isInAuthOrOnboarding() {
+  const ar = document.getElementById("auth-root");
+  return Boolean(ar && !ar.hidden);
+}
+
 async function triggerScreenLock(reason = "Locked") {
-  if (isScreenLockedUi || !state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
+  if (isScreenLockedUi || isInAuthOrOnboarding() || !state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
   try {
     await fetch(`${getApiBase()}/api/auth/lock`, {
       method: "POST",
@@ -7854,7 +8623,7 @@ async function triggerScreenLock(reason = "Locked") {
   window.addEventListener(ev, () => { lastActivityMs = Date.now(); }, { passive: true });
 });
 setInterval(() => {
-  if (isScreenLockedUi) return;
+  if (isScreenLockedUi || isInAuthOrOnboarding()) return;
   if (!state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
   const mins = Number(state.vaultStatus?.auto_lock_minutes ?? state.authStatus?.auto_lock_minutes ?? 0);
   if (mins > 0 && Date.now() - lastActivityMs >= mins * 60_000) {

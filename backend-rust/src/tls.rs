@@ -31,7 +31,8 @@ fn write_file_mode(path: &Path, data: &[u8], _mode: u32) -> Result<(), String> {
 }
 
 /// Ensures a persistent self-signed ECDSA P-256 TLS certificate exists for LAN HTTPS sync.
-/// Regenerates automatically if the LAN IP changes so SAN validation always stays accurate.
+/// Reuses the existing certificate across LAN IP changes (Wi-Fi / Ethernet / DHCP flips) so
+/// mobile clients pinned via SHA-256 `cert_fp` do not hit spurious pin mismatches.
 pub async fn ensure_lan_tls_cert(data_dir: &Path, lan_ip: &str) -> Result<TlsIdentity, String> {
     // Install aws-lc-rs unambiguously (TLS 1.3 with post-quantum key exchange support, zero warnings).
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -52,7 +53,7 @@ pub async fn ensure_lan_tls_cert(data_dir: &Path, lan_ip: &str) -> Result<TlsIde
         fs::read_to_string(&meta_path)
             .ok()
             .and_then(|s| serde_json::from_str::<TlsMeta>(&s).ok())
-            .filter(|m| m.lan_ip == lan_ip && m.fingerprint_sha256.len() == 64)
+            .filter(|m| m.fingerprint_sha256.len() == 64)
             .map(|m| m.fingerprint_sha256)
     } else {
         None

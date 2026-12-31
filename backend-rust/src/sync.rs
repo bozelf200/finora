@@ -258,6 +258,7 @@ pub struct SyncConflictRow {
 pub struct SyncStatus {
     pub device_id: String,
     pub latest_cursor: String,
+    pub transaction_count: i64,
     pub pending_conflicts: i64,
     pub tombstone_count: i64,
     pub peers: Vec<Value>,
@@ -1168,6 +1169,13 @@ pub fn get_sync_status(conn: &Connection) -> AppResult<SyncStatus> {
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let transaction_count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
     let tombstone_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM transactions WHERE deleted_at IS NOT NULL",
@@ -1194,6 +1202,7 @@ pub fn get_sync_status(conn: &Connection) -> AppResult<SyncStatus> {
     Ok(SyncStatus {
         device_id,
         latest_cursor,
+        transaction_count,
         pending_conflicts,
         tombstone_count,
         peers,

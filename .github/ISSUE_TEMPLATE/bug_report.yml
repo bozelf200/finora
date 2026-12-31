@@ -1,0 +1,43 @@
+name: Bug report
+description: Report a bug on macOS, Windows, Android, iOS, or Web
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - macOS desktop
+        - Windows desktop
+        - Android app
+        - iOS app
+        - Web / Docker
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Finora version
+      placeholder: e.g. v0.3.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Go to ...
+        2. Click ...
+        3. See error ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Screenshots / sanitized logs (remove tokens, IBANs, and personal data)

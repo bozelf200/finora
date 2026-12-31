@@ -21,7 +21,7 @@ use crate::db::{has_existing_financial_data, normalize_key, open_connection, ope
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
-    eb_list_aspsps, eb_start_auth, broker_name, fetch_broker_data, BrokerData, BROKERS, integration_overview,
+    eb_fetch_transactions_with_stats, eb_list_aspsps, eb_start_auth, broker_name, fetch_broker_data, BrokerData, BROKERS, integration_overview,
     load_broker_creds, load_enable_banking_creds, reencrypt_legacy_vault_secrets,
     replace_broker_data, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
@@ -413,7 +413,11 @@ async fn update_network_settings(
     Ok(Json(serde_json::to_value(status).map_err(|e| AppError::internal(e.to_string()))?))
 }
 
-async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+async fn get_pairing_qr(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> AppResult<Json<Value>> {
     let conn = state.auth_conn()?;
     let auth_configured = user_count(&conn) > 0;
     let lan = state.lan_manager.status(auth_configured, state.is_lan_listener);
@@ -422,15 +426,49 @@ async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Va
     } else {
         format!("http://{}:{}", lan.lan_ip, state.config.port)
     };
+    let (active_username, active_vault_fp) = match current_authenticated_user(&state, &headers) {
+        Ok((u, _)) => {
+            let vfp = load_vault_meta(&conn, u.id)
+                .map(|m| m.dek_fingerprint)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| state.keyring.key_fingerprint.clone());
+            (u.username, vfp)
+        }
+        Err(_) => (String::new(), state.keyring.key_fingerprint.clone()),
+    };
+    let want_restore = !state.is_lan_listener && q.get("restore").map(|v| v == "1").unwrap_or(false);
+    let vault_is_empty = if want_restore {
+        state
+            .conn()
+            .ok()
+            .and_then(|vc| {
+                vc.query_row("SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .ok()
+            })
+            .unwrap_or(0)
+            == 0
+    } else {
+        false
+    };
+    let restore_mode = want_restore && vault_is_empty;
     let qr_payload = if lan.lan_running && lan.tls_enabled && !lan.tls_cert_fingerprint.is_empty() {
-        json!({
+        let mut obj = json!({
             "app": "finora",
             "url": url,
             "cert_fp": lan.tls_cert_fingerprint,
             "key_fp": state.keyring.key_fingerprint,
+            "vault_fp": active_vault_fp,
             "tls": true,
-        })
-        .to_string()
+        });
+        if !active_username.is_empty() {
+            obj["username"] = json!(active_username);
+        }
+        if restore_mode {
+            obj["restore_mode"] = json!(true);
+        }
+        obj.to_string()
     } else {
         url.clone()
     };
@@ -443,6 +481,9 @@ async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Va
         "tls_enabled": lan.tls_enabled,
         "tls_cert_fingerprint": lan.tls_cert_fingerprint,
         "key_fingerprint": state.keyring.key_fingerprint,
+        "username": active_username,
+        "vault_fp": active_vault_fp,
+        "restore_mode": restore_mode,
         "remote_exposed": remote_exposed,
         "lan_running": lan.lan_running,
         "auth_configured": auth_configured,
@@ -722,6 +763,7 @@ async fn auth_status(
                 "auth_configured": true,
                 "authenticated": true,
                 "username": u.username,
+                "vault_fp": meta.as_ref().map(|m| m.dek_fingerprint.clone()).unwrap_or_default(),
                 "mfa_enabled": u.mfa_enabled,
                 "recovery_codes_remaining": remaining_recovery_codes(&conn, u.id),
                 "api_token_lock": state.config.api_token.is_some(),
@@ -1974,6 +2016,55 @@ async fn get_dashboard(
     let wm = wealth_dashboard(&conn)?;
     let net_cash_flow = (income + refunds) - regular_spend;
 
+    // Load ALL manually flagged recurring items across all periods so Plan -> Recurring floor
+    // never drops items marked in another month or hidden by Activity search filters.
+    let mut rstmt_all = conn.prepare(
+        "SELECT t.id, t.booked_at, t.merchant_name, t.note, t.amount, t.currency,
+                coalesce(a.name, t.account_id), t.account_id
+         FROM transactions t
+         LEFT JOIN accounts a ON a.id = t.account_id
+         WHERE t.deleted_at IS NULL AND t.is_recurring = 1 AND t.is_transfer = 0
+           AND (?1 IS NULL OR t.account_id = ?1)
+         ORDER BY t.booked_at DESC, t.id DESC",
+    )?;
+    let mut recurring_items: Vec<Value> = Vec::new();
+    let mut seen_rec_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut recurring_floor_all = 0.0_f64;
+    for r in rstmt_all.query_map(params![account_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, f64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+        ))
+    })? {
+        let (tid, booked_at, merchant, note_opt, amt, cur, acct_name, acct_id) = r?;
+        let in_period = booked_at >= date_from && booked_at <= date_to;
+        let display_label = note_opt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&merchant);
+        let key = display_label.trim().to_lowercase();
+        if amt < 0.0 && seen_rec_keys.insert(key) {
+            recurring_floor_all += -amt;
+        }
+        recurring_items.push(json!({
+            "id": tid,
+            "booked_at": booked_at,
+            "merchant_name": merchant,
+            "note": note_opt,
+            "amount": amt,
+            "currency": cur,
+            "account_name": acct_name,
+            "account_id": acct_id,
+            "in_period": in_period,
+        }));
+    }
+
     Ok(Json(json!({
         "month": month,
         "period": {
@@ -1990,6 +2081,7 @@ async fn get_dashboard(
             "refunds": refunds,
             "regular_spend": regular_spend,
             "fixed_floor": fixed_floor,
+            "recurring_floor_all": (recurring_floor_all * 100.0).round() / 100.0,
             "flexible_spend": (regular_spend - fixed_floor).max(0.0),
             "trip_spend": trip_spend,
             "trip_count": trip_count,
@@ -2000,6 +2092,7 @@ async fn get_dashboard(
             "gross_assets": wm.gross_assets,
             "liabilities": wm.liability_total,
         },
+        "recurring_items": recurring_items,
         "categories": categories,
         "daily_cashflow": daily_series,
         "accounts": accounts,
@@ -3628,7 +3721,18 @@ async fn sync_single_account(
         .and_then(|p| p.date_from.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).format("%Y-%m-%d").to_string());
-    let txs = eb_fetch_transactions(&creds, &uid, Some(&date_from)).await?;
+    let (txs, stats) = match eb_fetch_transactions_with_stats(&creds, &uid, Some(&date_from)).await {
+        Ok(res) => res,
+        Err(e) => {
+            if let Ok(conn) = state.conn() {
+                let _ = conn.execute(
+                    "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES (?1, 'error', 0, ?2)",
+                    params![provider, format!("{name}: {}", e.message)],
+                );
+            }
+            return Err(e);
+        }
+    };
     let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
     let (inserted, skipped) = {
         let conn = state.conn()?;
@@ -3637,7 +3741,7 @@ async fn sync_single_account(
         let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
         let _ = conn.execute(
             "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES (?1, 'success', ?2, ?3)",
-            params![provider, ins as i64, format!("account {name}, from {date_from}, {sk} duplicates skipped")],
+            params![provider, ins as i64, format!("{name}: +{ins}/{sk} skipped ({})", stats.label())],
         );
         (ins, sk)
     };
@@ -4999,15 +5103,17 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
         let mut ins_total = 0usize;
         let mut sk_total = 0usize;
         let mut errors: Vec<String> = Vec::new();
+        let mut acct_summaries: Vec<String> = Vec::new();
         for (aid, uid, name) in accts {
-            match eb_fetch_transactions(&creds, &uid, Some(&date_from)).await {
-                Ok(txs) => {
+            match eb_fetch_transactions_with_stats(&creds, &uid, Some(&date_from)).await {
+                Ok((txs, stats)) => {
                     let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
                     if let Ok(conn) = state.conn() {
                         match store_eb_transactions(&conn, &aid, &txs) {
                             Ok((ins, sk)) => {
                                 ins_total += ins;
                                 sk_total += sk;
+                                acct_summaries.push(format!("{name}: +{ins}/{sk} skipped ({})", stats.label()));
                             }
                             Err(e) => errors.push(format!("{name}: {}", e.message)),
                         }
@@ -5017,6 +5123,14 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
                 Err(e) => errors.push(format!("{name}: {}", e.message)),
             }
         }
+        let mut detail = if acct_summaries.is_empty() {
+            format!("sync-all from {date_from}, {sk_total} duplicates skipped")
+        } else {
+            format!("from {date_from} · {}", acct_summaries.join(" · "))
+        };
+        if !errors.is_empty() {
+            detail = format!("{detail} · ERR: {}", errors.join("; "));
+        }
         if let Ok(conn) = state.conn() {
             let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
             let _ = conn.execute(
@@ -5024,14 +5138,14 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
                 params![
                     if errors.is_empty() { "success" } else { "partial" },
                     ins_total as i64,
-                    format!("sync-all from {date_from}, {sk_total} duplicates skipped")
+                    detail
                 ],
             );
         }
         if errors.is_empty() {
-            json!({ "status": "ok", "inserted": ins_total, "skipped": sk_total })
+            json!({ "status": "ok", "inserted": ins_total, "skipped": sk_total, "accounts": acct_summaries })
         } else {
-            json!({ "status": "partial", "inserted": ins_total, "skipped": sk_total, "errors": errors })
+            json!({ "status": "partial", "inserted": ins_total, "skipped": sk_total, "accounts": acct_summaries, "errors": errors })
         }
     } else {
         json!({ "status": "skipped", "reason": "not configured or no connected accounts" })

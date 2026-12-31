@@ -134,6 +134,10 @@ pages/            Statische GitHub Pages (Enable Banking callback, privacy, voor
 docs/             Lokale MCP-handleiding en promptvoorbeelden
 ```
 
+## Bijdragen
+
+Pull requests zijn welkom! Zie **[CONTRIBUTING.md](CONTRIBUTING.md)** voor de code-overzichtskaart, PR-regels, randvoorwaarden en lokale tests (en **[AGENTS.md](AGENTS.md)** voor AI-agents).
+
 ## Licentie
 
 Uitgebracht onder de [MIT License](LICENSE).

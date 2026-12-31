@@ -1515,6 +1515,8 @@ pub fn mobile_sync_summary(conn: &Connection) -> Result<Value, String> {
         "paired_url": get_meta(conn, "paired_url"),
         "paired_host": get_meta(conn, "paired_host"),
         "paired_cert_fp": get_meta(conn, "paired_cert_fp"),
+        "paired_username": get_meta(conn, "paired_username"),
+        "paired_vault_fp": get_meta(conn, "paired_vault_fp"),
         "device_name": get_meta(conn, "device_name"),
     }))
 }

@@ -15,6 +15,7 @@ const SAME_EVERYWHERE = new Set([
   "2026-12-27,Employer BV,Monthly salary,3200.00,EUR,demo-002",
   "2026-12-26,NS Groep,Train ticket Utrecht-Amsterdam,-12.80,EUR,",
   "Enable Banking · {0} ({1}/{2})", "Open Banking PSD2", "eToro", "Trading 212", "OKX", "Bitvavo", "SHA-256: {0}…", "BarcodeDetector", "Android",
+  "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx", "127.0.0.1:17422/mcp", "finora-bak-... / passphrase", ".fosbak / .json", "TLS SHA-256 Pin", "https://...?code=...", "Mobile Restore",
   // Dutch halves of inline zh/nl/en choices
   "Gekozen periode", "Gebruikersnaam", "Geavanceerd: Versleutelingsmodus", "Toepassen", "Vernieuwen", "Annuleren", "Sluiten", "Automatische regels",
 ]);
