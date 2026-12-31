@@ -24,3 +24,4 @@ FIN-019 连接 Trading 212（分支 feature/finora-trading212，本地，未推�
 验证：均先红后绿，前端 49 项、Rust 41 项通过（基线 43 与 38），桌面壳 cargo check 通过；用本机假接口和自编 CSV 在浏览器走通连接、报错、导入。未用真实密钥或真实导出文件测试。
 新登记 FIN-023 Interactive Brokers、FIN-024 Trade Republic，格式未核实，未开发。
 开放项：FIN-002，FIN-009 至 FIN-016，FIN-023，FIN-024。下一步：用户同意后合并、打包并替换。
+用户同意后已替换：快进合入 feature/finora-ux-batch1（7be1f16），make test（前端 49、Rust 41）与 make mac-app 通过，Finora.app 已换成新版并启动，旧版在废纸篓。启动验证未通过：打开 upstream/frontend/static 里的文件时卡住（serve_static 停在 open），首页超时；当时有一个系统弹窗未处理，推测是文件夹访问授权。下一步：用户在电脑上处理弹窗后，重跑 verify-finora.sh。
