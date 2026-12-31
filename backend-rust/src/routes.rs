@@ -399,7 +399,10 @@ async fn update_network_settings(
     Ok(Json(serde_json::to_value(status).map_err(|e| AppError::internal(e.to_string()))?))
 }
 
-async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+async fn get_pairing_qr(
+    State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
+) -> AppResult<Json<Value>> {
     let conn = state.auth_conn()?;
     let auth_configured = user_count(&conn) > 0;
     let lan = state.lan_manager.status(auth_configured, state.is_lan_listener);
@@ -408,15 +411,29 @@ async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Va
     } else {
         format!("http://{}:{}", lan.lan_ip, state.config.port)
     };
+    let (active_username, active_vault_fp) = match current_authenticated_user(&state, &headers) {
+        Ok((u, _)) => {
+            let vfp = load_vault_meta(&conn, u.id)
+                .map(|m| m.dek_fingerprint)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| state.keyring.key_fingerprint.clone());
+            (u.username, vfp)
+        }
+        Err(_) => (String::new(), state.keyring.key_fingerprint.clone()),
+    };
     let qr_payload = if lan.lan_running && lan.tls_enabled && !lan.tls_cert_fingerprint.is_empty() {
-        json!({
+        let mut obj = json!({
             "app": "finora",
             "url": url,
             "cert_fp": lan.tls_cert_fingerprint,
             "key_fp": state.keyring.key_fingerprint,
+            "vault_fp": active_vault_fp,
             "tls": true,
-        })
-        .to_string()
+        });
+        if !active_username.is_empty() {
+            obj["username"] = json!(active_username);
+        }
+        obj.to_string()
     } else {
         url.clone()
     };
@@ -429,6 +446,8 @@ async fn get_pairing_qr(State(state): State<Arc<AppState>>) -> AppResult<Json<Va
         "tls_enabled": lan.tls_enabled,
         "tls_cert_fingerprint": lan.tls_cert_fingerprint,
         "key_fingerprint": state.keyring.key_fingerprint,
+        "username": active_username,
+        "vault_fp": active_vault_fp,
         "remote_exposed": remote_exposed,
         "lan_running": lan.lan_running,
         "auth_configured": auth_configured,
@@ -708,6 +727,7 @@ async fn auth_status(
                 "auth_configured": true,
                 "authenticated": true,
                 "username": u.username,
+                "vault_fp": meta.as_ref().map(|m| m.dek_fingerprint.clone()).unwrap_or_default(),
                 "mfa_enabled": u.mfa_enabled,
                 "recovery_codes_remaining": remaining_recovery_codes(&conn, u.id),
                 "api_token_lock": state.config.api_token.is_some(),

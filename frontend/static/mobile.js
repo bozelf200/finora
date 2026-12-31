@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.65";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.66";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -22,7 +22,7 @@ const mState = {
   selectedTrendIdx: -1,
   appLocked: false,
   pendingLockToggle: false,
-  summary: { device_id: "", pending_uploads: 0, pending_conflicts: 0, total_transactions: 0, last_sync_at: "", paired_url: "", paired_host: "", paired_cert_fp: "" },
+  summary: { device_id: "", pending_uploads: 0, pending_conflicts: 0, total_transactions: 0, last_sync_at: "", paired_url: "", paired_host: "", paired_cert_fp: "", paired_username: "", paired_vault_fp: "" },
   dashboard: { month: "", income: 0, spending: 0, net_cashflow: 0, tx_count: 0, categories: [] },
   txs: [],
   accounts: [],
@@ -1181,6 +1181,7 @@ function openPairingSheet() {
           ${paired && s.paired_cert_fp ? `<span class="m-badge ok">${esc(t("mob.pin_verified"))}</span>` : ""}
         </div>
         <div class="m-sub" style="margin:0">${esc(paired ? `${t("mob.last_sync")}: ${shortTime(s.last_sync_at)}` : t("mob.not_paired_sub"))}</div>
+        ${s.paired_username ? `<div class="m-sub" style="margin:0;color:var(--m-accent);font-weight:600">${esc(t("mob.bound_account", { user: s.paired_username }))}</div>` : ""}
         ${paired && s.paired_cert_fp ? `<div class="m-fp">SHA-256: ${esc(s.paired_cert_fp.slice(0, 24))}…</div>` : ""}
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
@@ -1236,7 +1237,12 @@ function openPairingSheet() {
       };
       const db = document.getElementById("m-sheet-disconnect-btn");
       if (db) db.onclick = async () => {
-        for (const k of ["paired_url", "paired_token", "paired_session_token", "paired_cert_fp", "paired_host"]) {
+        const keys = ["paired_url", "paired_token", "paired_session_token", "paired_cert_fp", "paired_host"];
+        // Only unlock account binding if this phone has no local transactions yet.
+        if (Number(mState.summary.total_transactions || 0) === 0) {
+          keys.push("paired_username", "paired_vault_fp");
+        }
+        for (const k of keys) {
           await invoke("mobile_set_config", { key: k, value: "" });
         }
         closeMobileSheet(); await refreshMobileData(); renderMobileApp(); mToast(t("mob.disconnect_confirm"));
@@ -1902,7 +1908,13 @@ function openDesktopLoginSheet(base, expectedPin, errMsg = "") {
             : await pinnedFetch("POST", `${base}/api/auth/login`, { expectedCertFp: expectedPin, body: { username: f.username.value.trim(), password: f.password.value, device_label: "Android app" } });
           if (!r.ok) return openDesktopLoginSheet(base, expectedPin, r.json?.error || `HTTP ${r.status}`);
           if (r.json?.mfa_required && r.json?.challenge_token) { ch = r.json.challenge_token; document.getElementById("m-mfa-wrap").hidden = false; f.code.focus(); return; }
+          const loggedUser = String(r.json?.username || f.username.value || "").trim();
+          const boundUser = String(mState.summary.paired_username || "").trim();
+          if (boundUser && loggedUser && boundUser.toLowerCase() !== loggedUser.toLowerCase()) {
+            return openDesktopLoginSheet(base, expectedPin, t("mob.account_mismatch", { bound: boundUser, got: loggedUser }));
+          }
           if (r.json?.session_token) await invoke("mobile_set_config", { key: "paired_session_token", value: r.json.session_token });
+          if (!boundUser && loggedUser) await invoke("mobile_set_config", { key: "paired_username", value: loggedUser });
           closeMobileSheet();
           await runDesktopSync();
         } catch (err) { openDesktopLoginSheet(base, expectedPin, err?.message || String(err)); }
@@ -1918,21 +1930,43 @@ function parsePairingQrPayload(raw) {
     try {
       const o = JSON.parse(txt);
       const u = String(o.url || "").trim().replace(/\/+$/, "");
-      if (u.startsWith("http://") || u.startsWith("https://")) return { url: u, certFp: String(o.cert_fp || "").trim(), token: String(o.token || "").trim() };
+      if (u.startsWith("http://") || u.startsWith("https://")) {
+        return {
+          url: u,
+          certFp: String(o.cert_fp || "").trim(),
+          token: String(o.token || "").trim(),
+          username: String(o.username || "").trim(),
+          vaultFp: String(o.vault_fp || "").trim(),
+        };
+      }
     } catch {}
     return null;
   }
-  return (txt.startsWith("http://") || txt.startsWith("https://")) ? { url: txt.replace(/\/+$/, ""), certFp: "", token: "" } : null;
+  return (txt.startsWith("http://") || txt.startsWith("https://")) ? { url: txt.replace(/\/+$/, ""), certFp: "", token: "", username: "", vaultFp: "" } : null;
 }
 
 async function applyPairingFromQr(raw) {
   const p = parsePairingQrPayload(raw);
   if (!p) { mToast(t("mob.qr_invalid")); return false; }
+  const boundUser = String(mState.summary.paired_username || "").trim();
+  const boundVfp = String(mState.summary.paired_vault_fp || "").trim();
+  if (boundUser && p.username && boundUser.toLowerCase() !== p.username.toLowerCase()) {
+    stopQrScanner(); closeMobileSheet();
+    mToast(t("mob.account_mismatch", { bound: boundUser, got: p.username }));
+    return false;
+  }
+  if (boundVfp && p.vaultFp && boundVfp.toLowerCase() !== p.vaultFp.toLowerCase()) {
+    stopQrScanner(); closeMobileSheet();
+    mToast(t("mob.vault_mismatch"));
+    return false;
+  }
   stopQrScanner(); closeMobileSheet();
   let host = p.url; try { host = new URL(p.url).host; } catch {}
   await invoke("mobile_set_config", { key: "paired_url", value: p.url });
   await invoke("mobile_set_config", { key: "paired_cert_fp", value: p.certFp });
   if (p.token) await invoke("mobile_set_config", { key: "paired_token", value: p.token });
+  if (!boundUser && p.username) await invoke("mobile_set_config", { key: "paired_username", value: p.username });
+  if (!boundVfp && p.vaultFp) await invoke("mobile_set_config", { key: "paired_vault_fp", value: p.vaultFp });
   await invoke("mobile_set_config", { key: "paired_host", value: host });
   await refreshMobileData(); renderMobileApp();
   mToast(t("mob.qr_paired", { host }));
@@ -2021,10 +2055,31 @@ async function runDesktopSync() {
     const activePin = expectedPin || healthRes.peerCertFp;
     if (!expectedPin && healthRes.peerCertFp) await invoke("mobile_set_config", { key: "paired_cert_fp", value: healthRes.peerCertFp });
 
+    // 0. Cross-account & cross-vault hard block before ANY push/pull/metadata transfer
+    const authRes = await pinnedFetch("GET", `${base}/api/auth/status`, { token, sessionToken, expectedCertFp: activePin });
+    if (authRes.ok && authRes.json) {
+      if (authRes.json.auth_configured && !authRes.json.authenticated) {
+        needsLogin = { base, pin: activePin };
+      } else if (authRes.json.authenticated) {
+        const remoteUser = String(authRes.json.username || "").trim();
+        const remoteVfp = String(authRes.json.vault_fp || "").trim();
+        const boundUser = String(mState.summary.paired_username || await invoke("mobile_get_config", { key: "paired_username" }) || "").trim();
+        const boundVfp = String(mState.summary.paired_vault_fp || await invoke("mobile_get_config", { key: "paired_vault_fp" }) || "").trim();
+        if (boundUser && remoteUser && boundUser.toLowerCase() !== remoteUser.toLowerCase()) {
+          throw new Error(t("mob.account_mismatch", { bound: boundUser, got: remoteUser }));
+        }
+        if (boundVfp && remoteVfp && boundVfp.toLowerCase() !== remoteVfp.toLowerCase()) {
+          throw new Error(t("mob.vault_mismatch"));
+        }
+        if (!boundUser && remoteUser) await invoke("mobile_set_config", { key: "paired_username", value: remoteUser });
+        if (!boundVfp && remoteVfp) await invoke("mobile_set_config", { key: "paired_vault_fp", value: remoteVfp });
+      }
+    }
+
     // 1. Push outbox
     const outbox = await invoke("mobile_pending_outbox");
     let pushed = 0;
-    if (Array.isArray(outbox) && outbox.length > 0) {
+    if (!needsLogin && Array.isArray(outbox) && outbox.length > 0) {
       const pushRes = await pinnedFetch("POST", `${base}/api/sync/push`, { token, sessionToken, expectedCertFp: activePin, body: { device_id: mState.summary.device_id, device_name: "Android", transactions: outbox } });
       if (pushRes.status === 401) needsLogin = { base, pin: activePin };
       else if (!pushRes.ok) throw new Error(pushRes.json?.error || `Push failed (HTTP ${pushRes.status})`);
@@ -2320,7 +2375,11 @@ function bindMobileEvents(root) {
   };
   const discBtn = document.getElementById("m-disconnect-btn");
   if (discBtn) discBtn.onclick = async () => {
-    for (const k of ["paired_url", "paired_token", "paired_session_token", "paired_cert_fp", "paired_host"]) {
+    const keys = ["paired_url", "paired_token", "paired_session_token", "paired_cert_fp", "paired_host"];
+    if (Number(mState.summary.total_transactions || 0) === 0) {
+      keys.push("paired_username", "paired_vault_fp");
+    }
+    for (const k of keys) {
       await invoke("mobile_set_config", { key: k, value: "" });
     }
     await refreshMobileData(); renderMobileApp(); mToast(t("mob.disconnect_confirm"));
