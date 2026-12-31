@@ -258,13 +258,13 @@ pub async fn eb_fetch_transactions_with_stats(
     account_uid: &str,
     date_from: Option<&str>,
 ) -> AppResult<(Vec<Value>, EbFetchStats)> {
-    let book_rows = eb_fetch_transactions_query(creds, account_uid, date_from, Some("BOOK")).await?;
     let mut stats = EbFetchStats {
-        book_count: book_rows.len(),
+        book_count: 0,
         pdng_count: 0,
         unfiltered_count: 0,
         pdng_supported: true,
     };
+    let mut first_err: Option<AppError> = None;
 
     let mut combined = Vec::new();
     let mut seen_ids = std::collections::HashSet::new();
@@ -279,8 +279,17 @@ pub async fn eb_fetch_transactions_with_stats(
             combined.push(row);
         }
     };
-    for r in book_rows {
-        push_unique(r);
+
+    match eb_fetch_transactions_query(creds, account_uid, date_from, Some("BOOK")).await {
+        Ok(book_rows) => {
+            stats.book_count = book_rows.len();
+            for r in book_rows {
+                push_unique(r);
+            }
+        }
+        Err(e) => {
+            first_err = Some(e);
+        }
     }
 
     match eb_fetch_transactions_query(creds, account_uid, date_from, Some("PDNG")).await {
@@ -296,11 +305,24 @@ pub async fn eb_fetch_transactions_with_stats(
     }
 
     if stats.book_count == 0 && stats.pdng_count == 0 {
-        if let Ok(raw_rows) = eb_fetch_transactions_query(creds, account_uid, date_from, None).await {
-            stats.unfiltered_count = raw_rows.len();
-            for r in raw_rows {
-                push_unique(r);
+        match eb_fetch_transactions_query(creds, account_uid, date_from, None).await {
+            Ok(raw_rows) => {
+                stats.unfiltered_count = raw_rows.len();
+                for r in raw_rows {
+                    push_unique(r);
+                }
+                first_err = None;
             }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+    }
+    if combined.is_empty() {
+        if let Some(err) = first_err {
+            return Err(err);
         }
     }
     Ok((combined, stats))

@@ -4959,11 +4959,14 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
                 Err(e) => errors.push(format!("{name}: {}", e.message)),
             }
         }
-        let detail = if acct_summaries.is_empty() {
+        let mut detail = if acct_summaries.is_empty() {
             format!("sync-all from {date_from}, {sk_total} duplicates skipped")
         } else {
             format!("from {date_from} · {}", acct_summaries.join(" · "))
         };
+        if !errors.is_empty() {
+            detail = format!("{detail} · ERR: {}", errors.join("; "));
+        }
         if let Ok(conn) = state.conn() {
             let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
             let _ = conn.execute(
