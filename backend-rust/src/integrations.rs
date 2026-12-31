@@ -320,6 +320,21 @@ pub async fn eb_fetch_transactions_with_stats(
             }
         }
     }
+    // Some banks (e.g. Klarna) return HTTP 400 ASPSP_ERROR when `date_from` predates
+    // the account opening date or exceeds their allowed lookback window. Retry without `date_from`.
+    if stats.book_count == 0 && stats.pdng_count == 0 && stats.unfiltered_count == 0 && date_from.is_some() {
+        for status_opt in [None, Some("BOOK"), Some("PDNG")] {
+            if let Ok(raw_rows) = eb_fetch_transactions_query(creds, account_uid, None, status_opt).await {
+                stats.unfiltered_count = raw_rows.len();
+                for r in raw_rows {
+                    push_unique(r);
+                }
+                first_err = None;
+                break;
+            }
+        }
+    }
+    drop(push_unique);
     if combined.is_empty() {
         if let Some(err) = first_err {
             return Err(err);
