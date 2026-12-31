@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.64";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.64";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.65";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.65";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -373,6 +373,7 @@ function passwordScore(pw) {
 function showWorkspaceShell() {
   clearInterval(authSlideTimer);
   authSlideTimer = null;
+  lastActivityMs = Date.now();
   document.getElementById("auth-root").hidden = true;
   document.getElementById("auth-root").innerHTML = "";
   document.getElementById("app-shell").classList.remove("auth-mode");
@@ -8213,8 +8214,13 @@ function hideLockScreen(instant = false) {
   }, 420);
 }
 
+function isInAuthOrOnboarding() {
+  const ar = document.getElementById("auth-root");
+  return Boolean(ar && !ar.hidden);
+}
+
 async function triggerScreenLock(reason = "Locked") {
-  if (isScreenLockedUi || !state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
+  if (isScreenLockedUi || isInAuthOrOnboarding() || !state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
   try {
     await fetch(`${getApiBase()}/api/auth/lock`, {
       method: "POST",
@@ -8231,7 +8237,7 @@ async function triggerScreenLock(reason = "Locked") {
   window.addEventListener(ev, () => { lastActivityMs = Date.now(); }, { passive: true });
 });
 setInterval(() => {
-  if (isScreenLockedUi) return;
+  if (isScreenLockedUi || isInAuthOrOnboarding()) return;
   if (!state.authStatus?.auth_configured || !state.authStatus?.authenticated) return;
   const mins = Number(state.vaultStatus?.auto_lock_minutes ?? state.authStatus?.auto_lock_minutes ?? 0);
   if (mins > 0 && Date.now() - lastActivityMs >= mins * 60_000) {
