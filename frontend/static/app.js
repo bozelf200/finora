@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.62";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.62";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.63";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.63";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -805,7 +805,7 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
         <p class="auth-sub">${esc(t("onb.s3_1_sub"))}</p>
         <div class="banner" style="margin-bottom:12px">${esc(t("onb.s3_1_hint"))}</div>
         <div class="onb-copy-row" style="margin-bottom:16px">
-          <code>https://enablebanking.com/cp/login</code>
+          <code>https://enablebanking.com/sign-in/</code>
           <button class="ctl sm" type="button" id="onb-eb-open-cp">${esc(t("onb.open_site"))}</button>
         </div>
         <div class="onb-actions">
@@ -819,17 +819,22 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
       const termsUrl = "https://bozelf200.github.io/finora/terms.html";
       inner = `
         <h1 class="auth-title">${esc(t("onb.s3_2_title"))}</h1>
-        <img class="onb-guide-thumb" id="onb-guide-img" src="/enable-banking-guide.png" alt="Enable Banking setup guide" style="margin-bottom:10px">
+        <div class="onb-guide-wrap" id="onb-guide-img" role="button" tabindex="0" aria-label="Enlarge Enable Banking guide">
+          <img class="onb-guide-thumb" src="/enable-banking-guide.png" alt="Enable Banking setup guide">
+          <span class="onb-guide-zoom-pill">⤢</span>
+        </div>
         <div class="stack" style="gap:6px;margin-bottom:10px">
           <div class="onb-copy-row"><code>${esc(cbUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(cbUrl)}">${esc(t("onb.copy"))}</button></div>
           <div class="onb-copy-row"><code>${esc(privUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(privUrl)}">${esc(t("onb.copy"))}</button></div>
           <div class="onb-copy-row"><code>${esc(termsUrl)}</code><button class="ctl sm" type="button" data-onb-copy="${esc(termsUrl)}">${esc(t("onb.copy"))}</button></div>
         </div>
         <div class="banner" style="margin-bottom:12px;font-size:12px">${esc(t("onb.s3_2_hint"))}</div>
-        <div class="onb-actions">
-          <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+        <div class="stack" style="gap:8px">
           <button class="ctl primary auth-submit" type="button" id="onb-eb-next">${esc(t("onb.s3_2_done"))}</button>
-          <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+          <div class="onb-actions" style="justify-content:space-between">
+            <button class="ctl ghost" type="button" id="onb-prev-step">${esc(t("onb.back"))}</button>
+            <button class="ctl ghost" type="button" id="onb-skip-bank">${esc(t("onb.skip_bank"))}</button>
+          </div>
         </div>`;
     } else if (step === 3 && ebSub === 3) {
       inner = `
@@ -1259,12 +1264,30 @@ function bindAuthPaneEvents(scope, mode, extra) {
     };
 
     const onbOpenCp = document.getElementById("onb-eb-open-cp");
-    if (onbOpenCp) onbOpenCp.onclick = () => openOnbExternal("https://enablebanking.com/cp/login");
+    if (onbOpenCp) onbOpenCp.onclick = () => openOnbExternal("https://enablebanking.com/sign-in/");
 
     const onbGuideImg = document.getElementById("onb-guide-img");
-    if (onbGuideImg) onbGuideImg.onclick = () => {
-      openActionDialog("Enable Banking Guide", "", `<img src="/enable-banking-guide.png" alt="Enable Banking setup guide" style="width:100%;height:auto;border-radius:10px;border:1px solid var(--line)">`);
+    const openGuideLightbox = () => {
+      document.getElementById("onb-lightbox")?.remove();
+      const overlay = document.createElement("div");
+      overlay.id = "onb-lightbox";
+      overlay.className = "onb-lightbox";
+      overlay.setAttribute("role", "dialog");
+      overlay.setAttribute("aria-modal", "true");
+      overlay.innerHTML = `<button type="button" class="onb-lightbox-close" aria-label="Close">×</button><img src="/enable-banking-guide.png" alt="Enable Banking setup guide">`;
+      const close = () => {
+        document.removeEventListener("keydown", onEsc);
+        overlay.remove();
+      };
+      const onEsc = ev => { if (ev.key === "Escape") close(); };
+      overlay.onclick = ev => { if (ev.target === overlay || ev.target.closest(".onb-lightbox-close")) close(); };
+      document.addEventListener("keydown", onEsc);
+      document.body.appendChild(overlay);
     };
+    if (onbGuideImg) {
+      onbGuideImg.onclick = openGuideLightbox;
+      onbGuideImg.onkeydown = ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openGuideLightbox(); } };
+    }
 
     const onbPemFile = document.getElementById("onb-pem-file");
     if (onbPemFile) onbPemFile.onchange = async e => {
