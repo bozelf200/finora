@@ -217,30 +217,25 @@ type EbTxFallback = (
     &'static str,
 );
 
-fn eb_fallback_variants(date_from: Option<&str>, today: chrono::NaiveDate) -> Vec<EbTxFallback> {
+fn eb_fallback_variants(today: chrono::NaiveDate) -> Vec<EbTxFallback> {
     let fmt = |d: chrono::NaiveDate| d.format("%Y-%m-%d").to_string();
     let today_s = fmt(today);
-    let d30 = fmt(today - chrono::Duration::days(30));
     let d14 = fmt(today - chrono::Duration::days(14));
-    let d7 = fmt(today - chrono::Duration::days(7));
 
-    let mut out = Vec::new();
-    if let Some(df) = date_from {
-        out.push((Some(df.to_string()), Some(today_s.clone()), None, None, "from+to"));
-        out.push((Some(df.to_string()), None, None, Some("longest"), "from+longest"));
-    }
-    out.push((Some(d30.clone()), Some(today_s.clone()), None, None, "30d+to"));
-    out.push((Some(d30), Some(today_s.clone()), Some("BOOK"), None, "30d+to+BOOK"));
-    out.push((Some(d14), Some(today_s.clone()), None, None, "14d+to"));
-    out.push((Some(d7), Some(today_s), None, None, "7d+to"));
-    out.push((None, None, None, None, "no-date"));
-    out.push((None, None, Some("BOOK"), None, "no-date+BOOK"));
-    out.push((None, None, Some("PDNG"), None, "no-date+PDNG"));
-    out.push((None, None, None, Some("longest"), "longest"));
-    out.push((None, None, None, Some("default"), "default"));
-    out.push((None, None, Some("BOOK"), Some("longest"), "longest+BOOK"));
-    out.push((None, None, Some("BOOK"), Some("default"), "default+BOOK"));
-    out
+    // Keep fallback lean to avoid burning PSD2 daily request quotas on banks that reject /transactions.
+    vec![
+        (Some(d14), Some(today_s), None, None, "14d+to"),
+        (None, None, None, None, "no-date"),
+        (None, None, None, Some("longest"), "longest"),
+    ]
+}
+
+fn extract_eb_error_status(msg: &str) -> &str {
+    msg.strip_prefix("Transactions fetch error ")
+        .and_then(|s| s.split(':').next())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("err")
 }
 
 async fn eb_fetch_transactions_query(
@@ -394,8 +389,8 @@ pub async fn eb_fetch_transactions_with_stats(
             }
         }
     }
-    // Some banks (e.g. Klarna) return HTTP 400 ASPSP_ERROR on bare 90-day `date_from`.
-    // Step down through paired `date_from`+`date_to` windows, no-date calls, and `strategy` modes.
+    // Some banks transiently reject bare 90-day `date_from`; fall back to a lean 3-variant set
+    // (`14d+to`, `no-date`, `longest`) and record each HTTP status when all variants fail.
     if stats.book_count == 0
         && stats.pdng_count == 0
         && stats.unfiltered_count == 0
@@ -404,8 +399,8 @@ pub async fn eb_fetch_transactions_with_stats(
         let today = chrono::Utc::now().date_naive();
         let mut any_ok_empty = false;
         let mut empty_variant: Option<String> = None;
-        let mut failed_variants: Vec<&'static str> = Vec::new();
-        for (df, dt, status_opt, strategy, label) in eb_fallback_variants(date_from, today) {
+        let mut failed_variants: Vec<String> = Vec::new();
+        for (df, dt, status_opt, strategy, label) in eb_fallback_variants(today) {
             match eb_fetch_transactions_query(
                 creds,
                 account_uid,
@@ -433,10 +428,13 @@ pub async fn eb_fetch_transactions_with_stats(
                     }
                 }
                 Err(e) => {
-                    failed_variants.push(label);
+                    let code = extract_eb_error_status(&e.message).to_string();
+                    failed_variants.push(format!("{label}:{code}"));
+                    let is_rate_limited = code == "429";
                     if first_err.is_none() {
                         first_err = Some(e);
-                    } else if e.message.contains("error 429") {
+                    }
+                    if is_rate_limited {
                         break;
                     }
                 }
@@ -1231,19 +1229,17 @@ mod tests {
     }
 
     #[test]
-    fn builds_step_down_eb_fallback_variants() {
+    fn builds_lean_eb_fallback_variants_and_parses_status() {
         let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-        let variants = eb_fallback_variants(Some("2026-10-02"), today);
+        let variants = eb_fallback_variants(today);
         let labels: Vec<&str> = variants.iter().map(|v| v.4).collect();
-        assert!(labels.contains(&"from+to"));
-        assert!(labels.contains(&"30d+to"));
-        assert!(labels.contains(&"14d+to"));
-        assert!(labels.contains(&"7d+to"));
-        assert!(labels.contains(&"no-date"));
-        assert!(labels.contains(&"longest"));
-        assert!(labels.contains(&"default"));
-        let v30 = variants.iter().find(|v| v.4 == "30d+to").unwrap();
-        assert_eq!(v30.0.as_deref(), Some("2026-12-01"));
-        assert_eq!(v30.1.as_deref(), Some("2026-12-31"));
+        assert_eq!(labels, vec!["14d+to", "no-date", "longest"]);
+        assert_eq!(variants[0].0.as_deref(), Some("2026-12-17"));
+        assert_eq!(variants[0].1.as_deref(), Some("2026-12-31"));
+        assert_eq!(
+            extract_eb_error_status("Transactions fetch error 400: {\"error\":\"ASPSP_ERROR\"}"),
+            "400"
+        );
+        assert_eq!(extract_eb_error_status("Failed fetching bank transactions"), "err");
     }
 }
