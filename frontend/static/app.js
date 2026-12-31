@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.67";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.67";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.68";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.68";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -2835,15 +2835,25 @@ function renderBudget() {
 }
 
 function renderSubscriptions() {
-  const recs = (state.txData.transactions || []).filter(t => t.is_recurring);
-  const floor = recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
+  const dashItems = Array.isArray(state.dashboard?.recurring_items) ? state.dashboard.recurring_items : null;
+  const recs = dashItems ?? (state.txData.transactions || []).filter(t => t.is_recurring);
+  const periodFloor = Number(state.dashboard?.summary?.fixed_floor || 0);
+  const allFloor = dashItems
+    ? Number(state.dashboard?.summary?.recurring_floor_all || 0)
+    : recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
   return `
-    <div class="card">
-      <h3>Recurring floor (${fmt(floor)}) <span class="sub">Tolerance: ±${state.settings.recurring_tolerance_pct}% (no hardcoded merchant keywords)</span></h3>
+    <div class="card" data-no-i18n>
+      <h3>${esc(t("rec_floor.title", { all: fmt(allFloor) }))} <span class="sub">${esc(t("rec_floor.sub", { period: fmt(periodFloor), tol: state.settings.recurring_tolerance_pct }))}</span></h3>
       ${recs.length ? recs.map(r => `<div class="list-row">
-        <div><strong>${esc(r.note || r.merchant_name)}</strong><div class="tx-sub">${esc(r.booked_at)} · ${esc(r.account_name)}</div></div>
-        <div style="display:flex;gap:12px;align-items:center"><strong class="num">${fmt(r.amount, true, r.currency)}</strong><button class="ctl sm ghost" data-unrec="${r.id}" type="button">Remove</button></div>
-      </div>`).join("") : `<p class="tx-sub">No recurring payments tagged yet. Click any transaction and toggle "Track in monthly recurring floor", or record 2+ monthly entries within ±${state.settings.recurring_tolerance_pct}%.</p>`}
+        <div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>${esc(r.note || r.merchant_name)}</strong>
+            ${r.in_period === false ? `<span class="tag">${esc(t("rec_floor.other_period"))}</span>` : ""}
+          </div>
+          <div class="tx-sub">${esc(String(r.booked_at || "").slice(0, 10))} · ${esc(r.account_name || "")}</div>
+        </div>
+        <div style="display:flex;gap:12px;align-items:center"><strong class="num">${fmt(r.amount, true, r.currency)}</strong><button class="ctl sm ghost" data-unrec="${r.id}" type="button">${esc(t("rec_floor.remove"))}</button></div>
+      </div>`).join("") : `<p class="tx-sub">${esc(t("rec_floor.empty"))}</p>`}
     </div>
   `;
 }

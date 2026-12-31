@@ -2002,6 +2002,55 @@ async fn get_dashboard(
     let wm = wealth_dashboard(&conn)?;
     let net_cash_flow = (income + refunds) - regular_spend;
 
+    // Load ALL manually flagged recurring items across all periods so Plan -> Recurring floor
+    // never drops items marked in another month or hidden by Activity search filters.
+    let mut rstmt_all = conn.prepare(
+        "SELECT t.id, t.booked_at, t.merchant_name, t.note, t.amount, t.currency,
+                coalesce(a.name, t.account_id), t.account_id
+         FROM transactions t
+         LEFT JOIN accounts a ON a.id = t.account_id
+         WHERE t.deleted_at IS NULL AND t.is_recurring = 1 AND t.is_transfer = 0
+           AND (?1 IS NULL OR t.account_id = ?1)
+         ORDER BY t.booked_at DESC, t.id DESC",
+    )?;
+    let mut recurring_items: Vec<Value> = Vec::new();
+    let mut seen_rec_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut recurring_floor_all = 0.0_f64;
+    for r in rstmt_all.query_map(params![account_id], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, f64>(4)?,
+            r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
+            r.get::<_, String>(7)?,
+        ))
+    })? {
+        let (tid, booked_at, merchant, note_opt, amt, cur, acct_name, acct_id) = r?;
+        let in_period = booked_at >= date_from && booked_at <= date_to;
+        let display_label = note_opt
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&merchant);
+        let key = display_label.trim().to_lowercase();
+        if amt < 0.0 && seen_rec_keys.insert(key) {
+            recurring_floor_all += -amt;
+        }
+        recurring_items.push(json!({
+            "id": tid,
+            "booked_at": booked_at,
+            "merchant_name": merchant,
+            "note": note_opt,
+            "amount": amt,
+            "currency": cur,
+            "account_name": acct_name,
+            "account_id": acct_id,
+            "in_period": in_period,
+        }));
+    }
+
     Ok(Json(json!({
         "month": month,
         "period": {
@@ -2018,6 +2067,7 @@ async fn get_dashboard(
             "refunds": refunds,
             "regular_spend": regular_spend,
             "fixed_floor": fixed_floor,
+            "recurring_floor_all": (recurring_floor_all * 100.0).round() / 100.0,
             "flexible_spend": (regular_spend - fixed_floor).max(0.0),
             "trip_spend": trip_spend,
             "trip_count": trip_count,
@@ -2028,6 +2078,7 @@ async fn get_dashboard(
             "gross_assets": wm.gross_assets,
             "liabilities": wm.liability_total,
         },
+        "recurring_items": recurring_items,
         "categories": categories,
         "daily_cashflow": daily_series,
         "accounts": accounts,
