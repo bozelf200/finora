@@ -21,9 +21,9 @@ use crate::db::{has_existing_financial_data, normalize_key, open_connection, ope
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
-    eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio, integration_overview,
-    load_enable_banking_creds, load_etoro_creds, reencrypt_legacy_vault_secrets,
-    replace_etoro_positions, store_eb_balance,
+    eb_fetch_transactions_with_stats, eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio,
+    integration_overview, load_enable_banking_creds, load_etoro_creds,
+    reencrypt_legacy_vault_secrets, replace_etoro_positions, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
 };
 use crate::lan::{LanSettings, LanSyncManager};
@@ -3705,7 +3705,7 @@ async fn sync_single_account(
         .and_then(|p| p.date_from.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).format("%Y-%m-%d").to_string());
-    let txs = eb_fetch_transactions(&creds, &uid, Some(&date_from)).await?;
+    let (txs, stats) = eb_fetch_transactions_with_stats(&creds, &uid, Some(&date_from)).await?;
     let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
     let (inserted, skipped) = {
         let conn = state.conn()?;
@@ -3714,7 +3714,7 @@ async fn sync_single_account(
         let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
         let _ = conn.execute(
             "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES (?1, 'success', ?2, ?3)",
-            params![provider, ins as i64, format!("account {name}, from {date_from}, {sk} duplicates skipped")],
+            params![provider, ins as i64, format!("{name}: +{ins}/{sk} skipped ({})", stats.label())],
         );
         (ins, sk)
     };
@@ -4939,15 +4939,17 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
         let mut ins_total = 0usize;
         let mut sk_total = 0usize;
         let mut errors: Vec<String> = Vec::new();
+        let mut acct_summaries: Vec<String> = Vec::new();
         for (aid, uid, name) in accts {
-            match eb_fetch_transactions(&creds, &uid, Some(&date_from)).await {
-                Ok(txs) => {
+            match eb_fetch_transactions_with_stats(&creds, &uid, Some(&date_from)).await {
+                Ok((txs, stats)) => {
                     let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
                     if let Ok(conn) = state.conn() {
                         match store_eb_transactions(&conn, &aid, &txs) {
                             Ok((ins, sk)) => {
                                 ins_total += ins;
                                 sk_total += sk;
+                                acct_summaries.push(format!("{name}: +{ins}/{sk} skipped ({})", stats.label()));
                             }
                             Err(e) => errors.push(format!("{name}: {}", e.message)),
                         }
@@ -4957,6 +4959,11 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
                 Err(e) => errors.push(format!("{name}: {}", e.message)),
             }
         }
+        let detail = if acct_summaries.is_empty() {
+            format!("sync-all from {date_from}, {sk_total} duplicates skipped")
+        } else {
+            format!("from {date_from} · {}", acct_summaries.join(" · "))
+        };
         if let Ok(conn) = state.conn() {
             let _ = record_net_worth_snapshot(&conn, &chrono::Utc::now().format("%Y-%m-%d").to_string());
             let _ = conn.execute(
@@ -4964,14 +4971,14 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
                 params![
                     if errors.is_empty() { "success" } else { "partial" },
                     ins_total as i64,
-                    format!("sync-all from {date_from}, {sk_total} duplicates skipped")
+                    detail
                 ],
             );
         }
         if errors.is_empty() {
-            json!({ "status": "ok", "inserted": ins_total, "skipped": sk_total })
+            json!({ "status": "ok", "inserted": ins_total, "skipped": sk_total, "accounts": acct_summaries })
         } else {
-            json!({ "status": "partial", "inserted": ins_total, "skipped": sk_total, "errors": errors })
+            json!({ "status": "partial", "inserted": ins_total, "skipped": sk_total, "accounts": acct_summaries, "errors": errors })
         }
     } else {
         json!({ "status": "skipped", "reason": "not configured or no connected accounts" })

@@ -179,10 +179,11 @@ pub async fn eb_exchange_code(creds: &EnableBankingCreds, code: &str) -> AppResu
     res.json().await.map_err(|_| AppError::bad_request("Invalid session payload"))
 }
 
-pub async fn eb_fetch_transactions(
+async fn eb_fetch_transactions_query(
     creds: &EnableBankingCreds,
     account_uid: &str,
     date_from: Option<&str>,
+    status_filter: Option<&str>,
 ) -> AppResult<Vec<Value>> {
     let jwt = sign_enable_banking_jwt(&creds.app_id, &creds.pem)?;
     let client = http_client()?;
@@ -192,8 +193,10 @@ pub async fn eb_fetch_transactions(
     loop {
         let mut req = client
             .get(format!("{ENABLE_BANKING_API}/accounts/{account_uid}/transactions"))
-            .bearer_auth(&jwt)
-            .query(&[("transaction_status", "BOOK")]);
+            .bearer_auth(&jwt);
+        if let Some(st) = status_filter {
+            req = req.query(&[("transaction_status", st)]);
+        }
         if let Some(df) = date_from {
             req = req.query(&[("date_from", df)]);
         }
@@ -223,6 +226,94 @@ pub async fn eb_fetch_transactions(
         }
     }
     Ok(all)
+}
+
+#[derive(Debug, Clone)]
+pub struct EbFetchStats {
+    pub book_count: usize,
+    pub pdng_count: usize,
+    pub unfiltered_count: usize,
+    pub pdng_supported: bool,
+}
+
+impl EbFetchStats {
+    pub fn label(&self) -> String {
+        let pdng = if self.pdng_supported {
+            self.pdng_count.to_string()
+        } else {
+            "n/a".into()
+        };
+        if self.unfiltered_count > 0 {
+            format!("BOOK:{}, PDNG:{pdng}, ALL:{}", self.book_count, self.unfiltered_count)
+        } else {
+            format!("BOOK:{}, PDNG:{pdng}", self.book_count)
+        }
+    }
+}
+
+/// Fetches booked transactions plus optional pending (`PDNG`) transactions (ignored gracefully
+/// when a bank does not support `PDNG`). Falls back to an unfiltered call when both return empty.
+pub async fn eb_fetch_transactions_with_stats(
+    creds: &EnableBankingCreds,
+    account_uid: &str,
+    date_from: Option<&str>,
+) -> AppResult<(Vec<Value>, EbFetchStats)> {
+    let book_rows = eb_fetch_transactions_query(creds, account_uid, date_from, Some("BOOK")).await?;
+    let mut stats = EbFetchStats {
+        book_count: book_rows.len(),
+        pdng_count: 0,
+        unfiltered_count: 0,
+        pdng_supported: true,
+    };
+
+    let mut combined = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut push_unique = |row: Value| {
+        let key = row
+            .get("transaction_id")
+            .or_else(|| row.get("entry_reference"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| sha256_hex(&row.to_string())[..32].to_string());
+        if seen_ids.insert(key) {
+            combined.push(row);
+        }
+    };
+    for r in book_rows {
+        push_unique(r);
+    }
+
+    match eb_fetch_transactions_query(creds, account_uid, date_from, Some("PDNG")).await {
+        Ok(pdng_rows) => {
+            stats.pdng_count = pdng_rows.len();
+            for r in pdng_rows {
+                push_unique(r);
+            }
+        }
+        Err(_) => {
+            stats.pdng_supported = false;
+        }
+    }
+
+    if stats.book_count == 0 && stats.pdng_count == 0 {
+        if let Ok(raw_rows) = eb_fetch_transactions_query(creds, account_uid, date_from, None).await {
+            stats.unfiltered_count = raw_rows.len();
+            for r in raw_rows {
+                push_unique(r);
+            }
+        }
+    }
+    Ok((combined, stats))
+}
+
+pub async fn eb_fetch_transactions(
+    creds: &EnableBankingCreds,
+    account_uid: &str,
+    date_from: Option<&str>,
+) -> AppResult<Vec<Value>> {
+    eb_fetch_transactions_with_stats(creds, account_uid, date_from)
+        .await
+        .map(|(rows, _)| rows)
 }
 
 pub async fn eb_fetch_balances(creds: &EnableBankingCreds, account_uid: &str) -> AppResult<Vec<Value>> {
@@ -478,15 +569,26 @@ pub fn store_eb_transactions(conn: &Connection, account_id: &str, rows: &[Value]
             _ => raw_amt,
         };
         let currency = amt_obj.and_then(|a| a.get("currency")).and_then(|v| v.as_str()).unwrap_or("EUR").to_uppercase();
+        let today_fallback = Utc::now().format("%Y-%m-%d").to_string();
         let booked_at = row
             .get("booking_date")
             .or_else(|| row.get("transaction_date"))
             .or_else(|| row.get("value_date"))
+            .or_else(|| row.get("entry_date"))
             .and_then(|v| v.as_str())
-            .unwrap_or("");
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.trim().to_string())
+            .unwrap_or_else(|| {
+                if raw_amt.abs() > 0.0001 {
+                    today_fallback.clone()
+                } else {
+                    String::new()
+                }
+            });
         if booked_at.is_empty() {
             continue;
         }
+        let booked_at = booked_at.as_str();
         let external_id = row
             .get("transaction_id")
             .or_else(|| row.get("entry_reference"))
