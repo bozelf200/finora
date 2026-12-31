@@ -1401,14 +1401,22 @@ async fn saving_etoro_keys_syncs_holdings_immediately() {
     use std::sync::Arc;
     use tower::ServiceExt;
 
+    // Uninvested money, as (credit, idle money in a copied portfolio); `None` = eToro leaves it out.
+    let money = Arc::new(std::sync::Mutex::new(Some((100.0, 20.0))));
+    let shown = money.clone();
     let fake = Router::new()
         .route(
             "/api/v1/trading/info/demo/pnl",
-            get(|| async {
-                Json(json!({ "clientPortfolio": { "positions": [
+            get(move || async move {
+                let mut portfolio = json!({ "positions": [
                     { "instrumentID": 1, "units": 2.0, "amount": 200.0 },
                     { "instrumentID": 2, "units": 1.0, "amount": 50.0 }
-                ]}}))
+                ]});
+                if let Some((credit, idle)) = *shown.lock().unwrap() {
+                    portfolio["credit"] = json!(credit);
+                    portfolio["mirrors"] = json!([{ "availableAmount": idle, "positions": [] }]);
+                }
+                Json(json!({ "clientPortfolio": portfolio }))
             }),
         )
         .route(
@@ -1464,6 +1472,8 @@ async fn saving_etoro_keys_syncs_holdings_immediately() {
     assert_eq!(body["sync"]["position_count"], 2, "{body}");
     assert_eq!(body["sync"]["fx_missing"], false, "{body}");
     assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+    // FIN-025
+    assert_eq!(body["sync"]["cash"], json!([{ "currency": "USD", "amount": 120.0 }]), "{body}");
     assert_eq!(count("SELECT auto_sync_enabled FROM integration_settings WHERE provider = 'etoro'"), 1);
 
     // Saving again never duplicates holdings, and leaves the daily setting alone unless told otherwise.
@@ -1471,6 +1481,16 @@ async fn saving_etoro_keys_syncs_holdings_immediately() {
     assert_eq!(body["sync"]["position_count"], 2, "{body}");
     assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
     assert_eq!(count("SELECT auto_sync_enabled FROM integration_settings WHERE provider = 'etoro'"), 1);
+
+    // FIN-025: cash eToro leaves out keeps its last known value; cash that is spent becomes 0.
+    *money.lock().unwrap() = None;
+    let (_, body) = put(json!({ "public_key": "p3" })).await;
+    assert_eq!((&body["sync"]["position_count"], &body["sync"]["cash"]), (&json!(2), &Value::Null), "{body}");
+    let wealth = || finance_os_server::wealth::wealth_dashboard(&db::open_connection(&db_path).unwrap()).unwrap();
+    assert_eq!(wealth().cash_accounts.iter().map(|c| c.balance).collect::<Vec<_>>(), [120.0]);
+    *money.lock().unwrap() = Some((0.0, 0.0));
+    put(json!({ "public_key": "p4" })).await;
+    assert_eq!(wealth().cash_accounts.iter().map(|c| c.balance).collect::<Vec<_>>(), [0.0]);
 
     // If storing the holdings fails, the verified keys are still saved and the reason is reported.
     db::open_connection(&db_path)
@@ -1973,6 +1993,7 @@ async fn trading212_keys_import_holdings_in_account_currency() {
     use std::sync::atomic::{AtomicBool, Ordering};
     static METADATA_DOWN: AtomicBool = AtomicBool::new(false);
     static POSITIONS_DOWN: AtomicBool = AtomicBool::new(false);
+    static SUMMARY_DENIED: AtomicBool = AtomicBool::new(false);
 
     let fake = Router::new().route(
         "/api/v0/equity/*path",
@@ -1988,6 +2009,12 @@ async fn trading212_keys_import_holdings_in_account_currency() {
                 return Json(json!([
                     { "ticker": "AAPL_US_EQ", "type": "STOCK" }, { "ticker": "VWCEd_EQ", "type": "ETF" }, { "ticker": "VODl_EQ", "type": "STOCK" }
                 ])).into_response();
+            }
+            if path == "account/summary" {
+                if SUMMARY_DENIED.load(Ordering::SeqCst) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                return Json(json!({ "currency": "EUR", "totalValue": 1060.0, "cash": { "availableToTrade": 50.0, "inPies": 10.0, "reservedForOrders": 5.0 } })).into_response();
             }
             if POSITIONS_DOWN.load(Ordering::SeqCst) {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -2025,6 +2052,7 @@ async fn trading212_keys_import_holdings_in_account_currency() {
     let keys = json!({ "public_key": "key", "secret_key": "secret", "environment": "real", "auto_sync": true });
     let (s, v) = send(&app, "PUT", "/api/credentials/trading212", keys).await;
     assert_eq!((s, v["sync"]["position_count"].as_i64(), v["sync"]["fx_missing"].as_bool()), (200, Some(3), Some(false)), "{v}");
+    assert_eq!(v["sync"]["cash"], json!([{ "currency": "EUR", "amount": 65.0 }]), "{v}");
     let (_, v) = send(&app, "GET", "/api/integrations/status", json!(null)).await;
     assert_eq!(v["trading212"]["configured"], true);
     assert_eq!(v["settings"]["trading212"]["auto_sync_enabled"], true);
@@ -2042,10 +2070,34 @@ async fn trading212_keys_import_holdings_in_account_currency() {
     let expected = vec![row("AAPL", "Stock", 300.0, 400.0), row("VOD", "Stock", 90.0, 95.0), row("VWCE", "ETF", 440.0, 500.0)];
     assert_eq!(rows(), expected);
 
+    // FIN-025: broker cash counts once in the net worth, and apart from money at the bank.
+    let (s, _) = send(&app, "POST", "/api/wealth/cash-snapshots", json!({ "account_name": "ING", "snapshot_date": "2026-12-31", "balance": 1000.0 })).await;
+    assert!(s < 300, "{s}");
+    let wealth = || finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+    let check_cash = || {
+        let w = wealth();
+        assert_eq!((w.cash_total, w.broker_cash_total, w.net_worth), (1065.0, 65.0, 1065.0 + 995.0));
+        let kinds: Vec<_> = w.cash_accounts.iter().map(|c| (c.account_name.clone(), c.is_broker)).collect();
+        assert_eq!(kinds, [("ING".to_string(), false), ("Trading 212 · EUR".to_string(), true)]);
+    };
+    check_cash();
+    // It has no transactions, so it is not offered as an account to book on or to link a bank to.
+    let (_, v) = send(&app, "GET", "/api/accounts", json!(null)).await;
+    assert!(!v.to_string().contains("Trading 212"), "{v}");
+    let (s, v) = send(&app, "GET", "/api/integrations/enable-banking/pending-accounts", json!(null)).await;
+    assert!(s == 200 && !v.to_string().contains("Trading 212"), "{s} {v}");
+
     // Without instrument details an ETF stays an ETF, and syncing again adds nothing twice.
     METADATA_DOWN.store(true, Ordering::SeqCst);
     assert_eq!(send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await.0, 200);
     assert_eq!(rows(), expected);
+    check_cash();
+
+    // A key without account access still updates the holdings and keeps the last known cash.
+    SUMMARY_DENIED.store(true, Ordering::SeqCst);
+    let (s, v) = send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await;
+    assert_eq!((s, v["position_count"].as_i64(), v["cash"].is_null()), (200, Some(3), true), "{v}");
+    check_cash();
 
     // A failed refresh keeps the holdings, and eToro is never touched.
     POSITIONS_DOWN.store(true, Ordering::SeqCst);
@@ -2119,6 +2171,7 @@ async fn okx_adds_up_all_accounts() {
     assert!(s == 400 && v.to_string().contains("passphrase is required"), "{v}");
     let (s, v) = send(&app, "PUT", "/api/credentials/okx", keys("pass")).await;
     assert_eq!((s, v["sync"]["position_count"].as_i64()), (200, Some(3)), "{v}");
+    assert_eq!(v["sync"]["cash"], json!([{ "currency": "EUR", "amount": 50.0 }]), "{v}");
     let stored: String = conn.query_row("SELECT private_key_pem FROM integration_credentials WHERE provider = 'okx'", [], |r| r.get(0)).unwrap();
     assert!(stored.starts_with("enc:"), "the passphrase is stored encrypted");
 
@@ -2131,7 +2184,7 @@ async fn okx_adds_up_all_accounts() {
             .unwrap()
     };
     let row = |s: &str, q: f64, p: f64, c: &str| (s.to_string(), "Crypto".to_string(), q, p, c.to_string());
-    // Euros are cash, not a holding, and dust under one cent is left out.
+    // Euros are cash (FIN-025), not a holding, and dust under one cent is left out.
     let expected = vec![row("BTC", 0.6, 50000.0, "EUR"), row("DOT", 2.0, 4.0, "EUR"), row("NEW", 10.0, 2.0, "USD")];
     assert_eq!(rows(), expected);
 
@@ -2205,6 +2258,7 @@ async fn bitvavo_balances_become_euro_holdings() {
     }
     let (s, v) = send(&app, "PUT", "/api/credentials/bitvavo", keys("key", "secret")).await;
     assert_eq!((s, v["sync"]["position_count"].as_i64()), (200, Some(2)), "{v}");
+    assert_eq!(v["sync"]["cash"], json!([{ "currency": "EUR", "amount": 100.0 }]), "{v}");
     let conn = db::open_connection(&db_path).unwrap();
     let rows: Vec<(String, String, f64, f64)> = conn
         .prepare("SELECT symbol, asset_class, ROUND(quantity, 6), current_price FROM portfolio_positions WHERE account_name = 'Bitvavo' AND currency = 'EUR' ORDER BY symbol")
@@ -2247,6 +2301,13 @@ async fn degiro_and_bux_files_replace_holdings() {
     let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": degiro })).await;
     assert_eq!((s, v["broker"].as_str(), v["positions"].as_array().map(Vec::len), v["committed"].as_bool()), (200, Some("DEGIRO"), Some(3), Some(false)), "{v}");
     assert!(rows("DEGIRO").is_empty(), "a preview writes nothing");
+    // FIN-025
+    assert_eq!(v["cash"], json!([{ "currency": "EUR", "amount": 500.0 }]), "{v}");
+    let cash = || -> Vec<(String, f64)> {
+        let w = finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+        w.cash_accounts.into_iter().filter(|c| c.is_broker).map(|c| (c.account_name, c.balance)).collect()
+    };
+    assert!(cash().is_empty(), "a preview writes nothing");
     let expected = vec![
         ("GB0000000001".to_string(), 100.0, 0.0, 2.5, "GBP".to_string()),
         ("NL0000000002".to_string(), 1000.0, 0.0, 0.985, "EUR".to_string()),
@@ -2256,6 +2317,7 @@ async fn degiro_and_bux_files_replace_holdings() {
         let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": degiro, "commit": true })).await;
         assert_eq!((s, v["committed"].as_bool()), (200, Some(true)), "{v}");
         assert_eq!(rows("DEGIRO"), expected, "importing again replaces");
+        assert_eq!(cash(), [("DEGIRO · EUR".to_string(), 500.0)]);
     }
 
     let head = "Transaction Time (CET),Transaction Category,Transaction Type,Transfer Type,Transaction Amount,Transaction Currency,Cash Balance Amount,Asset Id,Asset Name,Asset Quantity,Asset Price,Asset Currency\n";
@@ -2264,7 +2326,7 @@ async fn degiro_and_bux_files_replace_holdings() {
     let good = bux("\
         2026-03-02 10:00:00,corporate_actions,General Corporate Action,ASSET_DEPOSIT,1000,USD,,US0378331005,Apple,8,125,USD\n\
         2026-03-02 09:59:00,corporate_actions,General Corporate Action,ASSET_REDEEM,-1000,USD,,US0378331005,Apple,2,500,USD\n\
-        2026-02-01 10:00:00,dividends,Cash Dividend,,3,EUR,10,NL0011821202,ING,,,\n\
+        2026-02-01 10:00:00,dividends,Cash Dividend,,3,EUR,12.5,NL0011821202,ING,,,\n\
         2026-01-05 10:00:00,trades,Sell Trade,,40,EUR,10,NL0011821202,ING,2,20,EUR\n\
         2026-01-04 10:00:00,trades,Buy Trade,CASH_DEBIT,-5,EUR,10,IE0000000001,Gone,1,5,EUR\n\
         2026-01-04 11:00:00,trades,Sell Trade,CASH_CREDIT,5,EUR,10,IE0000000001,Gone,1,5,EUR\n\
@@ -2276,6 +2338,9 @@ async fn degiro_and_bux_files_replace_holdings() {
     let held = vec![("NL0011821202".to_string(), 2.0, 12.0, 20.0, "EUR".to_string()), ("US0378331005".to_string(), 8.0, 100.0, 125.0, "USD".to_string())];
     assert_eq!(rows("BUX"), held);
     assert_eq!(rows("DEGIRO"), expected, "other brokers are left alone");
+    // The balance after the last transaction that shows one.
+    let both = [("BUX · EUR".to_string(), 12.5), ("DEGIRO · EUR".to_string(), 500.0)];
+    assert_eq!(cash(), both);
 
     // Anything that cannot be read with certainty is refused and changes nothing.
     let t = "2026-01-01 10:00:00";
@@ -2284,6 +2349,7 @@ async fn degiro_and_bux_files_replace_holdings() {
         (bux(&format!("{t},trades,Swap Trade,,5,EUR,1,NL1,ING,1,5,EUR\n")), "Swap Trade"),
         (bux(&format!("{t},trades,Buy Trade,,5,EUR,1,NL1,ING,abc,5,EUR\n")), "row 1"),
         ("Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nX,US1,10,\"1,234\",EUR,\"12,340.00\",1\n".into(), "row 1"),
+        ("Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nCASH,,,,EUR,abc,1\n".into(), "row 1"),
         ("Date,Time,Product,ISIN,Reference exchange,Venue,Quantity,Price\n".into(), "Portfolio.csv"),
         ("date,amount\n2026-01-01,5\n".into(), "not a DEGIRO or BUX"),
         (bux(""), "no holdings"),
@@ -2292,4 +2358,12 @@ async fn degiro_and_bux_files_replace_holdings() {
         assert!(s == 400 && v.to_string().contains(msg), "{msg}: {v}");
     }
     assert_eq!((rows("BUX"), rows("DEGIRO")), (held, expected));
+    assert_eq!(cash(), both);
+
+    // Everything sold: only cash is left, and the holdings go.
+    let sold = "Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nCASH,,,,EUR,\"700,00\",\"700,00\"\n";
+    let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": sold, "commit": true })).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(rows("DEGIRO").is_empty());
+    assert_eq!(cash()[1].1, 700.0);
 }

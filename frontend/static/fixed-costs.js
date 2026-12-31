@@ -1,5 +1,5 @@
 // FIN-018: fixed monthly and yearly costs, shown for information beside the salary split.
-import { getDateLocale, t } from "./i18n.js?v=2.26.65";
+import { getDateLocale, t } from "./i18n.js?v=2.26.66";
 
 const monthName = m => new Date(2026, m - 1, 1).toLocaleDateString(getDateLocale(), { month: "long" });
 const when = c => c.period === "year"

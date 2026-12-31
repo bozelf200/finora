@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.65";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.66";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -907,7 +907,7 @@ function renderWealthTab() {
       </div>
       ${renderNetWorthStackedSvg(history)}
       <div class="m-hero-stats">
-        <div><small><i class="m-cat-dot" style="display:inline-block;background:#60a5fa;margin-right:4px"></i>${esc(t("mob.cash"))}</small><strong>${fmtMoney(cashTotal)}</strong></div>
+        <div><small><i class="m-cat-dot" style="display:inline-block;background:#60a5fa;margin-right:4px"></i>${esc(t("mob.cash"))}</small><strong>${fmtMoney(cashTotal)}</strong>${w?.broker_cash_total ? `<small>${esc(t("mob.cash_at_brokers", { amount: fmtMoney(w.broker_cash_total) }))}</small>` : ""}</div>
         <div><small><i class="m-cat-dot" style="display:inline-block;background:#3b82f6;margin-right:4px"></i>${esc(t("mob.investments"))}</small><strong>${fmtMoney(investTotal)}</strong></div>
         <div><small><i class="m-cat-dot" style="display:inline-block;background:#fb7185;margin-right:4px"></i>${esc(t("mob.debt"))}</small><strong>${fmtMoney(debtTotal)}</strong></div>
       </div>

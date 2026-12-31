@@ -292,7 +292,7 @@ fn mask_iban(acc: &Value) -> String {
 
 fn suggest_local_account(conn: &Connection, bank_name: &str, account_name: &str, currency: &str) -> (Option<String>, String) {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' ORDER BY CASE WHEN provider = 'manual' THEN 0 ELSE 1 END, name ASC",
+        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' AND account_type != 'broker_cash' ORDER BY CASE WHEN provider = 'manual' THEN 0 ELSE 1 END, name ASC",
     ) else {
         return (None, String::new());
     };
@@ -605,6 +605,36 @@ pub struct BrokerPosition {
     pub currency: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CashBalance {
+    pub currency: String,
+    pub amount: f64,
+}
+
+/// What a broker holds for the user. `cash` is `None` when the broker did not report it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BrokerData {
+    pub positions: Vec<BrokerPosition>,
+    pub cash: Option<Vec<CashBalance>>,
+}
+
+impl BrokerData {
+    /// Currencies that need an exchange rate.
+    pub fn currencies(&self) -> impl Iterator<Item = &str> {
+        let cash = self.cash.iter().flatten().filter(|c| c.amount != 0.0).map(|c| c.currency.as_str());
+        self.positions.iter().map(|p| p.currency.as_str()).chain(cash)
+    }
+}
+
+/// Adds up amounts per currency.
+pub fn cash_balances(amounts: impl IntoIterator<Item = (String, f64)>) -> Vec<CashBalance> {
+    let mut totals: std::collections::BTreeMap<String, f64> = Default::default();
+    for (currency, amount) in amounts {
+        *totals.entry(currency.to_uppercase()).or_default() += amount;
+    }
+    totals.into_iter().map(|(currency, amount)| CashBalance { currency, amount }).collect()
+}
+
 fn val_f64(v: &Value, key: &str) -> f64 {
     v.get(key)
         .and_then(|x| x.as_f64().or_else(|| x.as_str().and_then(|s| s.parse().ok())))
@@ -671,7 +701,15 @@ pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<BrokerPosition> {
         .collect()
 }
 
-async fn fetch_etoro_portfolio(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
+/// The account's own uninvested money plus the uninvested part of copied portfolios, in dollars.
+fn etoro_cash(raw: &Value) -> Option<Vec<CashBalance>> {
+    let portfolio = raw.get("clientPortfolio").unwrap_or(raw);
+    let credit = portfolio["credit"].as_f64()?;
+    let idle: f64 = portfolio["mirrors"].as_array().into_iter().flatten().map(|m| val_f64(m, "availableAmount")).sum();
+    Some(cash_balances([("USD".to_string(), credit + idle)]))
+}
+
+async fn fetch_etoro_portfolio(creds: &BrokerCreds) -> AppResult<BrokerData> {
     let client = http_client()?;
     let res = client
         .get(format!("{}/api/v1/trading/info/{}/pnl", etoro_api(), creds.environment))
@@ -724,7 +762,7 @@ async fn fetch_etoro_portfolio(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosit
             }
         }
     }
-    Ok(positions)
+    Ok(BrokerData { positions, cash: etoro_cash(&body) })
 }
 
 /* ================= Trading 212 Read-Only API ================= */
@@ -762,7 +800,13 @@ fn normalize_trading212_positions(raw: &Value, types: &HashMap<String, String>) 
     Some(out)
 }
 
-async fn fetch_trading212_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
+fn trading212_cash(raw: &Value) -> Option<Vec<CashBalance>> {
+    let cash = &raw["cash"];
+    let amount = cash["availableToTrade"].as_f64()? + val_f64(cash, "inPies") + val_f64(cash, "reservedForOrders");
+    Some(cash_balances([(raw["currency"].as_str()?.to_string(), amount)]))
+}
+
+async fn fetch_trading212_positions(creds: &BrokerCreds) -> AppResult<BrokerData> {
     let client = http_client()?;
     let get = |path: &str| {
         client
@@ -796,7 +840,13 @@ async fn fetch_trading212_positions(creds: &BrokerCreds) -> AppResult<Vec<Broker
             }
         }
     }
-    normalize_trading212_positions(&body, &types).ok_or_else(|| AppError::bad_request("Invalid Trading 212 JSON response"))
+    let positions = normalize_trading212_positions(&body, &types).ok_or_else(|| AppError::bad_request("Invalid Trading 212 JSON response"))?;
+    // Needs the key's account permission, which keys made for holdings only may lack.
+    let cash = match get("account/summary").await {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok().and_then(|v| trading212_cash(&v)),
+        _ => None,
+    };
+    Ok(BrokerData { positions, cash })
 }
 
 /* ================= OKX Read-Only API ================= */
@@ -806,14 +856,15 @@ const FIAT: [&str; 12] = ["EUR", "USD", "GBP", "CHF", "PLN", "CZK", "SEK", "NOK"
 
 /// Adds up balances per coin and values them. Prices are per coin: (price, currency).
 /// The exchanges do not report what was paid, so `avg_cost` stays 0 = unknown.
-fn crypto_positions(balances: Vec<(String, f64)>, price: impl Fn(&str) -> Option<(f64, &'static str)>) -> Vec<BrokerPosition> {
+fn crypto_data(balances: Vec<(String, f64)>, price: impl Fn(&str) -> Option<(f64, &'static str)>) -> BrokerData {
+    let (fiat, balances): (Vec<_>, Vec<_>) = balances.into_iter().partition(|(coin, _)| FIAT.contains(&coin.to_uppercase().as_str()));
     let mut totals: std::collections::BTreeMap<String, f64> = Default::default();
     for (coin, amount) in balances {
         *totals.entry(coin.to_uppercase()).or_default() += amount;
     }
-    totals
+    let positions = totals
         .into_iter()
-        .filter(|(coin, amount)| *amount != 0.0 && !FIAT.contains(&coin.as_str()))
+        .filter(|(_, amount)| *amount != 0.0)
         .filter_map(|(coin, quantity)| {
             let known = price(&coin);
             // Leftovers worth less than a cent would only clutter the list. Coins without a price stay visible.
@@ -831,7 +882,8 @@ fn crypto_positions(balances: Vec<(String, f64)>, price: impl Fn(&str) -> Option
                 currency: currency.into(),
             })
         })
-        .collect()
+        .collect();
+    BrokerData { positions, cash: Some(cash_balances(fiat)) }
 }
 
 /// Outer error: temporary or unreadable, so the whole sync must stop. Inner error: OKX's own code.
@@ -873,7 +925,7 @@ fn okx_error(code: String) -> AppError {
     })
 }
 
-async fn fetch_okx_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
+async fn fetch_okx_positions(creds: &BrokerCreds) -> AppResult<BrokerData> {
     let client = http_client()?;
     let coin = |v: &Value, key: &str| (v["ccy"].as_str().unwrap_or("").to_string(), val_f64(v, key));
     let trading = okx_get(&client, creds, "/api/v5/account/balance").await?.map_err(okx_error)?;
@@ -899,12 +951,12 @@ async fn fetch_okx_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPositio
             }
         }
     }
-    Ok(crypto_positions(balances, |c| prices.get(c).copied()))
+    Ok(crypto_data(balances, |c| prices.get(c).copied()))
 }
 
 /* ================= Bitvavo Read-Only API ================= */
 
-async fn fetch_bitvavo_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
+async fn fetch_bitvavo_positions(creds: &BrokerCreds) -> AppResult<BrokerData> {
     use hmac::Mac;
     let client = http_client()?;
     let invalid = || AppError::bad_request("Invalid Bitvavo JSON response");
@@ -940,10 +992,10 @@ async fn fetch_bitvavo_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPos
         .filter_map(|t| Some((t["market"].as_str()?.strip_suffix("-EUR")?, val_f64(t, "price"))))
         .filter(|(_, price)| *price > 0.0)
         .collect();
-    Ok(crypto_positions(balances, |c| prices.get(c).map(|p| (*p, "EUR"))))
+    Ok(crypto_data(balances, |c| prices.get(c).map(|p| (*p, "EUR"))))
 }
 
-pub async fn fetch_broker_positions(creds: &BrokerCreds) -> AppResult<Vec<BrokerPosition>> {
+pub async fn fetch_broker_data(creds: &BrokerCreds) -> AppResult<BrokerData> {
     match creds.provider {
         "trading212" => fetch_trading212_positions(creds).await,
         "okx" => fetch_okx_positions(creds).await,
@@ -952,8 +1004,37 @@ pub async fn fetch_broker_positions(creds: &BrokerCreds) -> AppResult<Vec<Broker
     }
 }
 
+/// One account per currency, marked `broker_cash` so it can be told apart from money at a bank.
+fn store_broker_cash(conn: &Connection, provider: &str, broker: &str, cash: &[CashBalance]) -> AppResult<()> {
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    for c in cash.iter().filter(|c| c.amount != 0.0) {
+        let id = format!("broker-cash-{provider}-{}", c.currency.to_lowercase());
+        conn.execute(
+            "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency, account_type) VALUES (?1, ?2, ?1, ?3, ?4, 'broker_cash')",
+            params![id, provider, format!("{broker} · {}", c.currency), c.currency],
+        )?;
+    }
+    let accounts: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, name, currency FROM accounts WHERE provider = ?1 AND account_type = 'broker_cash'")?
+        .query_map([provider], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, name, currency) in accounts {
+        // A currency that is no longer listed has been spent.
+        let amount = cash.iter().find(|c| c.currency == currency).map_or(0.0, |c| c.amount);
+        // One balance per day, so syncing often does not pile up rows.
+        conn.execute("DELETE FROM cash_balance_snapshots WHERE account_id = ?1 AND snapshot_date = ?2", params![id, today])?;
+        conn.execute(
+            "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, today, amount, currency, provider],
+        )?;
+    }
+    Ok(())
+}
+
 /// An empty `asset_class` means unknown: the class from the previous sync is kept.
-pub fn replace_broker_positions(conn: &Connection, provider: &str, positions: &[BrokerPosition]) -> AppResult<usize> {
+/// Cash the broker did not report keeps its last known balance.
+pub fn replace_broker_data(conn: &Connection, provider: &str, data: &BrokerData) -> AppResult<usize> {
+    let positions = &data.positions;
     let account = broker_name(provider).ok_or_else(|| AppError::bad_request(format!("Unknown provider: {provider}")))?;
     // Asset classes are the user's own list, so a crypto exchange adds "Crypto" only on its first sync.
     if matches!(provider, "okx" | "bitvavo") {
@@ -991,7 +1072,7 @@ pub fn replace_broker_positions(conn: &Connection, provider: &str, positions: &[
         }
     }
 
-    // One transaction, so a failed refresh keeps the previous holdings.
+    // One transaction, so a failed refresh keeps the previous holdings and cash.
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM portfolio_positions WHERE account_name = ?1", [account])?;
     for p in positions {
@@ -1010,6 +1091,9 @@ pub fn replace_broker_positions(conn: &Connection, provider: &str, positions: &[
              VALUES (?1, ?2, ?3, ?8, ?4, ?5, ?6, ?7)",
             params![p.symbol, p.name, resolved_class, p.quantity, p.avg_cost, p.current_price, p.currency, account],
         )?;
+    }
+    if let Some(cash) = &data.cash {
+        store_broker_cash(&tx, provider, account, cash)?;
     }
     tx.commit()?;
     let today = Utc::now().format("%Y-%m-%d").to_string();

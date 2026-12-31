@@ -21,9 +21,9 @@ use crate::db::{has_existing_financial_data, normalize_key, open_connection, ope
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
-    eb_list_aspsps, eb_start_auth, broker_name, fetch_broker_positions, BrokerPosition, BROKERS, integration_overview,
+    eb_list_aspsps, eb_start_auth, broker_name, fetch_broker_data, BrokerData, BROKERS, integration_overview,
     load_broker_creds, load_enable_banking_creds, reencrypt_legacy_vault_secrets,
-    replace_broker_positions, store_eb_balance,
+    replace_broker_data, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
 };
 use crate::lan::{LanSettings, LanSyncManager};
@@ -1959,7 +1959,7 @@ async fn get_dashboard(
         })
         .collect();
 
-    let mut astmt = conn.prepare("SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 ORDER BY name")?;
+    let mut astmt = conn.prepare("SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND account_type != 'broker_cash' ORDER BY name")?;
     let accounts: Vec<Value> = astmt
         .query_map([], |r| {
             Ok(json!({
@@ -3405,6 +3405,7 @@ async fn list_reimbursement_purchases(
 
 /* ================= Accounts Management ================= */
 
+/// Accounts to book on or link. Broker cash has no transactions, so it only shows under wealth.
 async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
     let conn = state.conn()?;
     let mut stmt = conn.prepare(
@@ -3415,6 +3416,7 @@ async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec
                 ) AS sync_paused
          FROM accounts a
          LEFT JOIN transactions t ON t.account_id = a.id
+         WHERE a.account_type != 'broker_cash'
          GROUP BY a.id
          ORDER BY a.is_active DESC, a.provider ASC, a.name ASC",
     )?;
@@ -4649,7 +4651,7 @@ async fn verify_provider_live(
     pub_k: Option<&str>,
     sec_k: Option<&str>,
     env: Option<&str>,
-) -> AppResult<(String, Option<Vec<BrokerPosition>>)> {
+) -> AppResult<(String, Option<BrokerData>)> {
     match provider {
         "enablebanking" => {
             let aid = app_id
@@ -4696,8 +4698,8 @@ async fn verify_provider_live(
                 passphrase: if id == "okx" { need(pem, "passphrase")? } else { String::new().into() },
                 environment,
             };
-            let positions = fetch_broker_positions(&creds).await?;
-            Ok((format!("Verified with {name} ({} position(s) readable)", positions.len()), Some(positions)))
+            let data = fetch_broker_data(&creds).await?;
+            Ok((format!("Verified with {name} ({} position(s) readable)", data.positions.len()), Some(data)))
         }
     }
 }
@@ -4761,12 +4763,12 @@ async fn save_credentials(
     } else {
         None
     };
-    let (verify_detail, positions) = match verified {
-        Some((detail, positions)) => (Some(detail), positions),
+    let (verify_detail, data) = match verified {
+        Some((detail, data)) => (Some(detail), data),
         None => (None, None),
     };
-    if let Some(list) = &positions {
-        ensure_fx(&state, list).await;
+    if let Some(data) = &data {
+        ensure_fx(&state, data).await;
     }
 
     let conn = state.conn()?;
@@ -4803,7 +4805,7 @@ async fn save_credentials(
         )?;
     }
     // The keys are already saved, so a failure here is reported instead of undoing the connection.
-    let (sync, sync_error) = match positions.map(|list| store_broker_holdings(&conn, &provider, &list)) {
+    let (sync, sync_error) = match data.map(|data| store_broker_holdings(&conn, &provider, &data)) {
         Some(Ok(summary)) => (Some(summary), None),
         Some(Err(e)) => (None, Some(e.message)),
         None => (None, None),
@@ -4875,13 +4877,13 @@ struct HoldingsImportInput {
 
 /// Without `commit` this only shows what is in the file.
 async fn import_holdings(State(state): State<Arc<AppState>>, Json(p): Json<HoldingsImportInput>) -> AppResult<Json<Value>> {
-    let (provider, positions) = crate::holdings_csv::parse_holdings(&p.content)?;
+    let (provider, data) = crate::holdings_csv::parse_holdings(&p.content)?;
     let mut fx_missing = false;
     if p.commit {
-        ensure_fx(&state, &positions).await;
-        fx_missing = store_broker_holdings(&state.conn()?, provider, &positions)?["fx_missing"] == true;
+        ensure_fx(&state, &data).await;
+        fx_missing = store_broker_holdings(&state.conn()?, provider, &data)?["fx_missing"] == true;
     }
-    Ok(Json(json!({ "broker": broker_name(provider), "positions": positions, "committed": p.commit, "fx_missing": fx_missing })))
+    Ok(Json(json!({ "broker": broker_name(provider), "positions": data.positions, "cash": data.cash, "committed": p.commit, "fx_missing": fx_missing })))
 }
 
 /* ================= Direct Integrations: Enable Banking & brokers ================= */
@@ -5043,8 +5045,8 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
             .ok()
             .and_then(|conn| load_broker_creds(&conn, &state.active_keyring(), provider).ok());
         results[provider] = if let Some(creds) = creds {
-            match fetch_broker_positions(&creds).await {
-                Ok(pos) => match state.conn().and_then(|c| replace_broker_positions(&c, provider, &pos)) {
+            match fetch_broker_data(&creds).await {
+                Ok(data) => match state.conn().and_then(|c| replace_broker_data(&c, provider, &data)) {
                     Ok(n) => json!({ "status": "ok", "position_count": n }),
                     Err(e) => json!({ "status": "error", "error": e.message }),
                 },
@@ -5214,7 +5216,7 @@ async fn eb_pending_accounts(State(state): State<Arc<AppState>>) -> AppResult<Js
         })?
         .collect::<Result<_, _>>()?;
     let mut astmt = conn.prepare(
-        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' ORDER BY name ASC",
+        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' AND account_type != 'broker_cash' ORDER BY name ASC",
     )?;
     let local_accounts: Vec<Value> = astmt
         .query_map([], |r| {
@@ -5406,14 +5408,14 @@ async fn eb_sync(
     Ok(Json(json!({ "status": "ok", "inserted": total_inserted, "skipped": total_skipped, "date_from": date_from })))
 }
 
-fn missing_fx(conn: &rusqlite::Connection, positions: &[BrokerPosition]) -> bool {
+fn missing_fx(conn: &rusqlite::Connection, data: &BrokerData) -> bool {
     let base = crate::wealth::base_currency(conn);
-    positions.iter().any(|p| !crate::wealth::lookup_fx_rate(conn, &p.currency, &base).1)
+    data.currencies().any(|c| !crate::wealth::lookup_fx_rate(conn, c, &base).1)
 }
 
-/// Fetches ECB rates when one is missing for the holdings' currency. Best effort.
-async fn ensure_fx(state: &AppState, positions: &[BrokerPosition]) {
-    if state.conn().is_ok_and(|conn| missing_fx(&conn, positions)) {
+/// Fetches ECB rates when one is missing for the holdings' or cash currency. Best effort.
+async fn ensure_fx(state: &AppState, data: &BrokerData) {
+    if state.conn().is_ok_and(|conn| missing_fx(&conn, data)) {
         if let Ok(xml) = fetch_ecb_xml(&state.config.ecb_fx_url).await {
             if let Ok(conn) = state.conn() {
                 let _ = store_ecb_xml(&conn, &xml);
@@ -5422,21 +5424,22 @@ async fn ensure_fx(state: &AppState, positions: &[BrokerPosition]) {
     }
 }
 
-fn store_broker_holdings(conn: &rusqlite::Connection, provider: &str, positions: &[BrokerPosition]) -> AppResult<Value> {
-    let count = replace_broker_positions(conn, provider, positions)?;
+fn store_broker_holdings(conn: &rusqlite::Connection, provider: &str, data: &BrokerData) -> AppResult<Value> {
+    let count = replace_broker_data(conn, provider, data)?;
     Ok(json!({
         "status": "ok",
         "position_count": count,
+        "cash": data.cash,
         "base_currency": crate::wealth::base_currency(conn),
-        "fx_missing": missing_fx(conn, positions),
+        "fx_missing": missing_fx(conn, data),
     }))
 }
 
 async fn broker_sync(state: Arc<AppState>, provider: &'static str) -> AppResult<Json<Value>> {
     let creds = load_broker_creds(&state.conn()?, &state.active_keyring(), provider)?;
-    let positions = fetch_broker_positions(&creds).await?;
-    ensure_fx(&state, &positions).await;
-    Ok(Json(store_broker_holdings(&state.conn()?, provider, &positions)?))
+    let data = fetch_broker_data(&creds).await?;
+    ensure_fx(&state, &data).await;
+    Ok(Json(store_broker_holdings(&state.conn()?, provider, &data)?))
 }
 
 /* ================= Encrypted Backups (.fosbak v1 & v2 X25519) ================= */

@@ -1,10 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.65";
-import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.65";
-import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.65";
-import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.65";
-import { bindCash, cashHtml } from "./cash.js?v=2.26.65";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.65";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.66";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.66";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.66";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.66";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.66";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.66";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -57,6 +57,10 @@ const BROKERS = {
 };
 // Brokers without an official API: holdings come from an exported file.
 const CSV_BROKERS = ["DEGIRO", "BUX"];
+// What an import did with the uninvested money: `cash` is null when it could not be read.
+const cashLine = ({ cash }, provider) => cash
+  ? t("et.cash", { amount: cash.map(c => fmt(c.amount, false, c.currency)).join(" + ") || fmt(0) })
+  : t(provider === "trading212" ? "et.no_cash_trading212" : "et.no_cash");
 
 function localIsoToday() {
   const d = new Date();
@@ -3010,11 +3014,18 @@ function renderHoldings() {
 
 function renderWealthAccounts() {
   const w = state.wealth;
+  const atBank = w.cash_accounts.filter(c => !c.is_broker);
+  const atBroker = w.cash_accounts.filter(c => c.is_broker);
+  // One group needs no heading: its rows already say it all.
+  const groupHead = (label, total) => atBroker.length ? `<div class="list-row" data-no-i18n><span class="tx-sub">${esc(label)}</span><span class="tx-sub num">${fmt(total)}</span></div>` : "";
+  const row = c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong>${c.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(c.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}${c.source === "external" && c.source_label ? ` · ${esc(c.source_label)}` : ""}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`;
   return `
     <div class="grid-2 u-mb-18">
       <div class="card">
         <h3>Cash accounts <button class="ctl sm primary" id="add-cash-btn" type="button">+ Add cash snapshot</button></h3>
-        ${w.cash_accounts.map(c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong>${c.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(c.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}${c.source === "external" && c.source_label ? ` · ${esc(c.source_label)}` : ""}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`).join("") || `<p class="tx-sub">No cash snapshots yet.</p>`}
+        ${atBank.length ? groupHead(t("wealth.cash_bank"), w.cash_total - w.broker_cash_total) + atBank.map(row).join("") : ""}
+        ${atBroker.length ? groupHead(t("wealth.cash_broker"), w.broker_cash_total) + atBroker.map(row).join("") : ""}
+        ${w.cash_accounts.length ? "" : `<p class="tx-sub">No cash snapshots yet.</p>`}
       </div>
       <div class="card">
         <h3>Liabilities &amp; debt <button class="ctl sm danger" id="add-debt-btn" type="button">+ Add liability</button></h3>
@@ -5576,6 +5587,7 @@ function bindEvents() {
         const old = (state.wealth?.positions || []).filter(p => p.account_name === r.broker && p.source !== "external").length;
         box.innerHTML = `<strong>${esc(r.broker)} · ${esc(t("hcsv.found", { n: r.positions.length }))}</strong>
           <div style="max-height:220px;overflow:auto">${r.positions.map(p => `<div class="list-row" style="justify-content:space-between;gap:12px"><span>${esc(p.name)}<br><small class="tx-sub">${esc(p.symbol)}</small></span><span class="num" style="text-align:right">${fmtQty(p.quantity)} × ${fmt(p.current_price, false, p.currency)}</span></div>`).join("")}</div>
+          <p><strong>${esc(cashLine(r))}</strong></p>
           <p class="tx-sub">${esc(t(r.broker === "BUX" ? "hcsv.no_live_price" : "hcsv.no_cost"))}</p>
           ${old ? `<p class="tx-sub" style="color:var(--warn)">${esc(t("hcsv.replaces", { n: old, name: r.broker }))}</p>` : ""}`;
         commitBtn.disabled = false;
@@ -5586,7 +5598,7 @@ function bindEvents() {
       try {
         const r = await send({ content, commit: true });
         closeActionDialog();
-        toast(t("et.imported", { n: r.positions.length }) + (r.fx_missing ? ` · ${t("et.fx_missing")}` : ""));
+        toast(`${t("et.imported", { n: r.positions.length })} · ${cashLine(r)}` + (r.fx_missing ? ` · ${t("et.fx_missing")}` : ""));
         state.page = "holdings";
         await loadAll();
       } catch (err) { showError(err); commitBtn.disabled = false; }
@@ -5785,6 +5797,7 @@ function bindEvents() {
       <div data-no-i18n>
         ${line(true, t("et.keys_saved"))}
         ${res.sync ? line(true, t("et.imported", { n: res.sync.position_count })) : line(false, `${t("et.import_failed")} ${res.translated ? res.sync_error : translateError(res.sync_error)}`)}
+        ${res.sync ? line(Boolean(res.sync.cash), cashLine(res.sync, provider)) : ""}
         ${res.sync?.fx_missing ? line(false, t("et.fx_missing")) : ""}
         <div class="u-row-end" style="margin-top:14px">
           <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("et.close"))}</button>
@@ -6590,7 +6603,7 @@ function bindEvents() {
       const provider = btn.dataset.brokerSync;
       try {
         const res = await api(`/api/integrations/${provider}/sync`, { method: "POST" });
-        toast(t("broker.synced", { name: BROKERS[provider].name, n: res.position_count })); await loadAll();
+        toast(t("broker.synced", { name: BROKERS[provider].name, n: res.position_count }) + ` · ${cashLine(res, provider)}`); await loadAll();
       } catch (err) { toast(err.message); }
     };
   });

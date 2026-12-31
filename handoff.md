@@ -25,3 +25,12 @@ FIN-019 连接 Trading 212（分支 feature/finora-trading212，本地，未推�
 新登记 FIN-023 Interactive Brokers、FIN-024 Trade Republic，格式未核实，未开发。
 开放项：FIN-002，FIN-009 至 FIN-016，FIN-023，FIN-024。下一步：用户同意后合并、打包并替换。
 用户同意后已替换：快进合入 feature/finora-ux-batch1（7be1f16），make test（前端 49、Rust 41）与 make mac-app 通过，Finora.app 已换成新版并启动，旧版在废纸篓。启动验证未通过：打开 upstream/frontend/static 里的文件时卡住（serve_static 停在 open），首页超时；当时有一个系统弹窗未处理，推测是文件夹访问授权。下一步：用户在电脑上处理弹窗后，重跑 verify-finora.sh。
+
+弹窗造成的无响应已自行恢复，verify-finora.sh 重跑通过。
+
+FIN-025 自动导入券商现金（分支 feature/finora-broker-cash，基于 f6343b8，本地，未推送，未部署）。
+规则：每家券商每个币种一个账户，account_type 为 broker_cash，与持仓同一事务更新；未改表结构，加密账本可用。净资产包含券商现金，另有 broker_cash_total。/api/accounts、银行关联和手机同步的默认账户都不含券商现金，所以不会用于记账、转账或紧急备用金。余额读不到时保留上次现金并提示，币种消失记 0。
+来源：eToro 为 credit 加 mirrors 的 availableAmount（只看到官方指南的搜索摘要，原页面拒绝自动读取）；Trading 212 为 account/summary，需要 Account data 权限；OKX 与 Bitvavo 为余额里的法币，稳定币仍算持仓；DEGIRO 为文件里的现金行；BUX 为最后一笔有余额的交易（已用公开样例逐行核对，余额是交易后的结余）。
+验证：先红后绿，前端 53 项、Rust 41 项通过（基线 49 与 41，Rust 为扩充已有测试），桌面壳 cargo check 通过；在加密的临时账本里用本机假接口走通连接、文件导入、现金读取失败，并看了中文、荷兰语和窄屏。未用真实密钥或真实导出文件测试，手机 App 未实机检查。
+注意：以前手动添加过券商现金的，自动导入后会重复计算，需要把手动那条改为 0。
+开放项：FIN-002，FIN-009 至 FIN-016，FIN-023，FIN-024。下一步：用户同意后合并、打包并替换。

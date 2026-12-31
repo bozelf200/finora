@@ -1,7 +1,7 @@
 use crate::db::{open_connection, open_vault_connection};
 use crate::integrations::{
-    eb_fetch_balances, eb_fetch_transactions, fetch_broker_positions, load_broker_creds, load_enable_banking_creds,
-    replace_broker_positions, store_eb_balance, store_eb_transactions, BROKERS,
+    eb_fetch_balances, eb_fetch_transactions, fetch_broker_data, load_broker_creds, load_enable_banking_creds,
+    replace_broker_data, store_eb_balance, store_eb_transactions, BROKERS,
 };
 use crate::routes::AppState;
 use crate::vault::{keyring_to_dek_hex, load_vault_meta, unwrap_user_dek};
@@ -192,10 +192,10 @@ pub async fn run_scheduler_cycle(state: &Arc<AppState>) {
                 .ok()
         });
         if let Some(creds) = creds {
-            match fetch_broker_positions(&creds).await {
-                Ok(pos) => {
+            match fetch_broker_data(&creds).await {
+                Ok(data) => {
                     if let Some((conn, _)) = open_scheduler_vault(state) {
-                        let _ = replace_broker_positions(&conn, provider, &pos);
+                        let _ = replace_broker_data(&conn, provider, &data);
                     }
                 }
                 Err(e) => eprintln!("[scheduler] {name} failed: {}", e.message),

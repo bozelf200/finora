@@ -1,11 +1,11 @@
 //! Holdings files of brokers without an official API. Anything that cannot be read with
 //! certainty is an error, because an import replaces the holdings already stored.
 use crate::error::{AppError, AppResult};
-use crate::integrations::BrokerPosition;
+use crate::integrations::{cash_balances, BrokerData, BrokerPosition};
 use std::collections::{BTreeMap, HashMap};
 
-/// Returns the provider id and its holdings.
-pub fn parse_holdings(content: &str) -> AppResult<(&'static str, Vec<BrokerPosition>)> {
+/// Returns the provider id and its holdings and cash.
+pub fn parse_holdings(content: &str) -> AppResult<(&'static str, BrokerData)> {
     if content.len() > 10 * 1024 * 1024 {
         return Err(AppError::bad_request("CSV exceeds 10 MB limit"));
     }
@@ -20,19 +20,21 @@ pub fn parse_holdings(content: &str) -> AppResult<(&'static str, Vec<BrokerPosit
         .map_err(|_| AppError::bad_request("This CSV file cannot be read"))?;
     let head = rows.first().cloned().unwrap_or_default();
     let col = |i: usize| head.get(i).map(String::as_str).unwrap_or("");
-    let (provider, positions) = if col(0).starts_with("Transaction Time") && head.iter().any(|h| h == "Asset Quantity") {
-        ("bux", parse_bux(&head, &rows[1..])?)
+    let (provider, positions, cash) = if col(0).starts_with("Transaction Time") && head.iter().any(|h| h == "Asset Quantity") {
+        ("bux", parse_bux(&head, &rows[1..])?, bux_cash(&head, &rows[1..])?)
     } else if head.len() == 7 && col(1).ends_with("ISIN") && col(5).is_empty() {
-        ("degiro", parse_degiro(&rows[1..])?)
+        ("degiro", parse_degiro(&rows[1..])?, degiro_cash(&rows[1..])?)
     } else if head.iter().any(|h| h == "ISIN") {
         return Err(AppError::bad_request("For DEGIRO, export Portfolio.csv from the Portfolio page, not the transactions or account file"));
     } else {
         return Err(AppError::bad_request("This is not a DEGIRO or BUX file"));
     };
-    if positions.is_empty() {
+    if positions.is_empty() && cash.is_empty() {
         return Err(AppError::bad_request("There are no holdings in this file"));
     }
-    Ok((provider, positions))
+    // A file without any cash amount does not say that there is no cash.
+    let cash = (!cash.is_empty()).then(|| cash_balances(cash));
+    Ok((provider, BrokerData { positions, cash }))
 }
 
 fn bad_row(i: usize) -> AppError {
@@ -50,14 +52,26 @@ fn number(raw: &str) -> Option<f64> {
     plain.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
+fn is_degiro_cash(row: &[String]) -> bool {
+    [1, 2].iter().all(|i| row.get(*i).is_none_or(|c| c.is_empty()))
+}
+
+fn degiro_cash(rows: &[Vec<String>]) -> AppResult<Vec<(String, f64)>> {
+    let read = |r: &Vec<String>| {
+        let currency = r.get(4).filter(|c| c.len() == 3)?;
+        Some((currency.clone(), number(r.get(5)?)?))
+    };
+    rows.iter().enumerate().filter(|(_, r)| is_degiro_cash(r)).map(|(i, r)| read(r).ok_or_else(|| bad_row(i))).collect()
+}
+
 /// DEGIRO translates the header and shifts it against the data, so columns are read by position:
 /// product, ISIN, quantity, closing price, currency, local value, value in the account currency.
 fn parse_degiro(rows: &[Vec<String>]) -> AppResult<Vec<BrokerPosition>> {
     let mut out = Vec::new();
     for (i, r) in rows.iter().enumerate() {
         let cell = |c: usize| r.get(c).map(String::as_str).unwrap_or("");
-        if cell(1).is_empty() && cell(2).is_empty() {
-            continue; // cash
+        if is_degiro_cash(r) {
+            continue;
         }
         let (Some(quantity), Some(close), Some(value)) = (number(cell(2)), number(cell(3)), number(cell(5))) else {
             return Err(bad_row(i));
@@ -96,6 +110,35 @@ struct Held {
     currency: String,
 }
 
+/// Row numbers from old to new.
+fn bux_order(rows: &[Vec<String>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    let time = |i: usize| rows[i].first().map(String::as_str).unwrap_or("");
+    if rows.len() > 1 && time(0) > time(rows.len() - 1) {
+        order.reverse(); // newest first; keeps rows with the same time in the right order
+    }
+    order.sort_by_key(|i| time(*i));
+    order
+}
+
+/// Every BUX row that moves money shows the balance after it, so the last one is what is left.
+fn bux_cash(head: &[String], rows: &[Vec<String>]) -> AppResult<Vec<(String, f64)>> {
+    let col = |name: &str| head.iter().position(|h| h == name);
+    let (Some(balance), Some(currency)) = (col("Cash Balance Amount"), col("Transaction Currency")) else {
+        return Ok(Vec::new());
+    };
+    let mut last = BTreeMap::new();
+    for i in bux_order(rows) {
+        let cell = |c: usize| rows[i].get(c).map(String::as_str).unwrap_or("");
+        if cell(balance).is_empty() {
+            continue;
+        }
+        let amount = number(cell(balance)).filter(|_| cell(currency).len() == 3).ok_or_else(|| bad_row(i))?;
+        last.insert(cell(currency).to_string(), amount);
+    }
+    Ok(last.into_iter().collect())
+}
+
 /// BUX only exports transactions, so holdings are bought minus sold and the price is the last one traded.
 fn parse_bux(head: &[String], rows: &[Vec<String>]) -> AppResult<Vec<BrokerPosition>> {
     let mut columns = HashMap::new();
@@ -103,17 +146,11 @@ fn parse_bux(head: &[String], rows: &[Vec<String>]) -> AppResult<Vec<BrokerPosit
         let i = head.iter().position(|h| h == name).ok_or_else(|| AppError::bad_request("This is not a DEGIRO or BUX file"))?;
         columns.insert(name, i);
     }
-    let mut order: Vec<usize> = (0..rows.len()).collect();
     let time = |i: usize| rows[i].first().map(String::as_str).unwrap_or("");
-    if rows.len() > 1 && time(0) > time(rows.len() - 1) {
-        order.reverse(); // newest first; keeps rows with the same time in the right order
-    }
-    order.sort_by_key(|i| time(*i));
-
     let mut held: BTreeMap<String, Held> = BTreeMap::new();
     // A split takes shares out and puts others back the same day: what was paid moves along.
     let mut moved: HashMap<String, (String, Option<f64>)> = HashMap::new();
-    for i in order {
+    for i in bux_order(rows) {
         let cell = |name: &str| rows[i].get(columns[name]).map(String::as_str).unwrap_or("");
         let (kind, transfer) = (cell("Transaction Type"), cell("Transfer Type"));
         let trade = cell("Transaction Category") == "trades";
