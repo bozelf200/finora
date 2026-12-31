@@ -402,6 +402,7 @@ async fn update_network_settings(
 async fn get_pairing_qr(
     State(state): State<Arc<AppState>>,
     headers: axum::http::HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
 ) -> AppResult<Json<Value>> {
     let conn = state.auth_conn()?;
     let auth_configured = user_count(&conn) > 0;
@@ -421,6 +422,23 @@ async fn get_pairing_qr(
         }
         Err(_) => (String::new(), state.keyring.key_fingerprint.clone()),
     };
+    let want_restore = !state.is_lan_listener && q.get("restore").map(|v| v == "1").unwrap_or(false);
+    let vault_is_empty = if want_restore {
+        state
+            .conn()
+            .ok()
+            .and_then(|vc| {
+                vc.query_row("SELECT COUNT(*) FROM transactions WHERE deleted_at IS NULL", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .ok()
+            })
+            .unwrap_or(0)
+            == 0
+    } else {
+        false
+    };
+    let restore_mode = want_restore && vault_is_empty;
     let qr_payload = if lan.lan_running && lan.tls_enabled && !lan.tls_cert_fingerprint.is_empty() {
         let mut obj = json!({
             "app": "finora",
@@ -432,6 +450,9 @@ async fn get_pairing_qr(
         });
         if !active_username.is_empty() {
             obj["username"] = json!(active_username);
+        }
+        if restore_mode {
+            obj["restore_mode"] = json!(true);
         }
         obj.to_string()
     } else {
@@ -448,6 +469,7 @@ async fn get_pairing_qr(
         "key_fingerprint": state.keyring.key_fingerprint,
         "username": active_username,
         "vault_fp": active_vault_fp,
+        "restore_mode": restore_mode,
         "remote_exposed": remote_exposed,
         "lan_running": lan.lan_running,
         "auth_configured": auth_configured,

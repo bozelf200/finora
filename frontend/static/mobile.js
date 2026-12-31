@@ -6,7 +6,7 @@
  * Wealth (flattened net worth stacked area + investment trends + accounts + collapsible loans),
  * Me (Live Connections sync + Pairing QR/Wi-Fi + Tools/Ledger/Budgets/Recurring + Settings).
  */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.66";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t } from "./i18n.js?v=2.26.67";
 
 const CACHE_KEYS = ["dashboard", "analytics", "wealth", "investments", "receivables", "integrations", "settings", "txmeta"];
 
@@ -1888,7 +1888,7 @@ function openConflictSheet(conflictId) {
   });
 }
 
-function openDesktopLoginSheet(base, expectedPin, errMsg = "") {
+function openDesktopLoginSheet(base, expectedPin, errMsg = "", onAfterLogin = null) {
   openMobileSheet(t("mob.login_title"),
     `<p style="margin:0;font-size:13.5px;color:var(--m-ink-2)">${esc(t("mob.login_sub"))}</p>
      ${errMsg ? `<div class="m-note-banner warn">${esc(errMsg)}</div>` : ""}
@@ -1906,18 +1906,62 @@ function openDesktopLoginSheet(base, expectedPin, errMsg = "") {
           const r = ch
             ? await pinnedFetch("POST", `${base}/api/auth/login/mfa`, { expectedCertFp: expectedPin, body: { challenge_token: ch, code: f.code.value.trim(), device_label: "Android app" } })
             : await pinnedFetch("POST", `${base}/api/auth/login`, { expectedCertFp: expectedPin, body: { username: f.username.value.trim(), password: f.password.value, device_label: "Android app" } });
-          if (!r.ok) return openDesktopLoginSheet(base, expectedPin, r.json?.error || `HTTP ${r.status}`);
+          if (!r.ok) return openDesktopLoginSheet(base, expectedPin, r.json?.error || `HTTP ${r.status}`, onAfterLogin);
           if (r.json?.mfa_required && r.json?.challenge_token) { ch = r.json.challenge_token; document.getElementById("m-mfa-wrap").hidden = false; f.code.focus(); return; }
           const loggedUser = String(r.json?.username || f.username.value || "").trim();
           const boundUser = String(mState.summary.paired_username || "").trim();
           if (boundUser && loggedUser && boundUser.toLowerCase() !== loggedUser.toLowerCase()) {
-            return openDesktopLoginSheet(base, expectedPin, t("mob.account_mismatch", { bound: boundUser, got: loggedUser }));
+            return openDesktopLoginSheet(base, expectedPin, t("mob.account_mismatch", { bound: boundUser, got: loggedUser }), onAfterLogin);
           }
           if (r.json?.session_token) await invoke("mobile_set_config", { key: "paired_session_token", value: r.json.session_token });
           if (!boundUser && loggedUser) await invoke("mobile_set_config", { key: "paired_username", value: loggedUser });
           closeMobileSheet();
-          await runDesktopSync();
-        } catch (err) { openDesktopLoginSheet(base, expectedPin, err?.message || String(err)); }
+          if (typeof onAfterLogin === "function") await onAfterLogin(r.json?.session_token || "");
+          else await runDesktopSync();
+        } catch (err) { openDesktopLoginSheet(base, expectedPin, err?.message || String(err), onAfterLogin); }
+      };
+    }
+  );
+}
+
+async function pushAllLocalToNewDesktop(p, sessionTokenOverride = "") {
+  const token = await invoke("mobile_get_config", { key: "paired_token" });
+  const sessionToken = sessionTokenOverride || await invoke("mobile_get_config", { key: "paired_session_token" });
+  const allTxs = await invoke("mobile_list_txs").catch(() => []);
+  const res = await pinnedFetch("POST", `${p.url}/api/sync/push`, {
+    token,
+    sessionToken,
+    expectedCertFp: p.certFp,
+    body: { device_id: mState.summary.device_id, device_name: "Mobile Restore", transactions: Array.isArray(allTxs) ? allTxs : [] },
+  });
+  if (res.status === 401) {
+    openDesktopLoginSheet(p.url, p.certFp, "", tok => pushAllLocalToNewDesktop(p, tok));
+    return;
+  }
+  if (!res.ok) throw new Error(res.json?.error || `Restore failed (HTTP ${res.status})`);
+  let host = p.url; try { host = new URL(p.url).host; } catch {}
+  await invoke("mobile_set_config", { key: "paired_url", value: p.url });
+  await invoke("mobile_set_config", { key: "paired_cert_fp", value: p.certFp });
+  if (p.username) await invoke("mobile_set_config", { key: "paired_username", value: p.username });
+  if (p.vaultFp) await invoke("mobile_set_config", { key: "paired_vault_fp", value: p.vaultFp });
+  await invoke("mobile_set_config", { key: "paired_host", value: host });
+  await invoke("mobile_set_cursor", { cursor: "" });
+  await refreshMobileData(); renderMobileApp();
+  mToast(t("mob.restore_done", { n: Array.isArray(allTxs) ? allTxs.length : 0 }));
+  await runDesktopSync();
+}
+
+function openRestoreToDesktopSheet(p) {
+  let host = p.url; try { host = new URL(p.url).host; } catch {}
+  const n = Number(mState.summary.total_transactions || 0);
+  openMobileSheet(t("mob.restore_title"),
+    `<p style="margin:0;font-size:13.5px;line-height:1.5">${esc(t("mob.restore_desc", { user: p.username || "Finora", host, n }))}</p>
+     <div class="m-note-banner warn">${esc(t("mob.restore_note"))}</div>`,
+    `<button type="button" class="m-btn primary" id="m-restore-confirm-btn">${esc(t("mob.restore_confirm"))}</button>`,
+    () => {
+      document.getElementById("m-restore-confirm-btn").onclick = async () => {
+        closeMobileSheet();
+        try { await pushAllLocalToNewDesktop(p); } catch (err) { mToast(err?.message || String(err)); }
       };
     }
   );
@@ -1937,12 +1981,13 @@ function parsePairingQrPayload(raw) {
           token: String(o.token || "").trim(),
           username: String(o.username || "").trim(),
           vaultFp: String(o.vault_fp || "").trim(),
+          restoreMode: Boolean(o.restore_mode),
         };
       }
     } catch {}
     return null;
   }
-  return (txt.startsWith("http://") || txt.startsWith("https://")) ? { url: txt.replace(/\/+$/, ""), certFp: "", token: "", username: "", vaultFp: "" } : null;
+  return (txt.startsWith("http://") || txt.startsWith("https://")) ? { url: txt.replace(/\/+$/, ""), certFp: "", token: "", username: "", vaultFp: "", restoreMode: false } : null;
 }
 
 async function applyPairingFromQr(raw) {
@@ -1954,6 +1999,12 @@ async function applyPairingFromQr(raw) {
     stopQrScanner(); closeMobileSheet();
     mToast(t("mob.account_mismatch", { bound: boundUser, got: p.username }));
     return false;
+  }
+  // Explicit restore onto a brand-new empty desktop vault (same user) prompts before re-binding.
+  if (p.restoreMode) {
+    stopQrScanner(); closeMobileSheet();
+    openRestoreToDesktopSheet(p);
+    return true;
   }
   if (boundVfp && p.vaultFp && boundVfp.toLowerCase() !== p.vaultFp.toLowerCase()) {
     stopQrScanner(); closeMobileSheet();

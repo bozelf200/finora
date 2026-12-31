@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.66";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.66";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.67";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.67";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -959,6 +959,62 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           <span>KEK mode: ${esc(kekMode)}</span>
         </div>
       </div>`;
+  } else if (mode === "restore-fosbak") {
+    stepHtml = `
+      <div class="auth-step-slide onb-step-enter" data-no-i18n>
+        <h1 class="auth-title">${esc(t("rec.fosbak_title"))}</h1>
+        <p class="auth-sub">${esc(t("rec.fosbak_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <form id="rec-fosbak-form" class="stack" style="gap:11px">
+          ${!state.authStatus?.authenticated ? `
+            <label class="auth-field">Username<input name="username" autocomplete="username" minlength="2" required></label>
+            <label class="auth-field">Password (min 8 chars)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+          ` : ""}
+          <label class="onb-file-drop" for="rec-fosbak-file">
+            <strong>${esc(t("rec.fosbak_pick"))}</strong>
+            ${extra.bakName ? `<div class="onb-file-pill">✓ ${esc(extra.bakName)}</div>` : `<span>.fosbak / .json</span>`}
+            <input id="rec-fosbak-file" type="file" accept=".fosbak,.json" hidden>
+          </label>
+          <label class="auth-field">${esc(t("rec.fosbak_secret"))}
+            <textarea name="secret" rows="2" placeholder="finora-bak-... / passphrase" required style="font-family:monospace;font-size:11.5px"></textarea>
+          </label>
+          <button class="ctl primary auth-submit" type="submit" id="rec-fosbak-btn">${esc(t("rec.fosbak_btn"))}</button>
+        </form>
+        <div class="auth-footer-links">
+          <button class="text-link" type="button" id="rec-back-setup">${esc(t("onb.back"))}</button>
+          <span>AES-256-GCM · X25519</span>
+        </div>
+      </div>`;
+  } else if (mode === "restore-phone") {
+    const qr = extra.qr || null;
+    stepHtml = `
+      <div class="auth-step-slide onb-step-enter" data-no-i18n>
+        <h1 class="auth-title">${esc(t("rec.phone_title"))}</h1>
+        <p class="auth-sub">${esc(t("rec.phone_sub"))}</p>
+        ${errMsg ? `<div class="banner warn">${esc(errMsg)}</div>` : ""}
+        <div class="banner warn" style="margin-bottom:12px;font-size:12px">${esc(t("rec.phone_note"))}</div>
+        ${qr ? `
+          <div class="qr-box" style="margin:0 auto 10px">${qr.qr_svg}</div>
+          <div class="tx-sub" style="text-align:center;margin-bottom:8px"><code>${esc(qr.url)}</code></div>
+          <div class="banner" style="text-align:center;font-size:12px" id="rec-phone-wait">${esc(t("rec.phone_waiting"))}</div>
+          <div class="auth-footer-links" style="margin-top:12px">
+            <button class="text-link" type="button" id="rec-phone-cancel">${esc(t("onb.back"))}</button>
+            <span>${esc(qr.username || state.authStatus?.username || "")}</span>
+          </div>
+        ` : `
+          <form id="rec-phone-form" class="stack" style="gap:11px">
+            ${!state.authStatus?.authenticated ? `
+              <label class="auth-field">Username<input name="username" autocomplete="username" minlength="2" required></label>
+              <label class="auth-field">Password (min 8 chars)<input name="password" type="password" autocomplete="new-password" minlength="8" required></label>
+            ` : ""}
+            <button class="ctl primary auth-submit" type="submit" id="rec-phone-btn">${esc(t("rec.phone_start"))}</button>
+          </form>
+          <div class="auth-footer-links">
+            <button class="text-link" type="button" id="rec-back-setup">${esc(t("onb.back"))}</button>
+            <span>TLS SHA-256 Pin</span>
+          </div>
+        `}
+      </div>`;
   } else if (isSetup) {
     const isNewAdditional = Boolean(state.authStatus?.auth_configured);
     stepHtml = `
@@ -987,8 +1043,8 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
           </details>
           <button class="ctl primary auth-submit" type="submit">Create account &amp; continue</button>
         </form>
-        <div class="auth-footer-links">
-          ${isNewAdditional ? `<button class="text-link" type="button" id="setup-back-login-btn">← Back to sign in</button>` : `<button class="text-link" type="button" id="have-server-btn">Already have a server? →</button>`}
+        <div class="auth-footer-links" style="flex-wrap:wrap;gap:8px 12px">
+          ${isNewAdditional ? `<button class="text-link" type="button" id="setup-back-login-btn">← Back to sign in</button>` : `<button class="text-link" type="button" id="have-server-btn">Already have a server? →</button><button class="text-link" type="button" id="goto-rec-fosbak" data-no-i18n>${esc(t("rec.fosbak_link"))}</button><button class="text-link" type="button" id="goto-rec-phone" data-no-i18n>${esc(t("rec.phone_link"))}</button>`}
           <span>Argon2id · AES-256-GCM</span>
         </div>
       </div>`;
@@ -1030,6 +1086,108 @@ function renderAuthExperience(mode = "login", errMsg = "", extra = {}) {
 
 function bindAuthPaneEvents(scope, mode, extra) {
   {
+
+    const gotoRecFosbak = document.getElementById("goto-rec-fosbak");
+    if (gotoRecFosbak) gotoRecFosbak.onclick = () => renderAuthExperience("restore-fosbak", "");
+    const gotoRecPhone = document.getElementById("goto-rec-phone");
+    if (gotoRecPhone) gotoRecPhone.onclick = () => renderAuthExperience("restore-phone", "");
+    const recBack = document.getElementById("rec-back-setup");
+    if (recBack) recBack.onclick = () => { if (window._finoraRecPoll) { clearInterval(window._finoraRecPoll); window._finoraRecPoll = null; } renderAuthExperience("setup", ""); };
+    const recPhoneCancel = document.getElementById("rec-phone-cancel");
+    if (recPhoneCancel) recPhoneCancel.onclick = () => { if (window._finoraRecPoll) { clearInterval(window._finoraRecPoll); window._finoraRecPoll = null; } renderAuthExperience("restore-phone", ""); };
+
+    const recBakFile = document.getElementById("rec-fosbak-file");
+    if (recBakFile) recBakFile.onchange = async e => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      try {
+        const text = await f.text();
+        const env = JSON.parse(text);
+        window._finoraPendingBakEnv = env;
+        const secretKeep = document.querySelector("#rec-fosbak-form [name=secret]")?.value || "";
+        const userKeep = document.querySelector("#rec-fosbak-form [name=username]")?.value || "";
+        renderAuthExperience("restore-fosbak", "", { bakName: f.name });
+        const sEl = document.querySelector("#rec-fosbak-form [name=secret]"); if (sEl) sEl.value = secretKeep;
+        const uEl = document.querySelector("#rec-fosbak-form [name=username]"); if (uEl) uEl.value = userKeep;
+      } catch (er) {
+        renderAuthExperience("restore-fosbak", er.message || "Invalid .fosbak file");
+      }
+    };
+    const recBakForm = document.getElementById("rec-fosbak-form");
+    if (recBakForm) recBakForm.onsubmit = async e => {
+      e.preventDefault();
+      const env = window._finoraPendingBakEnv;
+      if (!env) return renderAuthExperience("restore-fosbak", "Please select a .fosbak file first", { bakName: extra.bakName });
+      const btn = document.getElementById("rec-fosbak-btn");
+      if (btn) { btn.disabled = true; btn.textContent = "Restoring…"; }
+      try {
+        if (!state.authStatus?.authenticated) {
+          const setupRes = await api("/api/auth/setup", {
+            method: "POST",
+            body: JSON.stringify({
+              username: e.target.username.value.trim(),
+              password: e.target.password.value,
+              kek_mode: "password",
+              device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+            }),
+          });
+          setSessionToken(setupRes.session_token);
+          state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: setupRes.username, vault_locked: false, kek_mode: "password" };
+        }
+        const secret = e.target.secret.value.trim();
+        const isV2 = Number(env.version || 1) >= 2 || env.mode === "public_key";
+        const creds = isV2 ? { private_key: secret } : { passphrase: secret };
+        const v = await api("/api/backups/verify", { method: "POST", body: JSON.stringify({ envelope: env, ...creds }) });
+        await api("/api/backups/restore", { method: "POST", body: JSON.stringify({ envelope: env, ...creds, confirm: "RESTORE" }) });
+        window._finoraPendingBakEnv = null;
+        showWorkspaceShell();
+        toast(t("rec.fosbak_ok", { n: v.transaction_count || 0 }));
+        await loadAll();
+      } catch (er) {
+        renderAuthExperience("restore-fosbak", er.message || "Restore failed", { bakName: extra.bakName });
+      }
+    };
+
+    const recPhoneForm = document.getElementById("rec-phone-form");
+    if (recPhoneForm) recPhoneForm.onsubmit = async e => {
+      e.preventDefault();
+      const btn = document.getElementById("rec-phone-btn");
+      if (btn) { btn.disabled = true; btn.textContent = "Starting…"; }
+      try {
+        if (!state.authStatus?.authenticated) {
+          const setupRes = await api("/api/auth/setup", {
+            method: "POST",
+            body: JSON.stringify({
+              username: e.target.username.value.trim(),
+              password: e.target.password.value,
+              kek_mode: "password",
+              device_label: IS_MAC_APP ? "macOS app" : (IS_TAURI ? "Android app" : "web"),
+            }),
+          });
+          setSessionToken(setupRes.session_token);
+          state.authStatus = { ...state.authStatus, auth_configured: true, authenticated: true, username: setupRes.username, vault_locked: false, kek_mode: "password" };
+        }
+        await api("/api/network/settings", { method: "PUT", body: JSON.stringify({ lan_enabled: true, port: 17421, tls_enabled: true }) });
+        const qr = await api("/api/sync/pairing-qr?restore=1");
+        renderAuthExperience("restore-phone", "", { qr });
+        if (window._finoraRecPoll) clearInterval(window._finoraRecPoll);
+        window._finoraRecPoll = setInterval(async () => {
+          try {
+            const st = await api("/api/sync/status");
+            const txCnt = Number(st?.transaction_count || 0);
+            if (txCnt > 0) {
+              clearInterval(window._finoraRecPoll);
+              window._finoraRecPoll = null;
+              showWorkspaceShell();
+              toast(t("rec.phone_ok", { n: txCnt }));
+              await loadAll();
+            }
+          } catch {}
+        }, 2500);
+      } catch (er) {
+        renderAuthExperience("restore-phone", er.message || "Failed starting phone restore");
+      }
+    };
 
     const pwInp = document.getElementById("onb-pw");
     const pwMeter = document.getElementById("onb-pw-meter");
