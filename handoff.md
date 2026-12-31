@@ -34,3 +34,5 @@ FIN-025 自动导入券商现金（分支 feature/finora-broker-cash，基于 f6
 验证：先红后绿，前端 53 项、Rust 41 项通过（基线 49 与 41，Rust 为扩充已有测试），桌面壳 cargo check 通过；在加密的临时账本里用本机假接口走通连接、文件导入、现金读取失败，并看了中文、荷兰语和窄屏。未用真实密钥或真实导出文件测试，手机 App 未实机检查。
 注意：以前手动添加过券商现金的，自动导入后会重复计算，需要把手动那条改为 0。
 开放项：FIN-002，FIN-009 至 FIN-016，FIN-023，FIN-024。下一步：用户同意后合并、打包并替换。
+用户同意后已替换券商现金版：快进合入 feature/finora-ux-batch1（7078ed3），make test（前端 53、Rust 41）与 make mac-app 通过，Finora.app 已换成新版并启动，verify-finora.sh 通过，旧版在废纸篓。未用真实券商账户测试。
+用户要求推送并建立 PR（先审阅再合并），尚未推送：当前 GitHub 账号对 bozelf200/finora 只有读取权限，等用户决定用 fork 还是申请写入权限。origin/main 已新增 16 个提交（至 6eb3df4），与本地有 5 个文件冲突：integrations.rs、routes.rs、app.js、index.html、mobile.js；对方也改了 eToro 自动同步和 MCP 权限。提 PR 前须在单独分支合并并重跑测试，提交邮箱改用 GitHub 匿名邮箱，界面改动须附截图（见 origin/main 的 CONTRIBUTING.md）。
