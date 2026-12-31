@@ -31,6 +31,10 @@
 - **Direct connectors (verified live before saving):**
   - **Enable Banking** — **3-step guided bank-linking wizard** (31 EU/EEA countries → searchable bank → details), **native in-app authorization window** with auto-capture & inline success/error feedback, RS256 OAuth, per-account **Pause/Resume sync**, 0-account warning, and already-configured provider cards disabled.
   - **eToro** — read-only USD→EUR portfolio sync with live credential verification.
+  - **Trading 212** — read-only portfolio sync for Invest and Stocks ISA accounts.
+  - **OKX** — read-only sync of trading, funding and earn balances for European accounts.
+  - **Bitvavo** — read-only sync of balances, valued in euros.
+  - **DEGIRO and BUX** — holdings from their CSV export (neither offers an official API).
   - **Idempotent CSV import** — built-in format guide + downloadable sample CSV + preview + SHA-256 deduplication.
 - **Local MCP Server (opt-in):** connect Claude Desktop, Cursor, or your own AI tools privately via `127.0.0.1:17422/mcp` (**OFF by default**) with **per-tool toggle switches** (9 core read-only tools always on when enabled; 8 optional read/write/external-asset tools individually toggled).
 - **Native macOS desktop UX:** embedded Rust backend (`127.0.0.1:17420`), overlay titlebar, keyboard shortcuts (`⌘1–⌘5`, `⌘N`, `⌘R`, `⌘L`), Light/Dark mode, global **Hide Amounts** privacy toggle, server-enforced idle auto-lock, and **native Touch ID + Keychain unlock**.

@@ -24,6 +24,8 @@ pub const FINANCIAL_TABLES: &[&str] = &[
     "external_assets",
     "savings_goal_entries",
     "savings_goals",
+    "salary_plan",
+    "fixed_costs",
     "pending_bank_accounts",
     "account_external_links",
     "integration_settings",
@@ -767,6 +769,7 @@ pub fn initialize_conn(conn: &Connection) -> AppResult<()> {
         [],
     );
     crate::sync::backfill_sync_metadata(&conn)?;
+    conn.execute_batch(crate::salary_plan::SCHEMA)?;
 
     // Seed clean user settings
     conn.execute(

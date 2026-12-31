@@ -521,7 +521,7 @@ pub fn apply_sync_push(conn: &Connection, req: &SyncPushRequest) -> AppResult<Sy
         let account_id = if raw.account_id.trim().is_empty() {
             // Fallback to first active account if omitted
             conn.query_row(
-                "SELECT id FROM accounts WHERE is_active = 1 ORDER BY created_at ASC LIMIT 1",
+                "SELECT id FROM accounts WHERE is_active = 1 AND account_type != 'broker_cash' ORDER BY created_at ASC LIMIT 1",
                 [],
                 |r| r.get::<_, String>(0),
             )

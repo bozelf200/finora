@@ -1,6 +1,10 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.68";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.68";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText, startAutoTranslate, translateError, countryName, tr } from "./i18n.js?v=2.26.69";
+import { stageTool, isToolOn, changedTools, enabledToolsForSave, centerTab } from "./mcp-settings.js?v=2.26.69";
+import { allocationRowsHtml, bindSalaryPlan, salaryPlanHtml } from "./salary-plan.js?v=2.26.69";
+import { bindFixedCosts, fixedCostsHtml } from "./fixed-costs.js?v=2.26.69";
+import { bindCash, cashHtml } from "./cash.js?v=2.26.69";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.69";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -43,6 +47,20 @@ function setEbRedirectUrl(url) {
   else localStorage.removeItem("finora_eb_redirect_url");
 }
 const BRAND_MARK_HTML = `<span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 64 64" fill="none"><rect width="64" height="64" rx="16" fill="#f2ece1"/><path d="M24.2 21.8 L39.8 21.8 L45.6 31.2 L18.4 31.2 Z" stroke="#98774f" stroke-width="3.8" stroke-linejoin="round" stroke-linecap="round"/><path d="M19.8 38.2 L44.2 38.2" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/><path d="M23.5 44.8 L40.5 44.8" stroke="#98774f" stroke-width="3.8" stroke-linecap="round"/></svg></span>`;
+
+// Brokers connected with an API key pair, read-only.
+const BROKERS = {
+  etoro: { name: "eToro", title: "eToro Portfolio", card: "eToro portfolio (read-only)", keyLabel: "Public API key", secretLabel: "User key", sub: "Sync stock, ETF, and crypto holdings" },
+  trading212: { name: "Trading 212", title: "Trading 212 Portfolio", card: "Trading 212 portfolio (read-only)", keyLabel: "API key", secretLabel: "API Secret Key", sub: "Sync stock and ETF holdings" },
+  okx: { name: "OKX", title: "OKX Portfolio", card: "OKX portfolio (read-only)", keyLabel: "API key", secretLabel: "Secret key", passphrase: true, noDemo: true, sub: "Sync crypto holdings" },
+  bitvavo: { name: "Bitvavo", title: "Bitvavo Portfolio", card: "Bitvavo portfolio (read-only)", keyLabel: "API key", secretLabel: "API secret", noDemo: true, sub: "Sync crypto holdings" },
+};
+// Brokers without an official API: holdings come from an exported file.
+const CSV_BROKERS = ["DEGIRO", "BUX"];
+// What an import did with the uninvested money: `cash` is null when it could not be read.
+const cashLine = ({ cash }, provider) => cash
+  ? t("et.cash", { amount: cash.map(c => fmt(c.amount, false, c.currency)).join(" + ") || fmt(0) })
+  : t(provider === "trading212" ? "et.no_cash_trading212" : "et.no_cash");
 
 function localIsoToday() {
   const d = new Date();
@@ -130,7 +148,7 @@ const state = {
   reimbursementPurchases: [],
   ebBackfillDate: "",
   syncingAll: false,
-  integrations: { enable_banking: {}, etoro: {}, recent_syncs: [], settings: {} },
+  integrations: { enable_banking: {}, etoro: {}, trading212: {}, recent_syncs: [], settings: {} },
   aspsps: [],
   backupStatus: null,
   networkStatus: null,
@@ -147,11 +165,12 @@ const state = {
   csvFilename: "",
   lastBackupEnvelope: null,
   patternPreviewCount: null,
+  mcpDraft: {},
 };
 
 const WORKSPACE_TABS = {
   activity: [["transactions", "Transactions"], ["analytics", "Charts"], ["review", "Needs review"]],
-  plan: [["budget", "Budget"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
+  plan: [["budget", "Budget"], ["salary", "Salary split"], ["cash", "Cash"], ["subscriptions", "Recurring"], ["travel", "Trips & events"], ["goals", "Savings goals"]],
   wealth: [["wealth", "Overview"], ["holdings", "Holdings"], ["wealthAccounts", "Accounts, Debt & FX"], ["receivables", "Loans"], ["taxStatements", "Tax & Statements"]],
   settings: [
     ["general", "General"],
@@ -171,6 +190,8 @@ const PAGE_META = {
   budget: ["Plan", "Category limits and fixed recurring floor"],
   subscriptions: ["Plan", "Recurring items detected statistically by percentage tolerance"],
   travel: ["Plan", "Isolate trip spending (pre-trip bookings supported)"],
+  salary: ["Plan", "Salary split & emergency fund — how much to move to each account"],
+  cash: ["Plan", "Cash income, spending, withdrawals and deposits"],
   goals: ["Plan", "Savings goals & sinking funds — set money aside for future plans"],
   wealth: ["Wealth", "Multi-asset stacked trend with liabilities below €0"],
   investments: ["Investments", "Daily investment trends across native holdings and external AI positions"],
@@ -179,7 +200,7 @@ const PAGE_META = {
   receivables: ["Wealth", "Money lent to others — tracked separately outside gross assets & net worth"],
   taxStatements: ["Wealth", "FIFO realized gains, dividends, withholding tax & year-end snapshot"],
   general: ["Settings", "Currency, monthly cycle, and everyday preferences"],
-  accounts: ["Settings", "Connect banks, brokers, or import CSV statements"],
+  accounts: ["Accounts & connections", "Connect banks, brokers, or import CSV statements"],
   categorySettings: ["Settings", "Organize categories and automatic labeling rules"],
   mcpSettings: ["Settings", "Local MCP server for external AI tools"],
   devices: ["Settings", "Connect your phone or tablet to sync with this computer"],
@@ -211,9 +232,10 @@ const CAPABILITIES = [
 
 function workspaceOf(p) {
   if (["transactions", "analytics", "review"].includes(p)) return "activity";
-  if (["budget", "subscriptions", "travel", "goals"].includes(p)) return "plan";
+  if (["budget", "salary", "cash", "subscriptions", "travel", "goals"].includes(p)) return "plan";
   if (["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"].includes(p)) return "wealth";
   if (p === "investments" && window.innerWidth <= 640) return "wealth";
+  if (p === "accounts" && window.innerWidth > 640) return null; // own main-menu item; phones keep it under Settings
   if (["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"].includes(p)) return "settings";
   return null;
 }
@@ -341,14 +363,14 @@ async function api(url, opts = {}) {
       if (data.username) state.authStatus.username = data.username;
       showLockScreen("Locked");
     }
-    const err = new Error(data.error || "Sign in required");
+    const err = new Error(data.error ? translateError(data.error) : "Sign in required");
     err.status = 401;
     err.screenLocked = Boolean(data.screen_locked);
     err.vaultLocked = Boolean(data.vault_locked);
     err.kekMode = data.kek_mode || "managed";
     throw err;
   }
-  if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+  if (!res.ok) throw new Error(data.error ? translateError(data.error) : `Request failed (${res.status})`);
   return data;
 }
 
@@ -539,7 +561,7 @@ function downloadRecoveryKeyTxt(rk, username, fp) {
     ``,
     `If you lose BOTH your login password and this Recovery Key,`,
     `your SQLCipher AES-256 encrypted vault cannot be recovered.`,
-  ].join("\n");
+  ].map(tr).join("\n");
   const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
@@ -560,7 +582,7 @@ function downloadRecoveryCodesTxt(codes, username) {
     ``,
     ...codes.map((c, i) => `${i + 1}. ${c}`),
     ``,
-  ].join("\n");
+  ].map(tr).join("\n");
   const blob = new Blob([body], { type: "text/plain;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -1489,11 +1511,11 @@ function bindAuthPaneEvents(scope, mode, extra) {
       let unlisten = null;
       const cleanup = () => { if (typeof unlisten === "function") { try { unlisten(); } catch {} unlisten = null; } };
       const countries = [
-        ["NL", "Netherlands / 荷兰"], ["BE", "Belgium / 比利时"], ["DE", "Germany / 德国"], ["FR", "France / 法国"],
-        ["ES", "Spain / 西班牙"], ["IT", "Italy / 意大利"], ["AT", "Austria / 奥地利"], ["IE", "Ireland / 爱尔兰"],
-        ["PT", "Portugal / 葡萄牙"], ["PL", "Poland / 波兰"], ["LU", "Luxembourg / 卢森堡"], ["SE", "Sweden / 瑞典"],
-        ["NO", "Norway / 挪威"], ["DK", "Denmark / 丹麦"], ["FI", "Finland / 芬兰"], ["GB", "United Kingdom / 英国"],
-        ["CZ", "Czechia / 捷克"], ["SK", "Slovakia / 斯洛伐克"], ["HU", "Hungary / 匈牙利"], ["RO", "Romania / 罗马尼亚"],
+        ["NL", countryName("NL")], ["BE", countryName("BE")], ["DE", countryName("DE")], ["FR", countryName("FR")],
+        ["ES", countryName("ES")], ["IT", countryName("IT")], ["AT", countryName("AT")], ["IE", countryName("IE")],
+        ["PT", countryName("PT")], ["PL", countryName("PL")], ["LU", countryName("LU")], ["SE", countryName("SE")],
+        ["NO", countryName("NO")], ["DK", countryName("DK")], ["FI", countryName("FI")], ["GB", countryName("GB")],
+        ["CZ", countryName("CZ")], ["SK", countryName("SK")], ["HU", countryName("HU")], ["RO", countryName("RO")],
       ];
       const renderModal = () => {
         let html = "";
@@ -1904,7 +1926,7 @@ async function loadAll() {
 
     const [
       health, security, dashboard, txData, analytics, categories, rules, transferRules,
-      transfers, refunds, events, goalsData, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
+      transfers, refunds, events, goalsData, salaryPlan, cash, fixedCosts, receivablesData, wealth, investmentsData, tax, mcpStatus, externalAssetsData, settings,
       credentials, accountsList, backupStatus, networkStatus, syncStatus, syncConflictsResp, accessLog, integrations, pendingBankAccounts,
     ] = await Promise.all([
       api("/api/health"),
@@ -1919,6 +1941,9 @@ async function loadAll() {
       api("/api/refunds/candidates"),
       api("/api/events"),
       api("/api/goals").catch(() => ({ goals: [], summary: { total_saved: 0, total_target: 0, monthly_pace_total: 0, goal_count: 0 } })),
+      api("/api/salary-plan").catch(() => null),
+      api("/api/cash").catch(() => null),
+      api("/api/fixed-costs").catch(() => null),
       api("/api/receivables").catch(() => ({ receivables: [], by_person: [], summary: { open_total: 0, repaid_total: 0, open_count: 0, repaid_count: 0, people_count: 0 } })),
       api("/api/wealth"),
       api(`/api/investments/trends?range=${encodeURIComponent(state.invRange || "1m")}`).catch(() => null),
@@ -1939,7 +1964,7 @@ async function loadAll() {
 
     Object.assign(state, {
       health, security, dashboard, txData, analytics, categories, rules, transferRules: Array.isArray(transferRules) ? transferRules : [],
-      transfers, refunds, events, goalsData, receivablesData, wealth, investmentsData, tax, settings,
+      transfers, refunds, events, goalsData, salaryPlan, cash, fixedCosts, receivablesData, wealth, investmentsData, tax, settings,
       externalAssetsData: externalAssetsData || { count: 0, account_count: 0, accounts: [], items: [] },
       credentials, accountsList, backupStatus, networkStatus, syncStatus,
       syncConflicts: syncConflictsResp?.conflicts || [],
@@ -2174,11 +2199,10 @@ function computeTodos() {
   }
 
   const eb = state.integrations?.enable_banking || {};
-  const et = state.integrations?.etoro || {};
   const connDone = Boolean(
     eb.configured
     || (eb.active_sessions || 0) > 0
-    || et.configured
+    || Object.keys(BROKERS).some(id => state.integrations?.[id]?.configured)
     || (s.transaction_count || 0) > 0
     || (state.accountsList?.length || 0) > 0
     || (state.dashboard?.accounts?.length || 0) > 0
@@ -2188,7 +2212,7 @@ function computeTodos() {
   const backupDone = Boolean(state.backupStatus?.backup_public_key);
   const setupItems = [
     { done: prefsDone, title: "Confirm currency & payday", sub: `${state.settings?.base_currency || "EUR"} · cycle day ${state.settings?.month_start_day || 1}`, nav: "general", cta: "Open" },
-    { done: connDone, title: "Connect a bank or add transactions", sub: eb.configured ? "Enable Banking connected" : "Link Enable Banking, eToro, or add manually", nav: "accounts", cta: "Connect" },
+    { done: connDone, title: "Connect a bank or add transactions", sub: eb.configured ? "Enable Banking connected" : "Link Enable Banking, a broker, or add manually", nav: "accounts", cta: "Connect" },
     { done: mfaDone, title: "Turn on 2-step login (2FA)", sub: "Adds a 6-digit phone authenticator check", nav: "settings", cta: "Set up" },
     { done: backupDone, title: "Save a backup recovery key", sub: "Protect against losing this computer", nav: "settings", cta: "Create" },
   ];
@@ -2360,15 +2384,17 @@ function renderChrome() {
     budget: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M8 14h5"/></svg>`,
     wealth: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l5-5 4 4 7-7"/><path d="M16 8h4v4"/></svg>`,
     investments: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 18v-5M10 18V8M15 18v-7M20 18V5"/></svg>`,
+    accounts: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5 12 4l9 5.5M4.5 20h15M6 10v7M10 10v7M14 10v7M18 10v7"/></svg>`,
     general: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   };
   const navItems = [
     { id: "dashboard", match: ["dashboard"], label: t("nav.overview") },
     { id: "transactions", match: ["transactions", "analytics", "review"], label: t("nav.activity"), badge: uncat || "" },
-    { id: "budget", match: ["budget", "subscriptions", "travel", "goals"], label: t("nav.plan") },
+    { id: "budget", match: ["budget", "salary", "cash", "subscriptions", "travel", "goals"], label: t("nav.plan") },
     { id: "wealth", match: ["wealth", "holdings", "wealthAccounts", "receivables", "taxStatements"], label: t("nav.wealth") },
     { id: "investments", match: ["investments"], label: t("nav.investments") },
-    { id: "general", match: ["general", "accounts", "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
+    { id: "accounts", match: ["accounts"], label: t("nav.accounts"), badge: (state.pendingBankAccounts?.pending || []).length || "" },
+    { id: "general", match: ["general", ...(window.innerWidth <= 640 ? ["accounts"] : []), "categorySettings", "mcpSettings", "devices", "settings"], label: t("nav.settings") },
   ];
 
   const todos = computeTodos();
@@ -2435,7 +2461,7 @@ function renderChrome() {
   `;
 
   const [h1Raw, sub] = PAGE_META[state.page];
-  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Investments: "nav.investments", Settings: "nav.settings" };
+  const h1Map = { Overview: "nav.overview", Activity: "nav.activity", Plan: "nav.plan", Wealth: "nav.wealth", Investments: "nav.investments", Settings: "nav.settings", "Accounts & connections": "nav.accounts" };
   const h1 = h1Map[h1Raw] ? t(h1Map[h1Raw]) : h1Raw;
   const isSettingsPage = ws === "settings";
   const showFilters = ["dashboard", "transactions", "review", "analytics", "budget", "subscriptions"].includes(state.page);
@@ -2453,6 +2479,9 @@ function renderChrome() {
   document.getElementById("topbar").innerHTML = `
     <div data-tauri-drag-region="deep"><h1>${h1}</h1><p>${esc(periodSub)}</p></div>
     <div class="controls">
+      <select class="select" data-lang-switch aria-label="${esc(t("settings.lang_label"))}" title="${esc(t("settings.lang_label"))}" data-no-i18n>
+        ${LANG_OPTIONS.map(o => `<option value="${o.id}" ${getLang() === o.id ? "selected" : ""}>${esc(o.label)}</option>`).join("")}
+      </select>
       ${Number(state.syncStatus?.pending_conflicts || 0) > 0 ? `<button type="button" class="sync-pill-btn" id="btn-topbar-conflicts" data-no-i18n>● ${esc(t("sync.conflicts_pill", { n: state.syncStatus.pending_conflicts }))}</button>` : ""}
       ${showFilters ? `
         <span class="seg-toggle" role="group" aria-label="Date mode">
@@ -2528,17 +2557,14 @@ function renderChrome() {
   if (ws) {
     const mobileTabs = (ws === "wealth" && window.innerWidth <= 640)
       ? [...WORKSPACE_TABS[ws].slice(0, 1), ["investments", t("nav.investments")], ...WORKSPACE_TABS[ws].slice(1)]
-      : WORKSPACE_TABS[ws];
+      : WORKSPACE_TABS[ws].filter(([id]) => id !== "accounts" || window.innerWidth <= 640).filter(([id]) => id !== "cash" || state.salaryPlan?.plan?.has_cash);
     tabsEl.innerHTML = `<nav class="ws-tabs">${mobileTabs.map(([id, lbl]) => `
       <button type="button" class="ws-tab ${state.page === id ? "active" : ""}" data-nav="${id}">
         ${id === "investments" ? esc(t("nav.investments")) : (t(`tab.${id === "wealth" ? "overview" : id}`) !== `tab.${id === "wealth" ? "overview" : id}` ? t(`tab.${id === "wealth" ? "overview" : id}`) : lbl)}
         ${id === "review" && uncat ? `<span class="ws-count">${uncat}</span>` : ""}
         ${id === "holdings" && state.wealth ? `<span class="ws-count blue">${state.wealth.positions.length}</span>` : ""}
       </button>`).join("")}</nav>`;
-    const activeTab = tabsEl.querySelector(".ws-tab.active");
-    if (activeTab && typeof activeTab.scrollIntoView === "function") {
-      activeTab.scrollIntoView({ inline: "center", block: "nearest", behavior: "instant" });
-    }
+    centerTab(tabsEl.querySelector(".ws-tabs"));
   } else {
     tabsEl.innerHTML = "";
   }
@@ -2675,6 +2701,10 @@ function renderDashboard() {
           }).join("")}
         </div>
         ${tripCard}
+        ${state.salaryPlan?.salary?.arrived ? `<div class="card" data-no-i18n>
+          <h3>${esc(t("tab.salary"))} <button class="text-link" data-nav="salary" type="button">${esc(t("salary.adjust"))} →</button></h3>
+          ${allocationRowsHtml(state.salaryPlan, { fmt, esc })}
+        </div>` : ""}
         ${(state.goalsData?.goals || []).filter(g => !g.is_archived).length ? `<div class="card">
           <h3>Savings goals <button class="text-link" data-nav="goals" type="button">Manage →</button></h3>
           ${state.goalsData.goals.filter(g => !g.is_archived).slice(0, 3).map(g => `<div style="margin-bottom:10px">
@@ -2774,7 +2804,7 @@ function renderReview() {
         <div><strong>${esc(tx.merchant_name)}</strong><div class="tx-sub">${esc(tx.booked_at)} · ${esc(tx.account_name)} · ${fmt(tx.amount, true, tx.currency)}</div></div>
         <div style="display:flex;gap:8px">
           <select class="mini-select" data-quick-cat="${tx.id}">
-            ${state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            ${state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(tr(c.name))}</option>`).join("")}
           </select>
           <button class="ctl sm" data-open-tx="${tx.id}" type="button">Organize</button>
         </div>
@@ -2834,6 +2864,13 @@ function renderBudget() {
   `;
 }
 
+// Fixed costs, next to the salary split and on the Recurring page.
+function fixedCostsPanel() {
+  if (!state.fixedCosts) return "";
+  const need = (state.salaryPlan?.allocation || []).find(a => a.bucket === "need");
+  return fixedCostsHtml(state.fixedCosts, need ? need.total : null, { fmt, esc });
+}
+
 function renderSubscriptions() {
   const dashItems = Array.isArray(state.dashboard?.recurring_items) ? state.dashboard.recurring_items : null;
   const recs = dashItems ?? (state.txData.transactions || []).filter(t => t.is_recurring);
@@ -2842,7 +2879,8 @@ function renderSubscriptions() {
     ? Number(state.dashboard?.summary?.recurring_floor_all || 0)
     : recs.filter(t => t.amount < 0).reduce((sum, t) => sum + (-t.amount), 0);
   return `
-    <div class="card" data-no-i18n>
+    ${fixedCostsPanel()}
+    <div class="card" style="margin-top:16px" data-no-i18n>
       <h3>${esc(t("rec_floor.title", { all: fmt(allFloor) }))} <span class="sub">${esc(t("rec_floor.sub", { period: fmt(periodFloor), tol: state.settings.recurring_tolerance_pct }))}</span></h3>
       ${recs.length ? recs.map(r => `<div class="list-row">
         <div>
@@ -2882,9 +2920,9 @@ function renderTravel() {
               <button class="ctl sm danger" id="ev-delete" type="button">Delete</button>
             </span>
           </h3>
-          <p class="tx-sub" style="margin:0 0 10px">Pre-trip bookings outside date window are fully allowed — marked as <code>outside dates</code> for clarity.</p>
+          <p class="tx-sub" style="margin:0 0 10px">Pre-trip bookings outside date window are fully allowed — marked as <strong>outside dates</strong> for clarity.</p>
           ${txs.length ? txs.map(t => `<div class="list-row trip-tx-row">
-            <label class="switch" style="color:var(--ink)"><input type="checkbox" data-ev-cb="${t.id}" ${t.selected ? "checked" : ""}><span><strong>${esc(t.merchant_name)}</strong> <span class="tx-sub">· ${esc(t.booked_at)}${t.in_trip_dates ? "" : " · outside dates"}</span></span></label>
+            <label class="switch" style="color:var(--ink)"><input type="checkbox" data-ev-cb="${t.id}" ${t.selected ? "checked" : ""}><span><strong>${esc(t.merchant_name)}</strong> <span class="tx-sub">· ${esc(t.booked_at)}${t.in_trip_dates ? "" : ` · ${tr("outside dates")}`}</span></span></label>
             <strong class="num">${fmt(t.amount, true, t.currency)}</strong>
           </div>`).join("") : `<p class="tx-sub">No expenses available to assign.</p>`}
         ` : `<p class="tx-sub">Create a trip on the left to isolate travel spending.</p>`}
@@ -2943,8 +2981,8 @@ function renderStackedSvg(history) {
     ["crypto", "Crypto", "crypto_total", "var(--crypto)"],
   ].filter(([, lbl, key]) => showLayer(lbl, key));
   const readoutParts = allLayersMeta
-    .map(([, lbl, key]) => `${lbl} ${fmt(curRow[key])}`)
-    .concat([`Debt −${fmt(curRow.liability_total)}`])
+    .map(([, lbl, key]) => `${tr(lbl)} ${fmt(curRow[key])}`)
+    .concat([tr(`Debt −${fmt(curRow.liability_total)}`)])
     .join(" · ");
 
   return `
@@ -3096,7 +3134,7 @@ function renderAnalytics() {
     <div class="analytics-toolbar">
       <div class="seg-toggle" role="group" aria-label="Analytics range">
         ${[["period", t("analytics.current_period")], ["6m", "6M"], ["12m", "12M"], ["ytd", "YTD"], ["all", "All"]].map(([k, lbl]) =>
-          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}" data-no-i18n>${esc(lbl)}</button>`
+          `<button type="button" data-an-range="${k}" class="${state.analyticsRange === k ? "active" : ""}" data-no-i18n>${esc(tr(lbl))}</button>`
         ).join("")}
       </div>
       <div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">
@@ -3498,6 +3536,7 @@ function renderInvestments() {
   const chartData = { ...data, points: chartPoints };
   const selTotal = selectedPos.reduce((acc, p) => acc + Number(p.latest_value || 0), 0);
   const pnlPos = filteredTotal - filteredCost;
+  const noCost = (state.wealth?.positions || []).filter(p => p.avg_cost === 0).length;
   const pnlPct = filteredCost > 0.0001 ? (pnlPos / filteredCost) * 100 : 0;
 
   const ranges = [["1w", "1W"], ["1m", "1M"], ["3m", "3M"], ["6m", "6M"], ["ytd", "YTD"], ["1y", "1Y"], ["all", "All"]];
@@ -3519,7 +3558,8 @@ function renderInvestments() {
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.cost_basis"))}</div>
         <div class="kpi num">${fmt(filteredCost, false, cur)}</div>
-        <div class="tx-sub">${filteredExtCount > 0 ? `+${filteredExtCount} ${esc(t("inv.external_tag"))}` : "native"}</div>
+        <div class="tx-sub">${filteredExtCount > 0 ? `+${filteredExtCount} ${esc(t("inv.external_tag"))}` : esc(tr("native"))}</div>
+        ${noCost ? `<div class="tx-sub">${esc(t("broker.no_cost_total", { n: noCost }))}</div>` : ""}
       </div>
       <div class="card kpi-card">
         <div class="tx-sub">${esc(t("inv.unrealized_pnl"))}</div>
@@ -3539,7 +3579,7 @@ function renderInvestments() {
           </div>
         </div>
         <div class="seg" role="group" aria-label="Time range">
-          ${ranges.map(([r, lbl]) => `<button type="button" data-inv-range="${r}" class="${state.invRange === r ? "active" : ""}">${lbl}</button>`).join("")}
+          ${ranges.map(([r, lbl]) => `<button type="button" data-inv-range="${r}" class="${state.invRange === r ? "active" : ""}">${esc(tr(lbl))}</button>`).join("")}
         </div>
       </div>
       ${allAccounts.length > 1 ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 8px">
@@ -3572,7 +3612,7 @@ function renderInvestments() {
           const pPct = Number(p.pnl_pct || 0);
           const label = groupBy === "position" ? (p.symbol || p.name) : p.name;
           const subLine = groupBy === "position"
-            ? `${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${fmtQty(p.quantity)} sh` : ""}`
+            ? `${esc(p.name)}${p.quantity && p.quantity !== 1 ? ` · ${tr(`${fmtQty(p.quantity)} sh`)}` : ""}`
             : esc(t("inv.n_holdings", { n: p._count || 1 }));
           return `<label class="list-row" data-inv-row="${esc(p.key)}" style="cursor:pointer;gap:12px;align-items:center;${checked ? "" : "opacity:0.55"}">
             <input type="checkbox" data-inv-check="${esc(p.key)}" ${checked ? "checked" : ""}>
@@ -3650,8 +3690,8 @@ function renderWealth() {
       <div class="card">
         <h3>Top holdings <button class="text-link" data-nav="holdings" type="button">Manage all →</button></h3>
         ${w.positions.slice().sort((a, b) => b.value_base - a.value_base).slice(0, 5).map(p => `<div class="list-row">
-          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${fmtQty(p.quantity)} sh · ${esc(p.account_name)}</div></div>
-          <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></div>
+          <div><strong>${esc(p.symbol)}</strong> <span class="tag">${esc(p.asset_class)}</span>${p.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(tr(`${fmtQty(p.quantity)} sh`))} · ${esc(p.account_name)}</div></div>
+          <div style="text-align:right"><strong class="num">${fmt(p.value_base, false, w.base_currency)}</strong>${p.currency && p.currency !== w.base_currency ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}</div>` : ""}${p.avg_cost > 0 ? `<div class="tx-sub num" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"}">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div>` : ""}</div>
         </div>`).join("") || `<p class="tx-sub">No holdings yet. Add positions under Holdings.</p>`}
       </div>
     </div>
@@ -3687,7 +3727,7 @@ function renderHoldings() {
   return `
     <div class="search-row">
       <div class="tabs" style="margin:0">
-        ${[["all", "All"], ...allClasses.map(c => [c, c])].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${esc(id)}" data-no-i18n>${esc(lbl)}</button>`).join("")}
+        ${[["all", "All"], ...allClasses.map(c => [c, c])].map(([id, lbl]) => `<button type="button" class="tab ${state.holdFilter === id ? "active" : ""}" data-hf="${esc(id)}" data-no-i18n>${esc(tr(lbl))}</button>`).join("")}
       </div>
       <div class="u-row-wrap">
         <input class="input" id="hold-search" placeholder="Search symbol or name..." value="${esc(state.holdSearch)}">
@@ -3705,11 +3745,11 @@ function renderHoldings() {
         <thead><tr><th>Instrument</th><th>Class / Broker</th><th class="r">Qty</th><th class="r">Avg → Price</th><th class="r">Value (${esc(baseCur)})</th><th class="r">P&amp;L</th><th class="r">Weight</th><th class="r"></th></tr></thead>
         <tbody>${list.map(p => `<tr>
           <td class="col-sym"><div class="tx-name">${esc(p.symbol)}</div><div class="tx-sub">${esc(p.name)}</div></td>
-          <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(p.asset_class)} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
+          <td class="col-cls">${p.source === "external" ? `<span class="tag">${esc(p.asset_class)}</span> <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(p.source_label || "External AI")}">external</span>` : `<button type="button" class="tag" style="border:0;cursor:pointer" data-edit-pos-cls="${p.id}" data-pos-sym="${esc(p.symbol)}" data-pos-cur="${esc(p.asset_class)}" title="${esc(t("alloc.change_class"))}">${esc(tr(p.asset_class))} ▾</button>`}<div class="tx-sub">${esc(p.account_name)}</div></td>
           <td class="r num col-qty">${fmtQty(p.quantity)}</td>
-          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div><div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div></td>
+          <td class="r num col-px"><div>${fmt(p.current_price, false, p.currency)}</div>${p.avg_cost > 0 ? `<div class="tx-sub">avg ${fmt(p.avg_cost, false, p.currency)}</div>` : ""}${CSV_BROKERS.includes(p.account_name) ? `<div class="tx-sub" data-no-i18n>${esc(t("hcsv.price_tag"))}</div>` : ""}</td>
           <td class="r num col-val"><strong>${fmt(p.value_base, false, baseCur)}</strong>${p.currency && p.currency !== baseCur ? `<div class="tx-sub num">${fmt(p.market_value_orig, false, p.currency)}${p.fx_missing ? " ⚠" : ""}</div>` : ""}</td>
-          <td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>
+          ${p.avg_cost > 0 ? `<td class="r num col-pnl" style="color:${p.unrealized_pnl_base >= 0 ? "var(--good)" : "var(--danger)"};font-weight:600">${fmt(p.unrealized_pnl_base, true)}<div class="tx-sub" style="color:inherit">${p.unrealized_pnl_pct >= 0 ? "+" : ""}${p.unrealized_pnl_pct.toFixed(1)}%</div></td>` : `<td class="r col-pnl"><span class="tx-sub" data-no-i18n title="${esc(t("broker.no_cost"))}">–</span></td>`}
           <td class="r num col-wt" style="white-space:nowrap"><span class="weight-bar"><i style="width:${Math.min(100, p.weight_pct * 2.5)}%"></i></span>${p.weight_pct.toFixed(1)}%</td>
           <td class="r col-del">${p.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-pos="${p.id}" type="button" aria-label="Remove ${esc(p.symbol)}" style="font-size:16px">×</button>`}</td>
         </tr>`).join("")}</tbody>
@@ -3720,16 +3760,23 @@ function renderHoldings() {
 
 function renderWealthAccounts() {
   const w = state.wealth;
+  const atBank = w.cash_accounts.filter(c => !c.is_broker);
+  const atBroker = w.cash_accounts.filter(c => c.is_broker);
+  // One group needs no heading: its rows already say it all.
+  const groupHead = (label, total) => atBroker.length ? `<div class="list-row" data-no-i18n><span class="tx-sub">${esc(label)}</span><span class="tx-sub num">${fmt(total)}</span></div>` : "";
+  const row = c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong>${c.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(c.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}${c.source === "external" && c.source_label ? ` · ${esc(c.source_label)}` : ""}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`;
   return `
     <div class="grid-2 u-mb-18">
       <div class="card">
         <h3>Cash accounts <button class="ctl sm primary" id="add-cash-btn" type="button">+ Add cash snapshot</button></h3>
-        ${w.cash_accounts.map(c => `<div class="list-row"><div><strong>${esc(c.account_name)}</strong>${c.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(c.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(c.snapshot_date)} · ${esc(c.currency)}${c.source === "external" && c.source_label ? ` · ${esc(c.source_label)}` : ""}</div></div><strong class="num">${fmt(c.balance_base)}</strong></div>`).join("") || `<p class="tx-sub">No cash snapshots yet.</p>`}
+        ${atBank.length ? groupHead(t("wealth.cash_bank"), w.cash_total - w.broker_cash_total) + atBank.map(row).join("") : ""}
+        ${atBroker.length ? groupHead(t("wealth.cash_broker"), w.broker_cash_total) + atBroker.map(row).join("") : ""}
+        ${w.cash_accounts.length ? "" : `<p class="tx-sub">No cash snapshots yet.</p>`}
       </div>
       <div class="card">
         <h3>Liabilities &amp; debt <button class="ctl sm danger" id="add-debt-btn" type="button">+ Add liability</button></h3>
         ${w.liabilities.map(l => `<div class="list-row">
-          <div><strong>${esc(l.name)}</strong>${l.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(l.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(l.liability_type)}${l.source === "external" && l.source_label ? ` · ${esc(l.source_label)}` : ` · ${l.apr}% APR · ${fmt(l.monthly_payment)}/mo`}</div></div>
+          <div><strong>${esc(l.name)}</strong>${l.source === "external" ? ` <span class="tag" style="background:rgba(29,78,216,0.1);color:var(--cobalt)" title="${esc(l.source_label || "External AI")}">external</span>` : ""}<div class="tx-sub">${esc(tr(l.liability_type))}${l.source === "external" && l.source_label ? ` · ${esc(l.source_label)}` : ` · ${tr(`${l.apr}% APR`)} · ${tr(`${fmt(l.monthly_payment)}/mo`)}`}</div></div>
           <div style="display:flex;align-items:center;gap:8px"><strong class="num" style="color:var(--danger)">−${fmt(l.balance_base)}</strong>${l.source === "external" ? `<span class="tx-sub" style="font-size:11px" title="Manage via Settings → MCP">MCP</span>` : `<button class="icon-btn" data-del-debt="${l.id}" type="button" style="font-size:16px">×</button>`}</div>
         </div>`).join("") || `<p class="tx-sub">No liabilities tracked.</p>`}
       </div>
@@ -3833,13 +3880,15 @@ function renderTaxStatements() {
 /* ================= Settings ================= */
 function renderAccounts() {
   const eb = state.integrations?.enable_banking || {};
-  const et = state.integrations?.etoro || {};
   const runs = state.integrations?.recent_syncs || [];
   const pendingAccts = state.pendingBankAccounts?.pending || [];
   const localAccts = state.pendingBankAccounts?.local_accounts || [];
   const activeConns = [];
   if (eb.configured) activeConns.push({ id: "eb", title: "Enable Banking", sub: `Bank sync · ${eb.active_sessions || 0} active session(s)`, badge: "Connected" });
-  if (et.configured) activeConns.push({ id: "et", title: "eToro Portfolio", sub: `Read-only · ${et.environment || "real"}`, badge: "Connected" });
+  for (const [id, b] of Object.entries(BROKERS)) {
+    const c = state.integrations?.[id] || {};
+    if (c.configured) activeConns.push({ id, title: b.title, sub: `${tr("Read-only")} · ${tr(c.environment || "real")}`, badge: "Connected" });
+  }
 
   return `
     <div class="settings-col">
@@ -3872,7 +3921,10 @@ function renderAccounts() {
             <h2>Connected services</h2>
             <p class="tx-sub">Add a bank, broker, or import a CSV statement whenever you need one.</p>
           </div>
-          <button class="ctl sm primary" type="button" id="btn-add-connection">+ Add connection</button>
+          <div class="u-row-wrap">
+            <button class="ctl primary" type="button" id="btn-link-bank">Link bank account</button>
+            <button class="ctl" type="button" id="btn-add-connection">+ Add connection</button>
+          </div>
         </div>
 
         ${activeConns.length ? activeConns.map(c => `<div class="list-row" style="gap:10px;flex-wrap:wrap">
@@ -3881,13 +3933,13 @@ function renderAccounts() {
             <div class="tx-sub">${esc(c.sub)}</div>
           </div>
           <div class="u-row-wrap">
-            ${c.id === "eb" ? `<button class="ctl sm" id="eb-find-btn" type="button">Link bank</button><button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
-            ${c.id === "et" ? `<button class="ctl sm" id="et-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-et" type="button">Edit</button>` : ""}
+            ${c.id === "eb" ? `<button class="ctl sm" id="eb-paste-code-btn" type="button">Paste code</button><button class="ctl sm" id="eb-sync-btn" type="button">Sync</button><button class="ctl sm ghost" id="btn-edit-eb" type="button">Edit</button>` : ""}
+            ${BROKERS[c.id] ? `<button class="ctl sm" data-broker-sync="${c.id}" type="button">Sync</button><button class="ctl sm ghost" data-broker-edit="${c.id}" type="button">Edit</button>` : ""}
           </div>
         </div>`).join("") : `
           <div class="guide-box">
             <strong>No bank or broker linked yet</strong>
-            <p class="tx-sub" style="margin:3px 0 0">Click <strong>+ Add connection</strong> to connect your bank with Enable Banking or link your eToro portfolio.</p>
+            <p class="tx-sub" style="margin:3px 0 0">Start with <strong>Link bank account</strong>. For a broker, cash, or a CSV file, use <strong>+ Add connection</strong>.</p>
           </div>
         `}
       </div>
@@ -3900,7 +3952,7 @@ function renderAccounts() {
         ${state.accountsList.map(a => `<div class="list-row" style="gap:8px;flex-wrap:wrap">
           <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:170px">
             <input class="input" data-acct-name="${esc(a.id)}" value="${esc(a.name)}" style="height:32px;padding:0 10px;flex:1;min-width:110px">
-            <span class="tag ${!a.is_active || a.sync_paused ? "warn" : ""}" data-no-i18n>${esc(a.provider)}${!a.is_active ? " · archived" : (a.sync_paused ? ` · ${t("conn.sync_paused_tag")}` : "")}</span>
+            <span class="tag ${!a.is_active || a.sync_paused ? "warn" : ""}" data-no-i18n>${esc(tr(a.provider))}${!a.is_active ? ` · ${tr("archived")}` : (a.sync_paused ? ` · ${t("conn.sync_paused_tag")}` : "")}</span>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap">
             <button class="ctl sm" data-acct-save="${esc(a.id)}" type="button">Save</button>
@@ -3918,7 +3970,7 @@ function renderAccounts() {
             ${[
               ["ecb_fx", "Exchange rates (ECB)", false, true],
               ["enablebanking", "Enable Banking", true, Boolean(eb.configured)],
-              ["etoro", "eToro portfolio", false, Boolean(et.configured)],
+              ...Object.entries(BROKERS).map(([id, b]) => [id, `${b.name} portfolio`, false, Boolean(state.integrations?.[id]?.configured)]),
             ].filter(([, , , visible]) => visible).map(([prov, label, hasLookback]) => {
               const cfg = state.integrations?.settings?.[prov] || { auto_sync_enabled: false, interval_minutes: 1440, lookback_days: hasLookback ? 90 : 0 };
               const lastRun = runs.find(r => r.provider === prov || (prov === "enablebanking" && r.provider === "enable_banking"));
@@ -3938,7 +3990,7 @@ function renderAccounts() {
           </div>
           <div style="border-top:1px solid var(--line-soft);padding-top:10px">
             <strong style="display:block;margin-bottom:6px">Recent sync history</strong>
-            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc(r.provider)}</strong> <span class="tx-sub">· ${esc(r.detail)}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
+            ${runs.slice(0, 6).map(r => `<div class="list-row" style="padding:4px 0"><div><strong>${esc({ csv: "CSV", ecb_fx: tr("Exchange rates (ECB)"), enablebanking: "Enable Banking" }[r.provider] || BROKERS[r.provider]?.name || r.provider)}</strong> <span class="tx-sub">· ${esc(tr(r.detail))}</span><div class="tx-sub">${esc(r.finished_at.slice(0, 19))}</div></div><span class="tag ok">${r.imported_count} rows</span></div>`).join("") || `<p class="tx-sub">No sync runs yet.</p>`}
           </div>
         </div>
       </details>
@@ -4015,6 +4067,13 @@ function renderCategorySettings() {
       </details>
     </div>
   `;
+}
+
+// Tools added by a newer backend fall back to its own English text.
+function mcpToolText(tool, suffix) {
+  const key = `mcp.tool.${tool.name}${suffix}`;
+  const text = t(key);
+  return text === key ? (suffix ? tool.description : tool.name) : text;
 }
 
 function renderMcpSettings() {
@@ -4122,7 +4181,7 @@ function renderMcpSettings() {
                       <div>
                         <strong>${esc(it.symbol ? `${it.symbol} · ${it.name}` : it.name)}</strong>
                         <span class="tag" style="margin-left:6px">${esc(it.kind)}</span>
-                        <div class="tx-sub">${esc(it.as_of_date || "—")} · ${esc(it.asset_class)}${it.quantity && it.quantity !== 1 ? ` · ${fmtQty(it.quantity)} sh` : ""}${it.note ? ` · ${esc(it.note)}` : ""}</div>
+                        <div class="tx-sub">${esc(it.as_of_date || "—")} · ${esc(tr(it.asset_class))}${it.quantity && it.quantity !== 1 ? ` · ${tr(`${fmtQty(it.quantity)} sh`)}` : ""}${it.note ? ` · ${esc(it.note)}` : ""}</div>
                       </div>
                       <div style="text-align:right">
                         <strong class="num">${it.kind === "liability" ? "−" : ""}${fmt(it.value_base, false, state.externalAssetsData?.base_currency || "EUR")}</strong>
@@ -4165,17 +4224,23 @@ function renderMcpSettings() {
           <div class="list-row" style="gap:12px;align-items:center;flex-wrap:wrap">
             <div style="flex:1;min-width:220px">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <strong><code>${esc(t_item.name)}</code></strong>
+                <strong data-no-i18n>${esc(mcpToolText(t_item, ""))}</strong>
+                <code class="tx-sub">${esc(t_item.name)}</code>
                 ${t_item.always_on ? `<span class="tag ok" data-no-i18n>${esc(t("mcp.always_on"))}</span>` : ""}
               </div>
-              <div class="tx-sub">${esc(t_item.description)}</div>
+              <div class="tx-sub" data-no-i18n>${esc(mcpToolText(t_item, ".desc"))}</div>
             </div>
             <label class="switch" style="flex:0 0 auto;margin:0;${t_item.always_on ? "opacity:0.55;cursor:not-allowed" : "cursor:pointer"}" data-no-i18n>
-              <input type="checkbox" ${t_item.active ? "checked" : ""} ${t_item.always_on ? "disabled" : `data-mcp-tool-toggle="${esc(t_item.name)}"`}>
-              <span class="tx-sub">${t_item.active ? esc(t("mcp.tool_on")) : esc(t("mcp.tool_off"))}</span>
+              <input type="checkbox" ${isToolOn(state.mcpDraft, t_item) ? "checked" : ""} ${t_item.always_on ? "disabled" : `data-mcp-tool-toggle="${esc(t_item.name)}"`}>
+              <span class="tx-sub">${isToolOn(state.mcpDraft, t_item) ? esc(t("mcp.tool_on")) : esc(t("mcp.tool_off"))}</span>
             </label>
           </div>
         `).join("")}
+        <div class="save-bar" id="mcp-save-bar" data-no-i18n ${changedTools(state.mcpDraft, tools).length ? "" : "hidden"}>
+          <span id="mcp-save-count" role="status">${esc(t("mcp.unsaved", { n: changedTools(state.mcpDraft, tools).length }))}</span>
+          <button class="ctl ghost" type="button" id="btn-mcp-discard-tools">${esc(t("mcp.discard"))}</button>
+          <button class="ctl primary" type="button" id="btn-mcp-save-tools">${esc(t("mcp.save"))}</button>
+        </div>
       </div>
     </div>
   `;
@@ -4464,7 +4529,7 @@ function renderWorkspaceSettings() {
           <span class="tag ${state.vaultStatus?.db_encrypted ? "ok" : "warn"}">${esc(state.vaultStatus?.db_encrypted ? t("enc.badge_on") : t("enc.badge_off"))}</span>
         </div>
         <div class="tx-sub" style="margin-bottom:12px">
-          ${state.vaultStatus?.vault_file ? `<span>Vault: <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
+          ${state.vaultStatus?.vault_file ? `<span>${tr("Vault:")} <code>${esc(state.vaultStatus.vault_file)}</code></span> · ` : ""}
           <span>${esc(t("enc.rk_fp"))}: <code>${esc(state.vaultStatus?.recovery_fingerprint || t("enc.rk_missing"))}</code></span>
         </div>
         <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center">
@@ -4545,6 +4610,10 @@ function render() {
     subscriptions: renderSubscriptions,
     travel: renderTravel,
     goals: renderGoals,
+    cash: () => state.cash ? cashHtml(state.cash, {
+      fmt, esc, today: localIsoToday(), categories: (state.categories || []).filter(c => !["income", "transfer"].includes(c.id)),
+    }) : "",
+    salary: () => state.salaryPlan ? `<div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start"><div style="flex:3 1 520px;min-width:0">${salaryPlanHtml(state.salaryPlan, { fmt, esc, accounts: (state.accountsList || []).filter(a => a.id !== "manual-cash-wallet") })}</div><aside style="flex:1 1 280px;min-width:0">${fixedCostsPanel()}</aside></div>` : "",
     wealth: renderWealth,
     investments: renderInvestments,
     holdings: renderHoldings,
@@ -4569,11 +4638,12 @@ function render() {
   if (prevPage === state.page && savedScrollY > 0) {
     window.scrollTo({ top: savedScrollY, behavior: "instant" });
   }
-  const langSel = document.getElementById("lang-select");
-  if (langSel) langSel.onchange = () => {
-    setLang(langSel.value);
-    render();
-  };
+  document.querySelectorAll("#lang-select, [data-lang-switch]").forEach(sel => {
+    sel.onchange = () => {
+      setLang(sel.value);
+      render();
+    };
+  });
   const themeSel = document.getElementById("theme-select");
   if (themeSel) themeSel.onchange = () => {
     applyTheme(themeSel.value);
@@ -4762,7 +4832,7 @@ async function openAnalyticsDrilldown({ title, subtitleExtra = "", dateFrom, dat
       ${matched.map(({ tx, dispAmt, isSplit, excludedLoanAmt }) => {
         const tm = extractTxTime(tx);
         const loanNote = excludedLoanAmt > 0
-          ? ` · ${t("analytics.current_period") === "当前周期" ? "已扣除借出" : "excl. loan"} ${fmt(excludedLoanAmt, false, tx.currency)}`
+          ? ` · ${tr("excl. loan")} ${fmt(excludedLoanAmt, false, tx.currency)}`
           : "";
         return `<div class="list-row" style="cursor:pointer;padding:9px 4px;border-radius:6px" data-dd-open-tx="${tx.id}">
           <div style="min-width:0;flex:1">
@@ -4841,7 +4911,7 @@ function openAddTxModal() {
             <option value="__connections__">${esc(t("tx.new_acct_conn_opt"))}</option>
           </select>
         </label>
-        <label class="field">${esc(t("tx.category_auto"))}<select name="cat"><option value="">${esc(getLang() === "zh" ? "自动匹配规则" : (getLang() === "nl" ? "Automatische regels" : "Auto-match rules"))}</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select></label>
+        <label class="field">${esc(t("tx.category_auto"))}<select name="cat"><option value="">${esc(getLang() === "zh" ? "自动匹配规则" : (getLang() === "nl" ? "Automatische regels" : "Auto-match rules"))}</option>${state.categories.map(c => `<option value="${esc(c.id)}">${esc(tr(c.name))}</option>`).join("")}</select></label>
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("drawer.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("drawer.save_changes"))}</button></div>
     </form>`, () => {
@@ -5008,7 +5078,7 @@ function openTxDrawer(id) {
   const txTime = extractTxTime(tx);
   document.getElementById("tx-drawer-sub").textContent = `${String(tx.booked_at || "").slice(0, 10)}${txTime ? ` ${txTime}` : ""} · ${tx.account_name} · ${fmt(tx.amount, true, tx.currency)}`;
   document.getElementById("tx-note").value = tx.note || "";
-  document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+  document.getElementById("tx-cat").innerHTML = state.categories.map(c => `<option value="${esc(c.id)}" ${tx.category_id === c.id ? "selected" : ""}>${esc(tr(c.name))}</option>`).join("");
   document.getElementById("tx-trip").innerHTML = `<option value="">${esc(t("drawer.no_trip"))}</option>` + state.events.map(e => `<option value="${e.id}" ${tx.event_id === e.id ? "selected" : ""}>${esc(e.name)}</option>`).join("");
   document.getElementById("tx-rec").checked = !!tx.is_recurring;
 
@@ -5040,7 +5110,7 @@ function openTxDrawer(id) {
           </div>
           <label class="field" style="gap:4px">${esc(t("xfer.target_label"))}
             <select class="mini-select" id="tx-xfer-target" style="width:100%">
-              ${otherAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.provider)} · ${esc(a.currency)})</option>`).join("")}
+              ${otherAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(tr(a.provider))} · ${esc(a.currency)})</option>`).join("")}
             </select>
           </label>
           <label class="switch" style="font-size:12px">
@@ -5193,7 +5263,7 @@ function openTxDrawer(id) {
             <div style="display:grid;grid-template-columns:1fr 88px 24px;gap:6px;align-items:center">
               ${r.is_loan
                 ? `<input class="mini-select" type="text" data-sp-borrower="${i}" placeholder="${esc(t("rec.borrower_ph"))}" value="${esc(r.borrower_name || "")}">`
-                : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>`}
+                : `<select class="mini-select" data-sp-cat="${i}">${state.categories.map(c => `<option value="${esc(c.id)}" ${r.category_id === c.id ? "selected" : ""}>${esc(tr(c.name))}</option>`).join("")}</select>`}
               <input class="mini-select num" type="number" step="0.01" data-sp-amt="${i}" value="${r.amount}">
               <button type="button" class="icon-btn" data-sp-del="${i}" aria-label="${esc(t("drawer.remove_line"))}" style="font-size:16px">×</button>
             </div>
@@ -5514,7 +5584,7 @@ function bindEvents() {
       const parts = [];
       if (r.ecb_fx?.status === "ok") parts.push(`FX ${r.ecb_fx.synced}`);
       if (r.enablebanking?.status === "ok" || r.enablebanking?.status === "partial") parts.push(`Bank +${r.enablebanking.inserted}`);
-      if (r.etoro?.status === "ok") parts.push(`eToro ${r.etoro.position_count}`);
+      for (const [id, b] of Object.entries(BROKERS)) if (r[id]?.status === "ok") parts.push(`${b.name} ${r[id].position_count}`);
       toast(parts.length ? `Synced: ${parts.join(" · ")}` : "Sync complete (no active bank/broker connections)");
       await loadAll();
     } catch (err) {
@@ -5632,7 +5702,7 @@ function bindEvents() {
     <form id="f-ev" class="stack u-gap-10">
       <label class="field">Name<input name="name" required placeholder="e.g. Lisbon 2027"></label>
       <div class="grid-2"><label class="field">From<input name="from" type="date" required value="${state.month}-10"></label><label class="field">To<input name="to" type="date" required value="${state.month}-17"></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Create</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Create</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-ev").onsubmit = async e => {
@@ -5851,6 +5921,43 @@ function bindEvents() {
     render();
   };
 
+  /* Salary split */
+  bindSalaryPlan(async body => {
+    try {
+      state.salaryPlan = await api("/api/salary-plan", { method: "PUT", body: JSON.stringify(body) });
+      toast(t("salary.saved"));
+      render();
+    } catch (err) { toast(err.message); }
+  });
+
+  /* Fixed costs */
+  const fixedAction = async (path, method, body) => {
+    try {
+      state.fixedCosts = await api(path, { method, body: body && JSON.stringify(body) });
+      toast(t("salary.saved"));
+      render();
+    } catch (err) { toast(err.message); }
+  };
+  bindFixedCosts(state.fixedCosts, {
+    onSave: (id, body) => fixedAction(id ? `/api/fixed-costs/${id}` : "/api/fixed-costs", id ? "PUT" : "POST", body),
+    onRemove: id => fixedAction(`/api/fixed-costs/${id}`, "DELETE"),
+  });
+
+  /* Cash wallet */
+  const cashAction = async (path, method, body) => {
+    try {
+      await api(path, { method, body: body && JSON.stringify(body) });
+      toast(t("salary.saved"));
+      await loadAll();
+    } catch (err) { toast(err.message); }
+  };
+  bindCash({
+    today: localIsoToday(),
+    onEntry: body => cashAction("/api/cash/entries", "POST", body),
+    onMatch: (id, tx) => cashAction(`/api/cash/entries/${id}/match`, "POST", { transaction_id: tx }),
+    onRemove: id => cashAction(`/api/transactions/${id}`, "DELETE"),
+  });
+
   /* Savings goals */
   const openGoalModal = (existing = null) => openActionDialog(
     existing ? "Edit savings goal" : "New savings goal",
@@ -5866,7 +5973,7 @@ function bindEvents() {
         ${existing ? `<label class="field">Note<input name="note" value="${esc(existing.note || "")}"></label>` : `<label class="field">Accent color<input name="color" type="color" value="#1d4ed8" style="height:38px;padding:2px"></label>`}
       </div>
       ${existing ? "" : `<label class="field">Note (optional)<input name="note" placeholder="e.g. 6 months living expenses"></label>`}
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${existing ? "Save changes" : "Create goal"}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -5916,7 +6023,7 @@ function bindEvents() {
         <label class="field">Date<input name="date" type="date" value="${new Date().toISOString().slice(0, 10)}" required></label>
       </div>
       <label class="field">Note (optional)<input name="note" placeholder="${isWithdraw ? "e.g. Bought flight ticket" : "e.g. Monthly transfer"}"></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl ${isWithdraw ? "danger" : "primary"}" type="submit">${isWithdraw ? "Withdraw" : "Deposit"}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -6047,7 +6154,7 @@ function bindEvents() {
       <label class="field">Name<input name="name" required placeholder="Vanguard All-World"></label>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required></label><label class="field">Avg cost<input name="avg" type="number" step="0.01" required></label><label class="field">Price<input name="price" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option><option>CHF</option></select></label><label class="field">Broker<input name="acct" value="eToro" required></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Add</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Add</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-pos").onsubmit = async e => {
@@ -6063,7 +6170,7 @@ function bindEvents() {
     <form id="f-cash" class="stack u-gap-10">
       <label class="field">Account name<input name="name" required placeholder="Checking"></label>
       <div class="grid-2"><label class="field">Balance<input name="bal" type="number" step="0.01" required></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Save</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-cash").onsubmit = async e => {
@@ -6079,7 +6186,7 @@ function bindEvents() {
       <label class="field">Name<input name="name" required placeholder="Auto Loan / Mortgage"></label>
       <div class="grid-2"><label class="field">Type<select name="type"><option>Loan</option><option>Mortgage</option><option>Card</option></select></label><label class="field">Balance<input name="bal" type="number" step="0.01" required></label></div>
       <div class="grid-2"><label class="field">APR %<input name="apr" type="number" step="0.1" value="0"></label><label class="field">Monthly payment<input name="mo" type="number" step="1" value="0"></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Save</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-debt").onsubmit = async e => {
@@ -6108,7 +6215,7 @@ function bindEvents() {
       <div class="grid-2"><label class="field">Broker<input name="broker" value="eToro" required></label><label class="field">Symbol<input name="symbol" required placeholder="AAPL"></label></div>
       <div class="grid-3"><label class="field">Qty<input name="qty" type="number" step="0.0001" required value="1"></label><label class="field">Unit price<input name="price" type="number" step="0.01" required value="100"></label><label class="field">Withholding tax<input name="wht" type="number" step="0.01" value="0"></label></div>
       <div class="grid-2"><label class="field">Fee<input name="fee" type="number" step="0.01" value="0"></label><label class="field">Currency<select name="cur"><option>EUR</option><option>USD</option><option>GBP</option></select></label></div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Save event</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Save event</button></div>
     </form>`, () => {
     document.getElementById("ad-cancel").onclick = closeActionDialog;
     document.getElementById("f-iev").onsubmit = async e => {
@@ -6200,11 +6307,112 @@ function bindEvents() {
       };
     },
   );
+  // DEGIRO and BUX: choosing a file shows what is in it, importing replaces that broker's holdings.
+  const openHoldingsCsvModal = () => openActionDialog("DEGIRO / BUX", "Import holdings from a CSV file", `
+    <div class="stack u-gap-10" data-no-i18n>
+      <div class="guide-box">
+        <strong>DEGIRO</strong><div class="tx-sub">${esc(t("hcsv.degiro_steps"))}</div>
+        <strong style="display:block;margin-top:8px">BUX</strong><div class="tx-sub">${esc(t("hcsv.bux_steps"))}</div>
+      </div>
+      <label class="field">${esc(t("csv.file_label"))}<input id="m-hc-file" type="file" accept=".csv,text/csv"></label>
+      <div id="m-hc-preview" aria-live="polite"></div>
+      <div class="u-row-end">
+        <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
+        <button class="ctl primary" type="button" id="m-hc-commit" disabled>${esc(t("hcsv.import"))}</button>
+      </div>
+    </div>`, () => {
+    const box = document.getElementById("m-hc-preview");
+    const commitBtn = document.getElementById("m-hc-commit");
+    const send = body => api("/api/imports/holdings", { method: "POST", body: JSON.stringify(body) });
+    const showError = err => { box.innerHTML = `<div class="banner warn" style="margin:0" role="alert">${esc(err.message)}</div>`; };
+    let content = "";
+    document.getElementById("ad-cancel").onclick = closeActionDialog;
+    document.getElementById("m-hc-file").onchange = async e => {
+      commitBtn.disabled = true;
+      box.innerHTML = "";
+      const file = e.target.files[0];
+      if (!file) return;
+      try {
+        content = await file.text();
+        const r = await send({ content });
+        const old = (state.wealth?.positions || []).filter(p => p.account_name === r.broker && p.source !== "external").length;
+        box.innerHTML = `<strong>${esc(r.broker)} · ${esc(t("hcsv.found", { n: r.positions.length }))}</strong>
+          <div style="max-height:220px;overflow:auto">${r.positions.map(p => `<div class="list-row" style="justify-content:space-between;gap:12px"><span>${esc(p.name)}<br><small class="tx-sub">${esc(p.symbol)}</small></span><span class="num" style="text-align:right">${fmtQty(p.quantity)} × ${fmt(p.current_price, false, p.currency)}</span></div>`).join("")}</div>
+          <p><strong>${esc(cashLine(r))}</strong></p>
+          <p class="tx-sub">${esc(t(r.broker === "BUX" ? "hcsv.no_live_price" : "hcsv.no_cost"))}</p>
+          ${old ? `<p class="tx-sub" style="color:var(--warn)">${esc(t("hcsv.replaces", { n: old, name: r.broker }))}</p>` : ""}`;
+        commitBtn.disabled = false;
+      } catch (err) { showError(err); }
+    };
+    commitBtn.onclick = async () => {
+      commitBtn.disabled = true;
+      try {
+        const r = await send({ content, commit: true });
+        closeActionDialog();
+        toast(`${t("et.imported", { n: r.positions.length })} · ${cashLine(r)}` + (r.fx_missing ? ` · ${t("et.fx_missing")}` : ""));
+        state.page = "holdings";
+        await loadAll();
+      } catch (err) { showError(err); commitBtn.disabled = false; }
+    };
+  });
+  const openExternally = async url => {
+    const inv = window.__TAURI__?.core?.invoke;
+    if (inv) {
+      try {
+        await inv("open_external_url", { url });
+        return true;
+      } catch (e) {
+        toast(e?.message || String(e));
+        return false;
+      }
+    }
+    const w = window.open(url, "_blank", "noopener,noreferrer");
+    return Boolean(w);
+  };
+  // Direct link, QR code and steps for the page where a provider's API keys are created.
+  const keyPageHtml = provider => {
+    const webOnly = provider === "etoro"; // the eToro phone app has no key settings
+    const isBroker = Boolean(BROKERS[provider]); // a plain link instead of a QR code
+    return `<div class="guide-box key-page" data-no-i18n>
+      <div>
+        <strong>${esc(t(`keypage.${provider}.title`))}</strong>
+        ${webOnly ? `<p style="margin:6px 0"><strong style="color:var(--warn)">${esc(t("keypage.etoro.web_only"))}</strong></p>` : ""}
+        ${isBroker ? `<p style="margin:6px 0"><a href="#" class="text-link" id="key-page-link"></a></p>` : ""}
+        <ol class="tx-sub">${t(`keypage.${provider}.steps`).split("|").map(x => `<li>${esc(x)}</li>`).join("")}</ol>
+        <div class="u-row-wrap">
+          <button class="ctl sm primary" type="button" id="key-page-open" disabled>${esc(t("keypage.open"))}</button>
+          <button class="ctl sm" type="button" id="key-page-copy" disabled>${esc(t("keypage.copy"))}</button>
+        </div>
+      </div>
+      ${isBroker ? "" : `<figure><div class="qr-box" id="key-page-qr"></div><figcaption class="tx-sub">${esc(t("keypage.scan"))}</figcaption></figure>`}
+    </div>`;
+  };
+  const bindKeyPage = async provider => {
+    const openBtn = document.getElementById("key-page-open");
+    const copyBtn = document.getElementById("key-page-copy");
+    const qr = document.getElementById("key-page-qr");
+    const link = document.getElementById("key-page-link");
+    try {
+      const page = await api(`/api/integrations/key-page/${provider}`);
+      if (qr) qr.innerHTML = page.qr_svg;
+      if (link) {
+        link.href = link.textContent = page.url;
+        link.onclick = e => { e.preventDefault(); openExternally(page.url); };
+      }
+      openBtn.onclick = () => openExternally(page.url);
+      copyBtn.onclick = async () => {
+        try { await navigator.clipboard.writeText(page.url); toast(t("keypage.copied")); }
+        catch { toast("Copy failed"); }
+      };
+      openBtn.disabled = copyBtn.disabled = false;
+    } catch (err) { toast(err.message); }
+  };
   const openEbModal = () => {
     const eb = state.integrations?.enable_banking || {};
     const curRedirect = getEbRedirectUrl();
     openActionDialog("Enable Banking", "Direct EU bank sync (credentials stored encrypted on this device)", `
       <form id="m-eb-form" class="stack u-gap-10">
+        ${keyPageHtml("enablebanking")}
         <label class="field">Application ID ${eb.application_id_masked ? `(${esc(eb.application_id_masked)})` : ""}<input name="app_id" placeholder="Leave blank to keep saved ID"></label>
         <label class="field">RSA Private Key (PEM) ${eb.has_private_key ? "(Saved encrypted)" : ""}<textarea name="pem" rows="4" placeholder="-----BEGIN PRIVATE KEY-----"></textarea></label>
         <label class="field">Allowed Redirect URL (HTTPS)
@@ -6234,7 +6442,7 @@ function bindEvents() {
         </details>
         <div id="m-eb-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="submit" id="m-eb-submit">Verify &amp; save</button>
         </div>
       </form>`, () => {
@@ -6245,6 +6453,7 @@ function bindEvents() {
           toast(ok ? "URL copied" : "Copy failed");
         };
       });
+      bindKeyPage("enablebanking");
       document.getElementById("m-eb-form").onsubmit = async e => {
         e.preventDefault();
         const errEl = document.getElementById("m-eb-err");
@@ -6264,7 +6473,9 @@ function bindEvents() {
           });
           closeActionDialog();
           toast(res.detail || "Enable Banking verified & saved");
+          const firstSetup = !state.integrations?.enable_banking?.configured;
           await loadAll();
+          if (firstSetup) startBankLink();
         } catch (err) {
           errEl.textContent = err.message || "Connection verification failed";
         } finally {
@@ -6330,20 +6541,58 @@ function bindEvents() {
       };
     },
   );
-  const openEtModal = () => {
-    const et = state.integrations?.etoro || {};
-    openActionDialog("eToro Portfolio", "Read-only holdings sync (credentials stored encrypted on this device)", `
+  // Result of connecting a broker: the keys are saved either way, so a failed import only offers a retry.
+  const showBrokerResult = (provider, res) => {
+    const line = (ok, text) => `<div class="list-row" style="justify-content:flex-start;gap:8px"><span style="color:var(--${ok ? "good" : "warn"})">${ok ? "✓" : "!"}</span><span>${esc(text)}</span></div>`;
+    openActionDialog(BROKERS[provider].title, "Read-only holdings sync (credentials stored encrypted on this device)", `
+      <div data-no-i18n>
+        ${line(true, t("et.keys_saved"))}
+        ${res.sync ? line(true, t("et.imported", { n: res.sync.position_count })) : line(false, `${t("et.import_failed")} ${res.translated ? res.sync_error : translateError(res.sync_error)}`)}
+        ${res.sync ? line(Boolean(res.sync.cash), cashLine(res.sync, provider)) : ""}
+        ${res.sync?.fx_missing ? line(false, t("et.fx_missing")) : ""}
+        <div class="u-row-end" style="margin-top:14px">
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("et.close"))}</button>
+          ${res.sync ? `<button class="ctl primary" type="button" id="m-et-view">${esc(t("et.view"))}</button>` : `<button class="ctl primary" type="button" id="m-et-retry">${esc(t("et.retry"))}</button>`}
+        </div>
+      </div>`, () => {
+      document.getElementById("ad-cancel").onclick = closeActionDialog;
+      const view = document.getElementById("m-et-view");
+      if (view) view.onclick = () => { closeActionDialog(); state.page = "holdings"; render(); };
+      const retry = document.getElementById("m-et-retry");
+      if (retry) retry.onclick = async () => {
+        retry.disabled = true;
+        let next;
+        try {
+          next = { sync: await api(`/api/integrations/${provider}/sync`, { method: "POST" }) };
+          await loadAll();
+        } catch (err) { next = { sync_error: err.message, translated: true }; }
+        closeActionDialog();
+        showBrokerResult(provider, next);
+      };
+    });
+  };
+  const openBrokerModal = provider => {
+    const broker = BROKERS[provider];
+    const et = state.integrations?.[provider] || {};
+    const daily = et.configured ? Boolean(state.integrations?.settings?.[provider]?.auto_sync_enabled) : true;
+    const replaced = et.configured ? 0 : (state.wealth?.positions || []).filter(p => p.account_name === broker.name).length;
+    openActionDialog(broker.title, "Read-only holdings sync (credentials stored encrypted on this device)", `
       <form id="m-et-form" class="stack u-gap-10">
-        <label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>
-        <label class="field">Public API key ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
-        <label class="field">User key ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        ${keyPageHtml(provider)}
+        ${broker.noDemo ? "" : `<label class="field">Environment<select name="env"><option value="real" ${et.environment === "real" ? "selected" : ""}>Real</option><option value="demo" ${et.environment === "demo" ? "selected" : ""}>Demo</option></select></label>`}
+        <label class="field">${esc(broker.keyLabel)} ${et.public_key_masked ? `(${esc(et.public_key_masked)})` : ""}<input name="pub" type="password" placeholder="Leave blank to keep saved key"></label>
+        <label class="field">${esc(broker.secretLabel)} ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="sec" type="password" placeholder="Leave blank to keep saved key"></label>
+        ${broker.passphrase ? `<label class="field">Passphrase ${et.has_user_key ? "(Saved encrypted)" : ""}<input name="passphrase" type="password" placeholder="Leave blank to keep saved key"></label>` : ""}
+        <label class="switch" data-no-i18n><input type="checkbox" name="auto_sync" ${daily ? "checked" : ""}> <span>${esc(t("et.daily"))}<br><small class="tx-sub">${esc(t("et.daily_hint"))}</small></span></label>
+        ${replaced ? `<p class="tx-sub" style="color:var(--warn)" data-no-i18n>${esc(t("broker.replaces", { n: replaced, name: broker.name }))}</p>` : ""}
         <div id="m-et-err" class="tx-sub" style="color:var(--bad);min-height:16px" role="alert"></div>
         <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="submit" id="m-et-submit">Verify &amp; save</button>
         </div>
       </form>`, () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
+      bindKeyPage(provider);
       document.getElementById("m-et-form").onsubmit = async e => {
         e.preventDefault();
         const errEl = document.getElementById("m-et-err");
@@ -6352,26 +6601,20 @@ function bindEvents() {
         submitBtn.disabled = true;
         submitBtn.textContent = "Verifying…";
         try {
-          const res = await api("/api/credentials/etoro", {
+          const res = await api(`/api/credentials/${provider}`, {
             method: "PUT",
             body: JSON.stringify({
-              environment: e.target.env.value,
+              environment: e.target.env?.value || "real",
+              passphrase: e.target.passphrase?.value || null,
               public_key: e.target.pub.value || null,
               secret_key: e.target.sec.value || null,
+              auto_sync: e.target.auto_sync.checked,
               verify: true,
             }),
           });
-          submitBtn.textContent = t("etoro.syncing");
-          let syncMsg = res.detail || "eToro verified & saved";
-          try {
-            const syncRes = await api("/api/integrations/etoro/sync", { method: "POST" });
-            syncMsg = t("etoro.connected_synced", { n: Number(syncRes?.position_count ?? 0) });
-          } catch (syncErr) {
-            syncMsg = t("etoro.saved_sync_failed", { err: syncErr?.message || String(syncErr) });
-          }
-          closeActionDialog();
-          toast(syncMsg);
           await loadAll();
+          closeActionDialog();
+          showBrokerResult(provider, res);
         } catch (err) {
           errEl.textContent = err.message || "Connection verification failed";
         } finally {
@@ -6381,29 +6624,39 @@ function bindEvents() {
       };
     });
   };
+  // Bank keys come first; once they are saved the same button goes straight to choosing a bank.
+  const startBankLink = () => (state.integrations?.enable_banking?.configured ? openEbLinkWizard : openEbModal)();
+  const btnLinkBank = document.getElementById("btn-link-bank");
+  if (btnLinkBank) btnLinkBank.onclick = startBankLink;
   const btnAddConn = document.getElementById("btn-add-connection");
   if (btnAddConn) btnAddConn.onclick = () => {
     const ebDone = Boolean(state.integrations?.enable_banking?.configured);
-    const etDone = Boolean(state.integrations?.etoro?.configured);
     const disabledStyle = "text-align:left;padding:12px 14px;opacity:0.55;cursor:not-allowed";
     const activeStyle = "text-align:left;padding:12px 14px";
     openActionDialog(
       "Add a connection",
       "Choose how you want to bring transactions or holdings into Finora",
       `<div class="stack u-gap-10">
-        <button type="button" class="event-card" id="pick-conn-eb" ${ebDone ? "disabled" : ""} style="${ebDone ? disabledStyle : activeStyle}">
+        <button type="button" class="event-card" id="pick-conn-eb" style="${activeStyle}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
             <strong>Bank sync (Enable Banking)</strong>
             ${ebDone ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
           </div>
           <div class="tx-sub" ${ebDone ? "data-no-i18n" : ""}>${ebDone ? esc(t("conn.eb_already_sub")) : "Recommended — automatic European bank sync"}</div>
         </button>
-        <button type="button" class="event-card" id="pick-conn-et" ${etDone ? "disabled" : ""} style="${etDone ? disabledStyle : activeStyle}">
+        ${Object.entries(BROKERS).map(([id, b]) => {
+          const done = Boolean(state.integrations?.[id]?.configured);
+          return `<button type="button" class="event-card" data-broker-add="${id}" ${done ? "disabled" : ""} style="${done ? disabledStyle : activeStyle}">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-            <strong>eToro portfolio (read-only)</strong>
-            ${etDone ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
+            <strong>${b.card}</strong>
+            ${done ? `<span class="tag ok" data-no-i18n>${esc(t("conn.already_badge"))}</span>` : ""}
           </div>
-          <div class="tx-sub" ${etDone ? "data-no-i18n" : ""}>${etDone ? esc(t("conn.et_already_sub")) : "Sync stock, ETF, and crypto holdings"}</div>
+          <div class="tx-sub" ${done ? "data-no-i18n" : ""}>${done ? esc(t("conn.et_already_sub")) : b.sub}</div>
+        </button>`;
+        }).join("")}
+        <button type="button" class="event-card" id="pick-conn-holdings" style="${activeStyle}" data-no-i18n>
+          <strong>${esc(t("hcsv.title"))}</strong>
+          <div class="tx-sub">${esc(t("hcsv.sub"))}</div>
         </button>
         <button type="button" class="event-card" id="pick-conn-cash" style="${activeStyle}" data-no-i18n>
           <strong>${esc(t("conn.cash_title"))}</strong>
@@ -6416,9 +6669,10 @@ function bindEvents() {
       </div>`,
       () => {
         document.getElementById("pick-conn-cash").onclick = openCashAccountModal;
+        document.getElementById("pick-conn-holdings").onclick = openHoldingsCsvModal;
         document.getElementById("pick-conn-csv").onclick = openCsvModal;
-        if (!ebDone) document.getElementById("pick-conn-eb").onclick = openEbModal;
-        if (!etDone) document.getElementById("pick-conn-et").onclick = openEtModal;
+        document.getElementById("pick-conn-eb").onclick = startBankLink;
+        document.querySelectorAll("[data-broker-add]:not([disabled])").forEach(b => { b.onclick = () => openBrokerModal(b.dataset.brokerAdd); });
       },
     );
   };
@@ -6426,8 +6680,7 @@ function bindEvents() {
   if (btnQuickCsv) btnQuickCsv.onclick = openCsvModal;
   const btnEditEb = document.getElementById("btn-edit-eb");
   if (btnEditEb) btnEditEb.onclick = openEbModal;
-  const btnEditEt = document.getElementById("btn-edit-et");
-  if (btnEditEt) btnEditEt.onclick = openEtModal;
+  document.querySelectorAll("[data-broker-edit]").forEach(b => { b.onclick = () => openBrokerModal(b.dataset.brokerEdit); });
 
   /* MCP server (external AI access) controls */
   const btnMcpToggle = document.getElementById("btn-mcp-toggle");
@@ -6452,50 +6705,40 @@ function bindEvents() {
     } catch (err) { toast(err.message); }
   };
   document.querySelectorAll("[data-mcp-tool-toggle]").forEach(cb => {
-    cb.onchange = async () => {
-      const enabledSet = new Set(
-        (state.mcpStatus?.tools || [])
-          .filter(it => !it.always_on && it.active)
-          .map(it => it.name),
-      );
-      const name = cb.dataset.mcpToolToggle;
-      const desired = cb.checked;
-      if (desired) enabledSet.add(name);
-      else enabledSet.delete(name);
-      const lblSpan = cb.closest("label")?.querySelector("span.tx-sub");
-      cb.disabled = true;
-      try {
-        const res = await api("/api/mcp/settings", {
-          method: "PUT",
-          body: JSON.stringify({
-            enabled: Boolean(state.mcpStatus?.enabled),
-            port: Number(state.mcpStatus?.port || 17422),
-            enabled_tools: Array.from(enabledSet),
-          }),
-        });
-        state.mcpStatus = res;
-        const updatedTools = res?.tools || [];
-        const updatedItem = updatedTools.find(it => it.name === name);
-        const isActive = updatedItem ? Boolean(updatedItem.active) : desired;
-        cb.checked = isActive;
-        if (lblSpan) lblSpan.textContent = isActive ? t("mcp.tool_on") : t("mcp.tool_off");
-        const heading = document.getElementById("mcp-tools-heading");
-        if (heading) {
-          heading.textContent = t(res?.running ? "mcp.tools_on" : "mcp.tools_off", {
-            n: updatedTools.filter(it => it.active).length,
-            total: updatedTools.length,
-          });
-        }
-        toast(`${name}: ${isActive ? t("mcp.tool_on") : t("mcp.tool_off")}`);
-      } catch (err) {
-        cb.checked = !desired;
-        if (lblSpan) lblSpan.textContent = !desired ? t("mcp.tool_on") : t("mcp.tool_off");
-        toast(err.message);
-      } finally {
-        cb.disabled = false;
-      }
+    cb.onchange = () => {
+      const tools = state.mcpStatus?.tools || [];
+      state.mcpDraft = stageTool(state.mcpDraft, tools, cb.dataset.mcpToolToggle, cb.checked);
+      cb.nextElementSibling.textContent = t(cb.checked ? "mcp.tool_on" : "mcp.tool_off");
+      const n = changedTools(state.mcpDraft, tools).length;
+      document.getElementById("mcp-save-bar").hidden = !n;
+      document.getElementById("mcp-save-count").textContent = t("mcp.unsaved", { n });
     };
   });
+  const btnMcpSave = document.getElementById("btn-mcp-save-tools");
+  if (btnMcpSave) btnMcpSave.onclick = async () => {
+    btnMcpSave.disabled = true;
+    try {
+      state.mcpStatus = await api("/api/mcp/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          enabled: Boolean(state.mcpStatus?.enabled),
+          port: Number(state.mcpStatus?.port || 17422),
+          enabled_tools: enabledToolsForSave(state.mcpDraft, state.mcpStatus?.tools || []),
+        }),
+      });
+      state.mcpDraft = {};
+      toast(t("mcp.saved"));
+      render();
+    } catch (err) {
+      btnMcpSave.disabled = false;
+      toast(err.message);
+    }
+  };
+  const btnMcpDiscard = document.getElementById("btn-mcp-discard-tools");
+  if (btnMcpDiscard) btnMcpDiscard.onclick = () => {
+    state.mcpDraft = {};
+    render();
+  };
 
   const btnMcpRefreshExt = document.getElementById("btn-mcp-refresh-ext");
   if (btnMcpRefreshExt) btnMcpRefreshExt.onclick = async () => {
@@ -6644,7 +6887,7 @@ function bindEvents() {
           <div class="guide-step"><span>3</span><div><strong>Scan the QR code</strong><div class="tx-sub">Pairs automatically with the Finora mobile app.</div></div></div>
         </div>
         <div class="u-row-end">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="button" id="m-enable-lan">Turn on &amp; show QR</button>
         </div>
       </div>`,
@@ -6710,19 +6953,7 @@ function bindEvents() {
       toast("Enable Banking credentials encrypted & saved"); await loadAll();
     } catch (err) { toast(err.message); }
   };
-  const EB_COUNTRIES = [
-    ["NL", "Netherlands / 荷兰"], ["BE", "Belgium / 比利时"], ["DE", "Germany / 德国"],
-    ["FR", "France / 法国"], ["ES", "Spain / 西班牙"], ["IT", "Italy / 意大利"],
-    ["AT", "Austria / 奥地利"], ["IE", "Ireland / 爱尔兰"], ["PT", "Portugal / 葡萄牙"],
-    ["PL", "Poland / 波兰"], ["LU", "Luxembourg / 卢森堡"], ["SE", "Sweden / 瑞典"],
-    ["NO", "Norway / 挪威"], ["DK", "Denmark / 丹麦"], ["FI", "Finland / 芬兰"],
-    ["GB", "United Kingdom / 英国"], ["CZ", "Czechia / 捷克"], ["SK", "Slovakia / 斯洛伐克"],
-    ["HU", "Hungary / 匈牙利"], ["RO", "Romania / 罗马尼亚"], ["BG", "Bulgaria / 保加利亚"],
-    ["HR", "Croatia / 克罗地亚"], ["SI", "Slovenia / 斯洛文尼亚"], ["EE", "Estonia / 爱沙尼亚"],
-    ["LV", "Latvia / 拉脱维亚"], ["LT", "Lithuania / 立陶宛"], ["GR", "Greece / 希腊"],
-    ["CY", "Cyprus / 塞浦路斯"], ["MT", "Malta / 马耳他"], ["IS", "Iceland / 冰岛"],
-    ["LI", "Liechtenstein / 列支敦士登"],
-  ];
+  const EB_COUNTRIES = ["NL", "BE", "DE", "FR", "ES", "IT", "AT", "IE", "PT", "PL", "LU", "SE", "NO", "DK", "FI", "GB", "CZ", "SK", "HU", "RO", "BG", "HR", "SI", "EE", "LV", "LT", "GR", "CY", "MT", "IS", "LI"];
   const openEbLinkWizard = () => {
     const wiz = {
       step: 1,
@@ -6751,20 +6982,6 @@ function bindEvents() {
           return true;
         } catch (e) {
           wiz.err = e?.message || String(e);
-          return false;
-        }
-      }
-      const w = window.open(url, "_blank", "noopener,noreferrer");
-      return Boolean(w);
-    };
-    const openExternally = async url => {
-      const inv = window.__TAURI__?.core?.invoke;
-      if (inv) {
-        try {
-          await inv("open_external_url", { url });
-          return true;
-        } catch (e) {
-          toast(e?.message || String(e));
           return false;
         }
       }
@@ -6830,7 +7047,7 @@ function bindEvents() {
             ${wiz.err ? `<div class="banner warn" style="margin:0">${esc(wiz.err)}</div>` : ""}
             <label class="field">${esc(t("ebw.country"))}
               <select id="ebw-country">
-                ${EB_COUNTRIES.map(([code, name]) => `<option value="${code}" ${wiz.country === code ? "selected" : ""}>${code} — ${esc(name)}</option>`).join("")}
+                ${EB_COUNTRIES.map(code => `<option value="${code}" ${wiz.country === code ? "selected" : ""}>${code} — ${esc(countryName(code))}</option>`).join("")}
               </select>
             </label>
             <label class="field">${esc(t("ebw.acct_type"))}
@@ -7047,8 +7264,6 @@ function bindEvents() {
     };
     renderWiz();
   };
-  const ebfind = document.getElementById("eb-find-btn");
-  if (ebfind) ebfind.onclick = openEbLinkWizard;
   const ebPaste = document.getElementById("eb-paste-code-btn");
   if (ebPaste) ebPaste.onclick = openEbPasteModal;
   const ebdf = document.getElementById("eb-date-from");
@@ -7140,13 +7355,15 @@ function bindEvents() {
       await loadAll();
     } catch (err) { toast(err.message); }
   };
-  const etsync = document.getElementById("et-sync-btn");
-  if (etsync) etsync.onclick = async () => {
-    try {
-      const res = await api("/api/integrations/etoro/sync", { method: "POST" });
-      toast(`Synced ${res.position_count} eToro positions`); await loadAll();
-    } catch (err) { toast(err.message); }
-  };
+  document.querySelectorAll("[data-broker-sync]").forEach(btn => {
+    btn.onclick = async () => {
+      const provider = btn.dataset.brokerSync;
+      try {
+        const res = await api(`/api/integrations/${provider}/sync`, { method: "POST" });
+        toast(t("broker.synced", { name: BROKERS[provider].name, n: res.position_count }) + ` · ${cashLine(res, provider)}`); await loadAll();
+      } catch (err) { toast(err.message); }
+    };
+  });
 
   /* CSV */
   const cf = document.getElementById("csv-file");
@@ -7195,7 +7412,7 @@ function bindEvents() {
           <label class="field">${esc(t("cat.del_target"))}
             <select id="del-cat-target">
               <option value="other" selected>${esc(t("cat.del_uncat_opt"))}</option>
-              ${others.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}
+              ${others.map(c => `<option value="${esc(c.id)}">${esc(tr(c.name))}</option>`).join("")}
             </select>
           </label>
           <div class="tx-sub" id="del-cat-hint">${esc(t("cat.del_hint_uncat"))}</div>
@@ -7371,7 +7588,7 @@ function bindEvents() {
         <input name="text" id="m-rule-text" required placeholder="e.g. Uber or Albert Heijn" autofocus>
       </label>
       <label class="field">Put into category
-        <select name="cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+        <select name="cat">${state.categories.map(c => `<option value="${esc(c.id)}">${esc(tr(c.name))}</option>`).join("")}</select>
       </label>
       <details class="auth-adv" id="m-rule-adv">
         <summary>Advanced: regular expression (regex)</summary>
@@ -7381,7 +7598,7 @@ function bindEvents() {
       <div style="display:flex;gap:8px;justify-content:space-between;align-items:center;flex-wrap:wrap">
         <button class="ctl sm" type="button" id="m-rule-check">Check matches</button>
         <div style="display:flex;gap:8px">
-          <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+          <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
           <button class="ctl primary" type="submit">Save rule</button>
         </div>
       </div>
@@ -7435,7 +7652,7 @@ function bindEvents() {
         <label class="field">${esc(t("xfer.pattern"))}<input name="pattern" required autofocus></label>
         <label class="field">${esc(t("xfer.target_label"))}
           <select name="target_account_id" required>
-            ${activeAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(a.provider)} · ${esc(a.currency)})</option>`).join("")}
+            ${activeAccts.map(a => `<option value="${esc(a.id)}">${esc(a.name)} (${esc(tr(a.provider))} · ${esc(a.currency)})</option>`).join("")}
           </select>
         </label>
         <label class="switch"><input type="checkbox" name="is_regex"> ${esc(t("xfer.is_regex"))}</label>
@@ -7522,6 +7739,7 @@ function bindEvents() {
   };
   const btnLogout = document.getElementById("btn-logout");
   if (btnLogout) btnLogout.onclick = async () => {
+    state.mcpDraft = {};
     await api("/api/auth/logout", { method: "POST" }).catch(() => {});
     setSessionToken("");
     toast("Signed out");
@@ -7542,7 +7760,7 @@ function bindEvents() {
               <input name="code" inputmode="numeric" maxlength="6" placeholder="123456" required autofocus>
             </label>
             <div class="u-row-end">
-              <button class="ctl ghost" type="button" id="ad-cancel">Cancel</button>
+              <button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button>
               <button class="ctl primary" type="submit">Activate 2FA</button>
             </div>
           </form>
@@ -7597,7 +7815,7 @@ function bindEvents() {
     `<form id="f-mfa-disable" class="stack u-gap-10">
       <label class="field">Current password<input name="password" type="password" required></label>
       <label class="field">Authenticator / recovery code<input name="code" required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl danger" type="submit">Disable 2FA</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7620,7 +7838,7 @@ function bindEvents() {
     `<form id="f-change-pw" class="stack u-gap-10">
       <label class="field">Current password<input name="cur" type="password" required></label>
       <label class="field">New password (min 8 chars)<input name="next" type="password" minlength="8" required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update password</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Update password</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7656,7 +7874,7 @@ function bindEvents() {
       </label>
       <label class="field" id="enc-pw-wrap">${esc(t("enc.mig_pw"))}<input name="password" type="password" autocomplete="current-password" required></label>
       <div class="banner warn" style="font-size:12px">${esc(t("enc.rk_warn"))}</div>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${esc(t("enc.mig_submit"))}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("enc.mig_submit"))}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7761,7 +7979,7 @@ function bindEvents() {
     t("enc.rk_label"),
     `<form id="f-ver-rk" class="stack u-gap-10" data-no-i18n>
       <label class="field">${esc(t("enc.rk_label"))}<input name="recovery_key" autocomplete="off" placeholder="finora-rk-XXXX-..." required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">${esc(t("enc.btn_verify_rk"))}</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">${esc(t("enc.btn_verify_rk"))}</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7805,7 +8023,7 @@ function bindEvents() {
         </select>
       </label>
       <label class="field" id="rot-pw-wrap">Password (min 8 chars)<input name="pw" type="password" minlength="8" required></label>
-      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Update mode</button></div>
+      <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Update mode</button></div>
     </form>`,
     () => {
       document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -7985,7 +8203,7 @@ function bindEvents() {
           ${headerHint}
           ${env.dek_fingerprint ? `<div class="tx-sub">Source vault DEK fingerprint: <code>${esc(env.dek_fingerprint)}</code></div>` : ""}
           ${keyInput}
-          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl primary" type="submit">Verify backup</button></div>
+          <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl primary" type="submit">Verify backup</button></div>
         </form>`,
         () => {
           document.getElementById("ad-cancel").onclick = closeActionDialog;
@@ -8004,7 +8222,7 @@ function bindEvents() {
                 <form id="f-restore" class="stack u-gap-10">
                   <div class="banner warn">SHA-256 verified: <code>${esc(v.sha256.slice(0, 16))}…</code>. This replaces the live SQLite database.</div>
                   <label class="field">Type RESTORE to confirm<input name="confirm" required autocomplete="off"></label>
-                  <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">Cancel</button><button class="ctl danger" type="submit">Restore now</button></div>
+                  <div class="u-row-end"><button class="ctl ghost" type="button" id="ad-cancel">${esc(t("common.cancel"))}</button><button class="ctl danger" type="submit">Restore now</button></div>
                 </form>`, () => {
                 document.getElementById("ad-cancel").onclick = closeActionDialog;
                 document.getElementById("f-restore").onsubmit = async ev => {
@@ -8413,6 +8631,7 @@ setInterval(() => {
   }
 }, 5000);
 
+startAutoTranslate();
 if (IS_MOBILE_TAURI) {
   bootMobileStandalone().catch(err => {
     console.error("[finora-mobile] boot failed:", err);

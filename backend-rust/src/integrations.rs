@@ -12,7 +12,33 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 const ENABLE_BANKING_API: &str = "https://api.enablebanking.com";
-const ETORO_API: &str = "https://public-api.etoro.com";
+/// Overridable so tests can run against a local stand-in.
+fn etoro_api() -> String {
+    std::env::var("ETORO_API_URL").unwrap_or_else(|_| "https://public-api.etoro.com".into())
+}
+
+fn trading212_api(environment: &str) -> String {
+    let host = if environment == "demo" { "demo" } else { "live" };
+    std::env::var("TRADING212_API_URL").unwrap_or_else(|_| format!("https://{host}.trading212.com"))
+}
+
+fn okx_api() -> String {
+    std::env::var("OKX_API_URL").unwrap_or_else(|_| "https://eea.okx.com".into())
+}
+
+fn bitvavo_api() -> String {
+    std::env::var("BITVAVO_API_URL").unwrap_or_else(|_| "https://api.bitvavo.com".into())
+}
+
+/// Brokers read with an API key pair: (provider id, name shown to the user and used as the holdings account).
+pub const BROKERS: [(&str, &str); 4] = [("etoro", "eToro"), ("trading212", "Trading 212"), ("okx", "OKX"), ("bitvavo", "Bitvavo")];
+
+/// Brokers without an official API: holdings come from a file the user exports.
+pub const CSV_BROKERS: [(&str, &str); 2] = [("degiro", "DEGIRO"), ("bux", "BUX")];
+
+pub fn broker_name(provider: &str) -> Option<&'static str> {
+    BROKERS.iter().chain(&CSV_BROKERS).find(|b| b.0 == provider).map(|b| b.1)
+}
 
 #[derive(Serialize)]
 struct EbClaims {
@@ -27,9 +53,12 @@ pub struct EnableBankingCreds {
     pub pem: Zeroizing<String>,
 }
 
-pub struct EtoroCreds {
+pub struct BrokerCreds {
+    pub provider: &'static str,
     pub public_key: Zeroizing<String>,
     pub user_key: Zeroizing<String>,
+    /// Third secret, only used by OKX. Kept in the encrypted `private_key_pem` column.
+    pub passphrase: Zeroizing<String>,
     pub environment: String,
 }
 
@@ -56,21 +85,24 @@ pub fn load_enable_banking_creds(conn: &Connection, keyring: &Keyring) -> AppRes
     })
 }
 
-pub fn load_etoro_creds(conn: &Connection, keyring: &Keyring) -> AppResult<EtoroCreds> {
-    let (pub_raw, sec_raw, env): (Option<String>, Option<String>, Option<String>) = conn
+pub fn load_broker_creds(conn: &Connection, keyring: &Keyring, provider: &'static str) -> AppResult<BrokerCreds> {
+    let name = broker_name(provider).unwrap_or(provider);
+    let (pub_raw, sec_raw, env, pass_raw): (Option<String>, Option<String>, Option<String>, Option<String>) = conn
         .query_row(
-            "SELECT public_key, secret_key, environment FROM integration_credentials WHERE provider = 'etoro'",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            "SELECT public_key, secret_key, environment, private_key_pem FROM integration_credentials WHERE provider = ?1",
+            [provider],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
-        .map_err(|_| AppError::bad_request("eToro is not configured yet"))?;
+        .map_err(|_| AppError::bad_request(format!("{name} is not configured yet")))?;
     let environment = env.unwrap_or_else(|| "real".into()).to_lowercase();
     if environment != "real" && environment != "demo" {
-        return Err(AppError::bad_request("eToro environment must be real or demo"));
+        return Err(AppError::bad_request(format!("{name} environment must be real or demo")));
     }
-    Ok(EtoroCreds {
-        public_key: decrypt_col(keyring, "etoro", "public_key", pub_raw)?,
-        user_key: decrypt_col(keyring, "etoro", "secret_key", sec_raw)?,
+    Ok(BrokerCreds {
+        provider,
+        public_key: decrypt_col(keyring, provider, "public_key", pub_raw)?,
+        user_key: decrypt_col(keyring, provider, "secret_key", sec_raw)?,
+        passphrase: if provider == "okx" { decrypt_col(keyring, provider, "private_key_pem", pass_raw)? } else { String::new().into() },
         environment,
     })
 }
@@ -505,7 +537,7 @@ fn mask_iban(acc: &Value) -> String {
 
 fn suggest_local_account(conn: &Connection, bank_name: &str, account_name: &str, currency: &str) -> (Option<String>, String) {
     let Ok(mut stmt) = conn.prepare(
-        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' ORDER BY CASE WHEN provider = 'manual' THEN 0 ELSE 1 END, name ASC",
+        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' AND account_type != 'broker_cash' ORDER BY CASE WHEN provider = 'manual' THEN 0 ELSE 1 END, name ASC",
     ) else {
         return (None, String::new());
     };
@@ -819,7 +851,7 @@ pub fn store_eb_balance(conn: &Connection, account_id: &str, account_name: &str,
 /* ================= eToro Read-Only API ================= */
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NormalizedEtoroPosition {
+pub struct BrokerPosition {
     pub symbol: String,
     pub name: String,
     pub asset_class: String,
@@ -827,6 +859,36 @@ pub struct NormalizedEtoroPosition {
     pub avg_cost: f64,
     pub current_price: f64,
     pub currency: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CashBalance {
+    pub currency: String,
+    pub amount: f64,
+}
+
+/// What a broker holds for the user. `cash` is `None` when the broker did not report it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BrokerData {
+    pub positions: Vec<BrokerPosition>,
+    pub cash: Option<Vec<CashBalance>>,
+}
+
+impl BrokerData {
+    /// Currencies that need an exchange rate.
+    pub fn currencies(&self) -> impl Iterator<Item = &str> {
+        let cash = self.cash.iter().flatten().filter(|c| c.amount != 0.0).map(|c| c.currency.as_str());
+        self.positions.iter().map(|p| p.currency.as_str()).chain(cash)
+    }
+}
+
+/// Adds up amounts per currency.
+pub fn cash_balances(amounts: impl IntoIterator<Item = (String, f64)>) -> Vec<CashBalance> {
+    let mut totals: std::collections::BTreeMap<String, f64> = Default::default();
+    for (currency, amount) in amounts {
+        *totals.entry(currency.to_uppercase()).or_default() += amount;
+    }
+    totals.into_iter().map(|(currency, amount)| CashBalance { currency, amount }).collect()
 }
 
 fn val_f64(v: &Value, key: &str) -> f64 {
@@ -847,7 +909,7 @@ fn pos_pnl(pos: &Value) -> f64 {
         .unwrap_or(0.0)
 }
 
-pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<NormalizedEtoroPosition> {
+pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<BrokerPosition> {
     let portfolio = raw.get("clientPortfolio").unwrap_or(raw);
     let mut all_pos: Vec<&Value> = Vec::new();
     if let Some(arr) = portfolio.get("positions").and_then(|v| v.as_array()) {
@@ -882,7 +944,7 @@ pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<NormalizedEtoroPosition> {
         .map(|(id, (qty, invested, mkt))| {
             let avg_cost = if qty > 0.0 { invested / qty } else { 0.0 };
             let current_price = if qty > 0.0 { mkt / qty } else { 0.0 };
-            NormalizedEtoroPosition {
+            BrokerPosition {
                 symbol: format!("ETORO-{id}"),
                 name: format!("eToro Instrument {id}"),
                 asset_class: "Stock".into(),
@@ -895,10 +957,18 @@ pub fn normalize_etoro_portfolio(raw: &Value) -> Vec<NormalizedEtoroPosition> {
         .collect()
 }
 
-pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<NormalizedEtoroPosition>> {
+/// The account's own uninvested money plus the uninvested part of copied portfolios, in dollars.
+fn etoro_cash(raw: &Value) -> Option<Vec<CashBalance>> {
+    let portfolio = raw.get("clientPortfolio").unwrap_or(raw);
+    let credit = portfolio["credit"].as_f64()?;
+    let idle: f64 = portfolio["mirrors"].as_array().into_iter().flatten().map(|m| val_f64(m, "availableAmount")).sum();
+    Some(cash_balances([("USD".to_string(), credit + idle)]))
+}
+
+async fn fetch_etoro_portfolio(creds: &BrokerCreds) -> AppResult<BrokerData> {
     let client = http_client()?;
     let res = client
-        .get(format!("{ETORO_API}/api/v1/trading/info/{}/pnl", creds.environment))
+        .get(format!("{}/api/v1/trading/info/{}/pnl", etoro_api(), creds.environment))
         .header("Accept", "application/json")
         .header("User-Agent", "FinanceOS/0.2")
         .header("x-request-id", Uuid::new_v4().to_string())
@@ -919,7 +989,7 @@ pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<Normaliz
     for p in &mut positions {
         if let Some(id_str) = p.symbol.strip_prefix("ETORO-") {
             if let Ok(resp) = client
-                .get(format!("{ETORO_API}/api/v1/market-data/instruments"))
+                .get(format!("{}/api/v1/market-data/instruments", etoro_api()))
                 .header("Accept", "application/json")
                 .header("x-request-id", Uuid::new_v4().to_string())
                 .header("x-api-key", creds.public_key.as_str())
@@ -948,10 +1018,299 @@ pub async fn fetch_etoro_portfolio(creds: &EtoroCreds) -> AppResult<Vec<Normaliz
             }
         }
     }
-    Ok(positions)
+    Ok(BrokerData { positions, cash: etoro_cash(&body) })
 }
 
-pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPosition]) -> AppResult<usize> {
+/* ================= Trading 212 Read-Only API ================= */
+
+/// "AAPL_US_EQ" -> "AAPL", "VWCEd_EQ" -> "VWCE": drops the market and the exchange letter.
+fn trading212_symbol(ticker: &str) -> String {
+    let s = ticker.strip_suffix("_EQ").unwrap_or(ticker);
+    let s = match s.rsplit_once('_') {
+        Some((head, market)) if market.len() == 2 => head,
+        _ => s,
+    };
+    let short = s.trim_end_matches(|c: char| c.is_ascii_lowercase());
+    if short.is_empty() { s } else { short }.to_string()
+}
+
+/// Uses the account-currency amounts, so the values match the Trading 212 app and prices quoted in pence need no special case.
+fn normalize_trading212_positions(raw: &Value, types: &HashMap<String, String>) -> Option<Vec<BrokerPosition>> {
+    let mut out = Vec::new();
+    for p in raw.as_array()? {
+        let quantity = p["quantity"].as_f64()?;
+        if quantity == 0.0 {
+            continue;
+        }
+        let (ticker, wallet) = (p["instrument"]["ticker"].as_str()?, &p["walletImpact"]);
+        out.push(BrokerPosition {
+            symbol: trading212_symbol(ticker),
+            name: p["instrument"]["name"].as_str().unwrap_or(ticker).to_string(),
+            asset_class: types.get(ticker).cloned().unwrap_or_default(),
+            quantity,
+            avg_cost: wallet["totalCost"].as_f64()? / quantity,
+            current_price: wallet["currentValue"].as_f64()? / quantity,
+            currency: wallet["currency"].as_str()?.to_string(),
+        });
+    }
+    Some(out)
+}
+
+fn trading212_cash(raw: &Value) -> Option<Vec<CashBalance>> {
+    let cash = &raw["cash"];
+    let amount = cash["availableToTrade"].as_f64()? + val_f64(cash, "inPies") + val_f64(cash, "reservedForOrders");
+    Some(cash_balances([(raw["currency"].as_str()?.to_string(), amount)]))
+}
+
+async fn fetch_trading212_positions(creds: &BrokerCreds) -> AppResult<BrokerData> {
+    let client = http_client()?;
+    let get = |path: &str| {
+        client
+            .get(format!("{}/api/v0/equity/{path}", trading212_api(&creds.environment)))
+            .basic_auth(creds.public_key.as_str(), Some(creds.user_key.as_str()))
+            .send()
+    };
+    let res = get("positions").await.map_err(|_| AppError::bad_request("Failed reaching Trading 212 public API"))?;
+    match res.status().as_u16() {
+        200 => {}
+        401 => return Err(AppError::bad_request("Trading 212 rejected the keys. Check both keys and the chosen environment")),
+        403 => return Err(AppError::bad_request("This Trading 212 key may not read holdings. Check its Portfolio permission and IP restriction")),
+        429 => return Err(AppError::bad_request("Trading 212 is receiving too many requests. Try again in a minute")),
+        code => return Err(AppError::bad_request(format!("Trading 212 API error {code}"))),
+    }
+    let body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid Trading 212 JSON response"))?;
+
+    // Best effort: the full instrument list is the only place that tells an ETF from a stock.
+    let mut types = HashMap::new();
+    if body.as_array().is_some_and(|a| !a.is_empty()) {
+        if let Ok(resp) = get("metadata/instruments").await {
+            for item in resp.json::<Vec<Value>>().await.unwrap_or_default() {
+                if let (Some(ticker), Some(kind)) = (item["ticker"].as_str(), item["type"].as_str()) {
+                    let class = match kind {
+                        "ETF" => "ETF",
+                        "CRYPTO" | "CRYPTOCURRENCY" => "Crypto",
+                        _ => "Stock",
+                    };
+                    types.insert(ticker.to_string(), class.to_string());
+                }
+            }
+        }
+    }
+    let positions = normalize_trading212_positions(&body, &types).ok_or_else(|| AppError::bad_request("Invalid Trading 212 JSON response"))?;
+    // Needs the key's account permission, which keys made for holdings only may lack.
+    let cash = match get("account/summary").await {
+        Ok(resp) if resp.status().is_success() => resp.json::<Value>().await.ok().and_then(|v| trading212_cash(&v)),
+        _ => None,
+    };
+    Ok(BrokerData { positions, cash })
+}
+
+/* ================= OKX Read-Only API ================= */
+
+/// Bank money on an exchange is cash, not a holding.
+const FIAT: [&str; 12] = ["EUR", "USD", "GBP", "CHF", "PLN", "CZK", "SEK", "NOK", "DKK", "TRY", "AUD", "BRL"];
+
+/// Adds up balances per coin and values them. Prices are per coin: (price, currency).
+/// The exchanges do not report what was paid, so `avg_cost` stays 0 = unknown.
+fn crypto_data(balances: Vec<(String, f64)>, price: impl Fn(&str) -> Option<(f64, &'static str)>) -> BrokerData {
+    let (fiat, balances): (Vec<_>, Vec<_>) = balances.into_iter().partition(|(coin, _)| FIAT.contains(&coin.to_uppercase().as_str()));
+    let mut totals: std::collections::BTreeMap<String, f64> = Default::default();
+    for (coin, amount) in balances {
+        *totals.entry(coin.to_uppercase()).or_default() += amount;
+    }
+    let positions = totals
+        .into_iter()
+        .filter(|(_, amount)| *amount != 0.0)
+        .filter_map(|(coin, quantity)| {
+            let known = price(&coin);
+            // Leftovers worth less than a cent would only clutter the list. Coins without a price stay visible.
+            if known.is_some_and(|(p, _)| (p * quantity).abs() < 0.01) {
+                return None;
+            }
+            let (current_price, currency) = known.unwrap_or((0.0, "EUR"));
+            Some(BrokerPosition {
+                name: coin.clone(),
+                symbol: coin,
+                asset_class: "Crypto".into(),
+                quantity,
+                avg_cost: 0.0,
+                current_price,
+                currency: currency.into(),
+            })
+        })
+        .collect();
+    BrokerData { positions, cash: Some(cash_balances(fiat)) }
+}
+
+/// Outer error: temporary or unreadable, so the whole sync must stop. Inner error: OKX's own code.
+async fn okx_get(client: &reqwest::Client, creds: &BrokerCreds, path: &str) -> AppResult<Result<Vec<Value>, String>> {
+    use base64::Engine;
+    use hmac::Mac;
+    let timestamp = Utc::now().format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string();
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(creds.user_key.as_bytes()).map_err(|e| AppError::internal(e.to_string()))?;
+    mac.update(format!("{timestamp}GET{path}").as_bytes());
+    let res = client
+        .get(format!("{}{path}", okx_api()))
+        .header("OK-ACCESS-KEY", creds.public_key.as_str())
+        .header("OK-ACCESS-SIGN", base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes()))
+        .header("OK-ACCESS-TIMESTAMP", timestamp)
+        .header("OK-ACCESS-PASSPHRASE", creds.passphrase.as_str())
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching OKX public API"))?;
+    let status = res.status().as_u16();
+    if status == 429 || status >= 500 {
+        return Err(AppError::bad_request("OKX is busy or unavailable. Try again in a minute"));
+    }
+    let body: Value = res.json().await.map_err(|_| AppError::bad_request("Invalid OKX JSON response"))?;
+    match body["code"].as_str() {
+        Some("0") => body["data"].as_array().cloned().map(Ok).ok_or_else(|| AppError::bad_request("Invalid OKX JSON response")),
+        Some(code) => Ok(Err(code.to_string())),
+        None => Err(AppError::bad_request("Invalid OKX JSON response")),
+    }
+}
+
+fn okx_error(code: String) -> AppError {
+    AppError::bad_request(match code.as_str() {
+        "50102" | "50107" | "50112" => "The clock on this computer is wrong, so OKX refused the request".to_string(),
+        "50110" | "50120" | "50121" => "This OKX key may not read holdings. Check its Read permission and IP restriction".to_string(),
+        "50103" | "50104" | "50105" | "50106" | "50111" | "50113" | "50114" | "50119" => {
+            "OKX rejected the keys. Check the API key, secret key and passphrase".to_string()
+        }
+        _ => format!("OKX API error {code}"),
+    })
+}
+
+async fn fetch_okx_positions(creds: &BrokerCreds) -> AppResult<BrokerData> {
+    let client = http_client()?;
+    let coin = |v: &Value, key: &str| (v["ccy"].as_str().unwrap_or("").to_string(), val_f64(v, key));
+    let trading = okx_get(&client, creds, "/api/v5/account/balance").await?.map_err(okx_error)?;
+    let funding = okx_get(&client, creds, "/api/v5/asset/balances").await?.map_err(okx_error)?;
+    // Not every account has the earn products; OKX then answers with a code instead of a list.
+    let savings = okx_get(&client, creds, "/api/v5/finance/savings/balance").await?.unwrap_or_default();
+    let staking = okx_get(&client, creds, "/api/v5/finance/staking-defi/orders-active").await?.unwrap_or_default();
+    let mut balances: Vec<(String, f64)> = Vec::new();
+    balances.extend(trading.iter().filter_map(|a| a["details"].as_array()).flatten().map(|d| coin(d, "eq")));
+    balances.extend(funding.iter().map(|d| coin(d, "bal")));
+    balances.extend(savings.iter().map(|d| coin(d, "amt")));
+    balances.extend(staking.iter().filter_map(|o| o["investData"].as_array()).flatten().map(|d| coin(d, "amt")));
+
+    let mut prices: HashMap<String, (f64, &'static str)> = HashMap::new();
+    for quote in ["USD", "EUR"] {
+        // Euro prices come last, so they win.
+        for t in okx_get(&client, creds, &format!("/api/v5/market/index-tickers?quoteCcy={quote}")).await?.map_err(okx_error)? {
+            if let Some((base, _)) = t["instId"].as_str().and_then(|id| id.split_once('-')) {
+                let price = val_f64(&t, "idxPx");
+                if price > 0.0 {
+                    prices.insert(base.to_string(), (price, quote));
+                }
+            }
+        }
+    }
+    Ok(crypto_data(balances, |c| prices.get(c).copied()))
+}
+
+/* ================= Bitvavo Read-Only API ================= */
+
+async fn fetch_bitvavo_positions(creds: &BrokerCreds) -> AppResult<BrokerData> {
+    use hmac::Mac;
+    let client = http_client()?;
+    let invalid = || AppError::bad_request("Invalid Bitvavo JSON response");
+    let timestamp = Utc::now().timestamp_millis().to_string();
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(creds.user_key.as_bytes()).map_err(|e| AppError::internal(e.to_string()))?;
+    mac.update(format!("{timestamp}GET/v2/balance").as_bytes());
+    let res = client
+        .get(format!("{}/v2/balance", bitvavo_api()))
+        .header("Bitvavo-Access-Key", creds.public_key.as_str())
+        .header("Bitvavo-Access-Signature", hex::encode(mac.finalize().into_bytes()))
+        .header("Bitvavo-Access-Timestamp", timestamp)
+        .send()
+        .await
+        .map_err(|_| AppError::bad_request("Failed reaching Bitvavo public API"))?;
+    let status = res.status().as_u16();
+    let body: Value = res.json().await.unwrap_or_default();
+    if status != 200 {
+        return Err(AppError::bad_request(match (status, body["errorCode"].as_i64().unwrap_or(0)) {
+            (429, _) | (_, 105) => "Bitvavo is receiving too many requests. Try again in a minute".to_string(),
+            (_, 304) => "The clock on this computer is wrong, so Bitvavo refused the request".to_string(),
+            (_, 307 | 311) => "This Bitvavo key may not read holdings. Check its View access permission and IP restriction".to_string(),
+            (_, 300..=310) => "Bitvavo rejected the keys. Check that the key is active and both keys are correct".to_string(),
+            _ => format!("Bitvavo API error {status}"),
+        }));
+    }
+    let balances = body.as_array().ok_or_else(invalid)?.iter();
+    let balances = balances.map(|b| (b["symbol"].as_str().unwrap_or("").to_string(), val_f64(b, "available") + val_f64(b, "inOrder"))).collect();
+
+    let res = client.get(format!("{}/v2/ticker/price", bitvavo_api())).send().await.map_err(|_| AppError::bad_request("Failed reaching Bitvavo public API"))?;
+    let tickers: Vec<Value> = res.json().await.map_err(|_| invalid())?;
+    let prices: HashMap<&str, f64> = tickers
+        .iter()
+        .filter_map(|t| Some((t["market"].as_str()?.strip_suffix("-EUR")?, val_f64(t, "price"))))
+        .filter(|(_, price)| *price > 0.0)
+        .collect();
+    Ok(crypto_data(balances, |c| prices.get(c).map(|p| (*p, "EUR"))))
+}
+
+pub async fn fetch_broker_data(creds: &BrokerCreds) -> AppResult<BrokerData> {
+    match creds.provider {
+        "trading212" => fetch_trading212_positions(creds).await,
+        "okx" => fetch_okx_positions(creds).await,
+        "bitvavo" => fetch_bitvavo_positions(creds).await,
+        _ => fetch_etoro_portfolio(creds).await,
+    }
+}
+
+/// One account per currency, marked `broker_cash` so it can be told apart from money at a bank.
+fn store_broker_cash(conn: &Connection, provider: &str, broker: &str, cash: &[CashBalance]) -> AppResult<()> {
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    for c in cash.iter().filter(|c| c.amount != 0.0) {
+        let id = format!("broker-cash-{provider}-{}", c.currency.to_lowercase());
+        conn.execute(
+            "INSERT OR IGNORE INTO accounts(id, provider, external_id, name, currency, account_type) VALUES (?1, ?2, ?1, ?3, ?4, 'broker_cash')",
+            params![id, provider, format!("{broker} · {}", c.currency), c.currency],
+        )?;
+    }
+    let accounts: Vec<(String, String, String)> = conn
+        .prepare("SELECT id, name, currency FROM accounts WHERE provider = ?1 AND account_type = 'broker_cash'")?
+        .query_map([provider], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_, _>>()?;
+    for (id, name, currency) in accounts {
+        // A currency that is no longer listed has been spent.
+        let amount = cash.iter().find(|c| c.currency == currency).map_or(0.0, |c| c.amount);
+        // One balance per day, so syncing often does not pile up rows.
+        conn.execute("DELETE FROM cash_balance_snapshots WHERE account_id = ?1 AND snapshot_date = ?2", params![id, today])?;
+        conn.execute(
+            "INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency, provider) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![id, name, today, amount, currency, provider],
+        )?;
+    }
+    Ok(())
+}
+
+/// An empty `asset_class` means unknown: the class from the previous sync is kept.
+/// Cash the broker did not report keeps its last known balance.
+pub fn replace_broker_data(conn: &Connection, provider: &str, data: &BrokerData) -> AppResult<usize> {
+    let positions = &data.positions;
+    let account = broker_name(provider).ok_or_else(|| AppError::bad_request(format!("Unknown provider: {provider}")))?;
+    // Asset classes are the user's own list, so a crypto exchange adds "Crypto" only on its first sync.
+    if matches!(provider, "okx" | "bitvavo") {
+        let known: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sync_runs WHERE provider = ?1 AND status = 'success') OR EXISTS (SELECT 1 FROM asset_classes WHERE lower(name) = 'crypto')",
+            [provider],
+            |r| r.get(0),
+        )?;
+        if !known {
+            conn.execute(
+                "INSERT INTO asset_classes(name, color, sort_order, is_system) SELECT 'Crypto', '#6d28d9', COALESCE(MAX(sort_order), 20) + 10, 0 FROM asset_classes",
+                [],
+            )?;
+            conn.execute("INSERT OR IGNORE INTO allocation_targets(asset_class, target_pct) VALUES ('Crypto', 0.0)", [])?;
+        }
+    }
+    let previous: HashMap<String, String> = conn
+        .prepare("SELECT upper(symbol), asset_class FROM portfolio_positions WHERE account_name = ?1")?
+        .query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
     let mut overrides: HashMap<String, String> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare("SELECT upper(symbol), asset_class FROM asset_class_overrides") {
         if let Ok(iter) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
@@ -969,11 +1328,15 @@ pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPo
         }
     }
 
-    conn.execute("DELETE FROM portfolio_positions WHERE account_name = 'eToro'", [])?;
+    // One transaction, so a failed refresh keeps the previous holdings and cash.
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM portfolio_positions WHERE account_name = ?1", [account])?;
     for p in positions {
         let sym_up = p.symbol.to_uppercase();
         let resolved_class = if let Some(ov) = overrides.get(&sym_up) {
             ov.clone()
+        } else if p.asset_class.is_empty() {
+            previous.get(&sym_up).cloned().unwrap_or_else(|| "Stock".into())
         } else if registered_classes.is_empty() || registered_classes.contains(&p.asset_class.to_lowercase()) {
             p.asset_class.clone()
         } else {
@@ -981,15 +1344,19 @@ pub fn replace_etoro_positions(conn: &Connection, positions: &[NormalizedEtoroPo
         };
         conn.execute(
             "INSERT INTO portfolio_positions(symbol, name, asset_class, account_name, quantity, avg_cost, current_price, currency)
-             VALUES (?1, ?2, ?3, 'eToro', ?4, ?5, ?6, ?7)",
-            params![p.symbol, p.name, resolved_class, p.quantity, p.avg_cost, p.current_price, p.currency],
+             VALUES (?1, ?2, ?3, ?8, ?4, ?5, ?6, ?7)",
+            params![p.symbol, p.name, resolved_class, p.quantity, p.avg_cost, p.current_price, p.currency, account],
         )?;
     }
+    if let Some(cash) = &data.cash {
+        store_broker_cash(&tx, provider, account, cash)?;
+    }
+    tx.commit()?;
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let _ = record_net_worth_snapshot(conn, &today);
     conn.execute(
-        "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES ('etoro', 'success', ?1, 'Read-only portfolio synced')",
-        params![positions.len() as i64],
+        "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES (?2, 'success', ?1, 'Read-only portfolio synced')",
+        params![positions.len() as i64, provider],
     )?;
     Ok(positions.len())
 }
@@ -1104,7 +1471,7 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
         } else {
             let masked = pk
                 .as_deref()
-                .and_then(|s| keyring.decrypt(s, "integration_credentials:public_key:etoro").ok())
+                .and_then(|s| keyring.decrypt(s, &format!("integration_credentials:public_key:{provider}")).ok())
                 .map(|p| mask_secret(&p))
                 .unwrap_or_default();
             ( !masked.is_empty(), masked, sk.is_some(), env.unwrap_or_else(|| "real".into()) )
@@ -1112,7 +1479,16 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
     };
 
     let (eb_has_app, eb_masked, eb_has_pem, _) = creds("enablebanking");
-    let (et_has_pub, et_masked, et_has_sec, et_env) = creds("etoro");
+    let broker = |provider: &str| {
+        let (has_pub, masked, has_sec, env) = creds(provider);
+        json!({
+            "configured": has_pub && has_sec,
+            "has_public_key": has_pub,
+            "public_key_masked": masked,
+            "has_user_key": has_sec,
+            "environment": env,
+        })
+    };
     let mut sess_stmt = conn.prepare(
         "SELECT aspsp_name, aspsp_country, status FROM provider_sessions
          WHERE provider = 'enablebanking' AND status = 'active'
@@ -1143,7 +1519,7 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
         })?
         .collect::<Result<_, _>>()?;
 
-    Ok(json!({
+    let mut out = json!({
         "enable_banking": {
             "configured": eb_has_app && eb_has_pem,
             "has_application_id": eb_has_app,
@@ -1152,20 +1528,24 @@ pub fn integration_overview(conn: &Connection, keyring: &Keyring) -> AppResult<V
             "active_sessions": eb_sessions,
             "sessions": eb_session_list,
         },
-        "etoro": {
-            "configured": et_has_pub && et_has_sec,
-            "has_public_key": et_has_pub,
-            "public_key_masked": et_masked,
-            "has_user_key": et_has_sec,
-            "environment": et_env,
-        },
         "recent_syncs": runs,
-    }))
+    });
+    for (provider, _) in BROKERS {
+        out[provider] = broker(provider);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shortens_trading212_tickers() {
+        for (ticker, symbol) in [("AAPL_US_EQ", "AAPL"), ("VWCEd_EQ", "VWCE"), ("BRK_B_US_EQ", "BRK_B"), ("odd", "odd")] {
+            assert_eq!(trading212_symbol(ticker), symbol);
+        }
+    }
 
     #[test]
     fn normalizes_etoro_portfolio_positions() {

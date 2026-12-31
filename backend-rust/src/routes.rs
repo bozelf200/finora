@@ -21,14 +21,17 @@ use crate::db::{has_existing_financial_data, normalize_key, open_connection, ope
 use crate::error::{AppError, AppResult};
 use crate::integrations::{
     active_eb_sync_targets, eb_exchange_code, eb_fetch_balances, eb_fetch_transactions,
-    eb_fetch_transactions_with_stats, eb_list_aspsps, eb_start_auth, fetch_etoro_portfolio,
-    integration_overview, load_enable_banking_creds, load_etoro_creds,
-    reencrypt_legacy_vault_secrets, replace_etoro_positions, store_eb_balance,
+    eb_fetch_transactions_with_stats, eb_list_aspsps, eb_start_auth, broker_name, fetch_broker_data, BrokerData, BROKERS, integration_overview,
+    load_broker_creds, load_enable_banking_creds, reencrypt_legacy_vault_secrets,
+    replace_broker_data, store_eb_balance,
     store_eb_session_pending, store_eb_transactions,
 };
 use crate::lan::{LanSettings, LanSyncManager};
 use crate::mcp::McpServerManager;
 use crate::rules::{count_pattern_hits, is_statistically_recurring, match_category};
+use crate::cash::{self, CashEntry};
+use crate::fixed_costs::{self, FixedCost};
+use crate::salary_plan::{self, SalaryPlan};
 use crate::scheduler::{list_integration_settings, seed_default_integration_settings};
 use crate::trip_report::generate_trip_pdf;
 use crate::vault::{
@@ -158,6 +161,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/events/:id/transactions", put(set_event_transactions))
         .route("/events/:id/report.pdf", get(download_event_pdf))
         // Savings Goals / Sinking Funds (小金库)
+        .route("/fixed-costs", get(get_fixed_costs).post(add_fixed_cost))
+        .route("/fixed-costs/:id", put(update_fixed_cost).delete(remove_fixed_cost))
+        .route("/cash", get(get_cash))
+        .route("/cash/entries", post(add_cash_entry))
+        .route("/cash/entries/:id/match", post(match_cash_entry))
+        .route("/salary-plan", get(get_salary_plan).put(update_salary_plan))
         .route("/goals", get(list_goals).post(create_goal))
         .route("/goals/:id", put(update_goal).delete(delete_goal))
         .route("/goals/:id/entries", post(add_goal_entry))
@@ -203,9 +212,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // CSV Import
         .route("/imports/csv/preview", post(csv_preview))
         .route("/imports/csv/commit", post(csv_commit))
-        // Direct Integrations (Enable Banking RS256 + eToro Read-Only + Scheduler)
+        .route("/imports/holdings", post(import_holdings))
+        // Direct Integrations (Enable Banking RS256 + read-only brokers + Scheduler)
         .route("/integrations/status", get(get_integrations_status))
         .route("/integrations/settings", get(get_integration_settings))
+        .route("/integrations/key-page/:provider", get(get_key_page))
         .route("/integrations/settings/:provider", put(update_integration_settings))
         .route("/integrations/sync-all", post(sync_all_integrations))
         .route("/integrations/enable-banking/aspsps", get(eb_aspsps))
@@ -214,7 +225,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/integrations/enable-banking/sync", post(eb_sync))
         .route("/integrations/enable-banking/pending-accounts", get(eb_pending_accounts))
         .route("/integrations/enable-banking/confirm-mapping", post(eb_confirm_mapping))
-        .route("/integrations/etoro/sync", post(etoro_sync))
+        .route("/integrations/etoro/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "etoro")))
+        .route("/integrations/trading212/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "trading212")))
+        .route("/integrations/okx/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "okx")))
+        .route("/integrations/bitvavo/sync", post(|State(s): State<Arc<AppState>>| broker_sync(s, "bitvavo")))
         // Encrypted SQLite Backups (.fosbak v1 passphrase & v2 X25519 public key)
         .route("/backups/status", get(backup_status))
         .route("/backups/keypair", post(backup_generate_keypair))
@@ -1987,7 +2001,7 @@ async fn get_dashboard(
         })
         .collect();
 
-    let mut astmt = conn.prepare("SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 ORDER BY name")?;
+    let mut astmt = conn.prepare("SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND account_type != 'broker_cash' ORDER BY name")?;
     let accounts: Vec<Value> = astmt
         .query_map([], |r| {
             Ok(json!({
@@ -3484,6 +3498,7 @@ async fn list_reimbursement_purchases(
 
 /* ================= Accounts Management ================= */
 
+/// Accounts to book on or link. Broker cash has no transactions, so it only shows under wealth.
 async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec<Value>>> {
     let conn = state.conn()?;
     let mut stmt = conn.prepare(
@@ -3494,6 +3509,7 @@ async fn list_accounts(State(state): State<Arc<AppState>>) -> AppResult<Json<Vec
                 ) AS sync_paused
          FROM accounts a
          LEFT JOIN transactions t ON t.account_id = a.id
+         WHERE a.account_type != 'broker_cash'
          GROUP BY a.id
          ORDER BY a.is_active DESC, a.provider ASC, a.name ASC",
     )?;
@@ -3950,6 +3966,74 @@ pub fn compute_goal_pace(remaining: f64, target_date: &str, today: chrono::Naive
     let months = ((days as f64) / 30.4375).ceil().max(1.0) as i64;
     let monthly = ((remaining / months as f64) * 100.0).ceil() / 100.0;
     (Some(months), Some(monthly))
+}
+
+fn fixed_costs_today(conn: &Connection) -> AppResult<Json<Value>> {
+    Ok(Json(fixed_costs::overview(conn, chrono::Local::now().date_naive())?))
+}
+
+async fn get_fixed_costs(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    fixed_costs_today(&state.conn()?)
+}
+
+async fn add_fixed_cost(State(state): State<Arc<AppState>>, Json(p): Json<FixedCost>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    fixed_costs::save(&conn, None, &p)?;
+    fixed_costs_today(&conn)
+}
+
+async fn update_fixed_cost(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<FixedCost>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    fixed_costs::save(&conn, Some(id), &p)?;
+    fixed_costs_today(&conn)
+}
+
+async fn remove_fixed_cost(State(state): State<Arc<AppState>>, Path(id): Path<i64>) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    fixed_costs::remove(&conn, id)?;
+    fixed_costs_today(&conn)
+}
+
+async fn get_cash(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    Ok(Json(cash::overview(&state.conn()?, chrono::Local::now().date_naive())?))
+}
+
+async fn add_cash_entry(State(state): State<Arc<AppState>>, Json(p): Json<CashEntry>) -> AppResult<Json<Value>> {
+    let (conn, today) = (state.conn()?, chrono::Local::now().date_naive());
+    cash::add_entry(&conn, &p, today)?;
+    Ok(Json(cash::overview(&conn, today)?))
+}
+
+#[derive(Deserialize)]
+struct CashMatchInput {
+    transaction_id: i64,
+}
+
+async fn match_cash_entry(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<i64>,
+    Json(p): Json<CashMatchInput>,
+) -> AppResult<Json<Value>> {
+    let (conn, today) = (state.conn()?, chrono::Local::now().date_naive());
+    cash::confirm_match(&conn, id, p.transaction_id, today)?;
+    Ok(Json(cash::overview(&conn, today)?))
+}
+
+async fn get_salary_plan(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
+    Ok(Json(salary_plan::overview(&state.conn()?, chrono::Local::now().date_naive())?))
+}
+
+async fn update_salary_plan(
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<SalaryPlan>,
+) -> AppResult<Json<Value>> {
+    let conn = state.conn()?;
+    salary_plan::save(&conn, &p)?;
+    Ok(Json(salary_plan::overview(&conn, chrono::Local::now().date_naive())?))
 }
 
 async fn list_goals(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
@@ -4652,14 +4736,18 @@ async fn list_credentials(State(state): State<Arc<AppState>>) -> AppResult<Json<
 #[derive(Deserialize)]
 struct CredentialsInput {
     application_id: Option<String>,
+    #[serde(alias = "passphrase")]
     private_key_pem: Option<String>,
     public_key: Option<String>,
     #[serde(alias = "user_key")]
     secret_key: Option<String>,
     environment: Option<String>,
     verify: Option<bool>,
+    /// Turns the daily background refresh on or off while connecting (brokers).
+    auto_sync: Option<bool>,
 }
 
+/// Checks credentials against the provider. For brokers the holdings read along the way are returned too.
 async fn verify_provider_live(
     provider: &str,
     app_id: Option<&str>,
@@ -4667,7 +4755,7 @@ async fn verify_provider_live(
     pub_k: Option<&str>,
     sec_k: Option<&str>,
     env: Option<&str>,
-) -> AppResult<String> {
+) -> AppResult<(String, Option<BrokerData>)> {
     match provider {
         "enablebanking" => {
             let aid = app_id
@@ -4684,30 +4772,39 @@ async fn verify_provider_live(
             };
             let list = eb_list_aspsps(&creds, "NL", "personal").await?;
             let count = list.as_array().map(|a| a.len()).unwrap_or(0);
-            Ok(format!("Verified with Enable Banking ({count} NL banks reachable)"))
+            Ok((format!("Verified with Enable Banking ({count} NL banks reachable)"), None))
         }
-        "etoro" => {
-            let pk = pub_k
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::bad_request("eToro Public API key is required"))?;
-            let sk = sec_k
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::bad_request("eToro User key is required"))?;
+        _ => {
+            let (id, name) = BROKERS
+                .into_iter()
+                .find(|b| b.0 == provider)
+                .ok_or_else(|| AppError::bad_request(format!("Unknown provider: {provider}")))?;
+            let (pub_label, sec_label) = match id {
+                "etoro" => ("Public API key", "User key"),
+                "okx" => ("API key", "secret key"),
+                "bitvavo" => ("API key", "API secret"),
+                _ => ("API key", "API secret key"),
+            };
+            let need = |v: Option<&str>, label: &str| {
+                v.map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string().into())
+                    .ok_or_else(|| AppError::bad_request(format!("{name} {label} is required")))
+            };
             let environment = env.unwrap_or("real").trim().to_lowercase();
             if environment != "real" && environment != "demo" {
-                return Err(AppError::bad_request("eToro environment must be real or demo"));
+                return Err(AppError::bad_request(format!("{name} environment must be real or demo")));
             }
-            let creds = crate::integrations::EtoroCreds {
-                public_key: pk.to_string().into(),
-                user_key: sk.to_string().into(),
+            let creds = crate::integrations::BrokerCreds {
+                provider: id,
+                public_key: need(pub_k, pub_label)?,
+                user_key: need(sec_k, sec_label)?,
+                passphrase: if id == "okx" { need(pem, "passphrase")? } else { String::new().into() },
                 environment,
             };
-            let positions = fetch_etoro_portfolio(&creds).await?;
-            Ok(format!("Verified with eToro ({} position(s) readable)", positions.len()))
+            let data = fetch_broker_data(&creds).await?;
+            Ok((format!("Verified with {name} ({} position(s) readable)", data.positions.len()), Some(data)))
         }
-        _ => Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
     }
 }
 
@@ -4755,7 +4852,7 @@ async fn save_credentials(
     let eff_env = pick(&p.environment, ex_env);
 
     // Verify BEFORE writing to SQLite so broken credentials are never saved as connected!
-    let verify_detail = if should_verify && matches!(provider.as_str(), "enablebanking" | "etoro") {
+    let verified = if should_verify && (provider == "enablebanking" || broker_name(&provider).is_some()) {
         Some(
             verify_provider_live(
                 &provider,
@@ -4770,6 +4867,13 @@ async fn save_credentials(
     } else {
         None
     };
+    let (verify_detail, data) = match verified {
+        Some((detail, data)) => (Some(detail), data),
+        None => (None, None),
+    };
+    if let Some(data) = &data {
+        ensure_fx(&state, data).await;
+    }
 
     let conn = state.conn()?;
     let enc = |col: &str, v: Option<&str>| -> AppResult<Option<String>> {
@@ -4797,7 +4901,22 @@ async fn save_credentials(
            updated_at = CURRENT_TIMESTAMP",
         params![provider, app_id, pem, pub_k, sec_k, p.environment],
     )?;
+    if let (Some(auto), Some(_)) = (p.auto_sync, broker_name(&provider)) {
+        seed_default_integration_settings(&conn);
+        conn.execute(
+            "UPDATE integration_settings SET auto_sync_enabled = ?1, updated_at = CURRENT_TIMESTAMP WHERE provider = ?2",
+            params![auto as i64, provider],
+        )?;
+    }
+    // The keys are already saved, so a failure here is reported instead of undoing the connection.
+    let (sync, sync_error) = match data.map(|data| store_broker_holdings(&conn, &provider, &data)) {
+        Some(Ok(summary)) => (Some(summary), None),
+        Some(Err(e)) => (None, Some(e.message)),
+        None => (None, None),
+    };
     Ok(Json(json!({
+        "sync": sync,
+        "sync_error": sync_error,
         "saved": true,
         "verified": verify_detail.is_some(),
         "detail": verify_detail.unwrap_or_default(),
@@ -4811,7 +4930,7 @@ async fn verify_credentials(
     Path(provider): Path<String>,
 ) -> AppResult<Json<Value>> {
     let keyring = state.active_keyring();
-    let detail = match provider.as_str() {
+    let (detail, _) = match provider.as_str() {
         "enablebanking" => {
             let creds = {
                 let conn = state.conn()?;
@@ -4819,14 +4938,17 @@ async fn verify_credentials(
             };
             verify_provider_live("enablebanking", Some(&creds.app_id), Some(&creds.pem), None, None, None).await?
         }
-        "etoro" => {
+        other => {
+            let (id, _) = BROKERS
+                .into_iter()
+                .find(|b| b.0 == other)
+                .ok_or_else(|| AppError::bad_request(format!("Unknown provider: {other}")))?;
             let creds = {
                 let conn = state.conn()?;
-                load_etoro_creds(&conn, &keyring)?
+                load_broker_creds(&conn, &keyring, id)?
             };
-            verify_provider_live("etoro", None, None, Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
+            verify_provider_live(id, None, Some(&creds.passphrase), Some(&creds.public_key), Some(&creds.user_key), Some(&creds.environment)).await?
         }
-        _ => return Err(AppError::bad_request(format!("Unknown provider: {provider}"))),
     };
     Ok(Json(json!({ "verified": true, "provider": provider, "detail": detail })))
 }
@@ -4850,7 +4972,25 @@ async fn csv_commit(State(state): State<Arc<AppState>>, Json(p): Json<CsvCommitI
     Ok(Json(json!({ "imported": imported, "skipped_duplicates": skipped })))
 }
 
-/* ================= Direct Integrations: Enable Banking & eToro ================= */
+#[derive(Deserialize)]
+struct HoldingsImportInput {
+    content: String,
+    #[serde(default)]
+    commit: bool,
+}
+
+/// Without `commit` this only shows what is in the file.
+async fn import_holdings(State(state): State<Arc<AppState>>, Json(p): Json<HoldingsImportInput>) -> AppResult<Json<Value>> {
+    let (provider, data) = crate::holdings_csv::parse_holdings(&p.content)?;
+    let mut fx_missing = false;
+    if p.commit {
+        ensure_fx(&state, &data).await;
+        fx_missing = store_broker_holdings(&state.conn()?, provider, &data)?["fx_missing"] == true;
+    }
+    Ok(Json(json!({ "broker": broker_name(provider), "positions": data.positions, "cash": data.cash, "committed": p.commit, "fx_missing": fx_missing })))
+}
+
+/* ================= Direct Integrations: Enable Banking & brokers ================= */
 
 async fn get_integrations_status(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
     let conn = state.conn()?;
@@ -4875,12 +5015,25 @@ struct IntegrationSettingInput {
     lookback_days: Option<i64>,
 }
 
+/// Where the user creates API keys, as a link and a locally drawn QR code. Fixed public URLs only.
+async fn get_key_page(Path(provider): Path<String>) -> AppResult<Json<Value>> {
+    let url = match provider.as_str() {
+        "etoro" => "https://www.etoro.com/settings/trade",
+        "trading212" => "https://app.trading212.com/",
+        "okx" => "https://my.okx.com/account/my-api",
+        "bitvavo" => "https://account.bitvavo.com/user/api",
+        "enablebanking" => "https://enablebanking.com/cp/applications",
+        _ => return Err(AppError::not_found("Unsupported integration provider")),
+    };
+    Ok(Json(json!({ "url": url, "qr_svg": render_qr_svg(url)? })))
+}
+
 async fn update_integration_settings(
     State(state): State<Arc<AppState>>,
     Path(provider): Path<String>,
     Json(p): Json<IntegrationSettingInput>,
 ) -> AppResult<Json<Value>> {
-    if !matches!(provider.as_str(), "ecb_fx" | "enablebanking" | "etoro") {
+    if !matches!(provider.as_str(), "ecb_fx" | "enablebanking") && broker_name(&provider).is_none() {
         return Err(AppError::bad_request("Unsupported integration provider"));
     }
     let conn = state.conn()?;
@@ -4998,28 +5151,27 @@ async fn sync_all_integrations(State(state): State<Arc<AppState>>) -> AppResult<
         json!({ "status": "skipped", "reason": "not configured or no connected accounts" })
     };
 
-    // 3. eToro (only if configured)
-    let et_creds = state
-        .conn()
-        .ok()
-        .and_then(|conn| load_etoro_creds(&conn, &state.active_keyring()).ok());
-    let et_result = if let Some(creds) = et_creds {
-        match fetch_etoro_portfolio(&creds).await {
-            Ok(pos) => match state.conn().and_then(|c| replace_etoro_positions(&c, &pos)) {
-                Ok(n) => json!({ "status": "ok", "position_count": n }),
+    let mut results = json!({ "ecb_fx": ecb_result, "enablebanking": eb_result });
+    // 3. Brokers (only if configured)
+    for (provider, _) in BROKERS {
+        let creds = state
+            .conn()
+            .ok()
+            .and_then(|conn| load_broker_creds(&conn, &state.active_keyring(), provider).ok());
+        results[provider] = if let Some(creds) = creds {
+            match fetch_broker_data(&creds).await {
+                Ok(data) => match state.conn().and_then(|c| replace_broker_data(&c, provider, &data)) {
+                    Ok(n) => json!({ "status": "ok", "position_count": n }),
+                    Err(e) => json!({ "status": "error", "error": e.message }),
+                },
                 Err(e) => json!({ "status": "error", "error": e.message }),
-            },
-            Err(e) => json!({ "status": "error", "error": e.message }),
-        }
-    } else {
-        json!({ "status": "skipped", "reason": "not configured" })
-    };
+            }
+        } else {
+            json!({ "status": "skipped", "reason": "not configured" })
+        };
+    }
 
-    Ok(Json(json!({
-        "ecb_fx": ecb_result,
-        "enablebanking": eb_result,
-        "etoro": et_result,
-    })))
+    Ok(Json(results))
 }
 
 async fn eb_aspsps(
@@ -5178,7 +5330,7 @@ async fn eb_pending_accounts(State(state): State<Arc<AppState>>) -> AppResult<Js
         })?
         .collect::<Result<_, _>>()?;
     let mut astmt = conn.prepare(
-        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' ORDER BY name ASC",
+        "SELECT id, name, currency, provider FROM accounts WHERE is_active = 1 AND provider != 'manual_cash' AND account_type != 'broker_cash' ORDER BY name ASC",
     )?;
     let local_accounts: Vec<Value> = astmt
         .query_map([], |r| {
@@ -5370,33 +5522,38 @@ async fn eb_sync(
     Ok(Json(json!({ "status": "ok", "inserted": total_inserted, "skipped": total_skipped, "date_from": date_from })))
 }
 
-async fn etoro_sync(State(state): State<Arc<AppState>>) -> AppResult<Json<Value>> {
-    let (creds, needs_fx) = {
-        let conn = state.conn()?;
-        let base = crate::wealth::base_currency(&conn);
-        let (_, has_usd_fx) = crate::wealth::lookup_fx_rate(&conn, "USD", &base);
-        (load_etoro_creds(&conn, &state.active_keyring())?, !has_usd_fx)
-    };
-    if needs_fx {
+fn missing_fx(conn: &rusqlite::Connection, data: &BrokerData) -> bool {
+    let base = crate::wealth::base_currency(conn);
+    data.currencies().any(|c| !crate::wealth::lookup_fx_rate(conn, c, &base).1)
+}
+
+/// Fetches ECB rates when one is missing for the holdings' or cash currency. Best effort.
+async fn ensure_fx(state: &AppState, data: &BrokerData) {
+    if state.conn().is_ok_and(|conn| missing_fx(&conn, data)) {
         if let Ok(xml) = fetch_ecb_xml(&state.config.ecb_fx_url).await {
             if let Ok(conn) = state.conn() {
                 let _ = store_ecb_xml(&conn, &xml);
             }
         }
     }
-    let positions = fetch_etoro_portfolio(&creds).await?;
-    let conn = state.conn()?;
-    let base = crate::wealth::base_currency(&conn);
-    let (fx_rate, fx_ok) = crate::wealth::lookup_fx_rate(&conn, "USD", &base);
-    let count = replace_etoro_positions(&conn, &positions)?;
-    Ok(Json(json!({
+}
+
+fn store_broker_holdings(conn: &rusqlite::Connection, provider: &str, data: &BrokerData) -> AppResult<Value> {
+    let count = replace_broker_data(conn, provider, data)?;
+    Ok(json!({
         "status": "ok",
         "position_count": count,
-        "currency": "USD",
-        "base_currency": base,
-        "fx_rate": fx_rate,
-        "fx_missing": !fx_ok,
-    })))
+        "cash": data.cash,
+        "base_currency": crate::wealth::base_currency(conn),
+        "fx_missing": missing_fx(conn, data),
+    }))
+}
+
+async fn broker_sync(state: Arc<AppState>, provider: &'static str) -> AppResult<Json<Value>> {
+    let creds = load_broker_creds(&state.conn()?, &state.active_keyring(), provider)?;
+    let data = fetch_broker_data(&creds).await?;
+    ensure_fx(&state, &data).await;
+    Ok(Json(store_broker_holdings(&state.conn()?, provider, &data)?))
 }
 
 /* ================= Encrypted Backups (.fosbak v1 & v2 X25519) ================= */

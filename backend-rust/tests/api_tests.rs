@@ -1392,3 +1392,981 @@ fn renamed_account_does_not_duplicate_cash_snapshots_in_wealth() {
     assert_eq!(dash.cash_accounts[0].account_name, "New Name");
     assert!((dash.cash_total - 1200.0).abs() < 0.001);
 }
+
+// FIN-006: verifying eToro keys imports the holdings right away.
+#[tokio::test]
+async fn saving_etoro_keys_syncs_holdings_immediately() {
+    use axum::{body::Body, http::Request, routing::get, Json, Router};
+    use finance_os_server::lan::LanSyncManager;
+    use finance_os_server::routes::{build_router, AppState};
+    use finance_os_server::vault::VaultKeyCache;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    // Uninvested money, as (credit, idle money in a copied portfolio); `None` = eToro leaves it out.
+    let money = Arc::new(std::sync::Mutex::new(Some((100.0, 20.0))));
+    let shown = money.clone();
+    let fake = Router::new()
+        .route(
+            "/api/v1/trading/info/demo/pnl",
+            get(move || async move {
+                let mut portfolio = json!({ "positions": [
+                    { "instrumentID": 1, "units": 2.0, "amount": 200.0 },
+                    { "instrumentID": 2, "units": 1.0, "amount": 50.0 }
+                ]});
+                if let Some((credit, idle)) = *shown.lock().unwrap() {
+                    portfolio["credit"] = json!(credit);
+                    portfolio["mirrors"] = json!([{ "availableAmount": idle, "positions": [] }]);
+                }
+                Json(json!({ "clientPortfolio": portfolio }))
+            }),
+        )
+        .route(
+            "/ecb.xml",
+            get(|| async { "<Cube><Cube time='2026-12-30'><Cube currency='USD' rate='1.25'/></Cube></Cube>" }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+    std::env::set_var("ETORO_API_URL", &base);
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("etoro.sqlite");
+    db::initialize(&db_path).unwrap();
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.bind_host = "127.0.0.1".into();
+    cfg.ecb_fx_url = format!("{base}/ecb.xml");
+    let app = build_router(Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: Arc::new(LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }));
+    let put = |body: Value| {
+        let app = app.clone();
+        async move {
+            let res = app
+                .oneshot(
+                    Request::put("/api/credentials/etoro")
+                        .header("content-type", "application/json")
+                        .body(Body::from(body.to_string()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            let status = res.status();
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+        }
+    };
+    let count = |sql: &str| -> i64 {
+        db::open_connection(&db_path).unwrap().query_row(sql, [], |r| r.get(0)).unwrap()
+    };
+    let keys = json!({ "public_key": "p", "secret_key": "s", "environment": "demo", "auto_sync": true });
+
+    let (status, body) = put(keys.clone()).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(body["sync"]["position_count"], 2, "{body}");
+    assert_eq!(body["sync"]["fx_missing"], false, "{body}");
+    assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+    // FIN-025
+    assert_eq!(body["sync"]["cash"], json!([{ "currency": "USD", "amount": 120.0 }]), "{body}");
+    assert_eq!(count("SELECT auto_sync_enabled FROM integration_settings WHERE provider = 'etoro'"), 1);
+
+    // Saving again never duplicates holdings, and leaves the daily setting alone unless told otherwise.
+    let (_, body) = put(json!({ "public_key": "p2" })).await;
+    assert_eq!(body["sync"]["position_count"], 2, "{body}");
+    assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+    assert_eq!(count("SELECT auto_sync_enabled FROM integration_settings WHERE provider = 'etoro'"), 1);
+
+    // FIN-025: cash eToro leaves out keeps its last known value; cash that is spent becomes 0.
+    *money.lock().unwrap() = None;
+    let (_, body) = put(json!({ "public_key": "p3" })).await;
+    assert_eq!((&body["sync"]["position_count"], &body["sync"]["cash"]), (&json!(2), &Value::Null), "{body}");
+    let wealth = || finance_os_server::wealth::wealth_dashboard(&db::open_connection(&db_path).unwrap()).unwrap();
+    assert_eq!(wealth().cash_accounts.iter().map(|c| c.balance).collect::<Vec<_>>(), [120.0]);
+    *money.lock().unwrap() = Some((0.0, 0.0));
+    put(json!({ "public_key": "p4" })).await;
+    assert_eq!(wealth().cash_accounts.iter().map(|c| c.balance).collect::<Vec<_>>(), [0.0]);
+
+    // If storing the holdings fails, the verified keys are still saved and the reason is reported.
+    db::open_connection(&db_path)
+        .unwrap()
+        .execute_batch("CREATE TRIGGER block BEFORE INSERT ON portfolio_positions BEGIN SELECT RAISE(ABORT, 'blocked'); END;")
+        .unwrap();
+    let (status, body) = put(json!({ "public_key": "p3" })).await;
+    assert!(status.is_success(), "{body}");
+    assert_eq!(body["saved"], true);
+    assert!(body["sync_error"].is_string(), "{body}");
+    assert_eq!(count("SELECT COUNT(*) FROM integration_credentials WHERE provider = 'etoro'"), 1);
+    // A failed refresh keeps the previous holdings instead of leaving the list empty.
+    assert_eq!(count("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'"), 2);
+}
+
+// FIN-007: the QR code and the button lead to the same official page; nothing secret or user-supplied is encoded.
+#[tokio::test]
+async fn key_page_links_are_fixed_official_urls_with_local_qr() {
+    use axum::{body::Body, http::Request};
+    use finance_os_server::auth::render_qr_svg;
+    use finance_os_server::routes::{build_router, AppState};
+    use finance_os_server::vault::VaultKeyCache;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("keys.sqlite");
+    db::initialize(&db_path).unwrap();
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.bind_host = "127.0.0.1".into();
+    let app = build_router(Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: Arc::new(finance_os_server::lan::LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }));
+    for (provider, url) in [
+        ("etoro", Some("https://www.etoro.com/settings/trade")),
+        ("trading212", Some("https://app.trading212.com/")),
+        ("okx", Some("https://my.okx.com/account/my-api")),
+        ("bitvavo", Some("https://account.bitvavo.com/user/api")),
+        ("enablebanking", Some("https://enablebanking.com/cp/applications")),
+        ("unknown", None),
+    ] {
+        let res = app
+            .clone()
+            .oneshot(Request::get(format!("/api/integrations/key-page/{provider}")).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(res.status().is_success(), url.is_some(), "{provider}");
+        if let Some(url) = url {
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["url"], url);
+            assert_eq!(body["qr_svg"], render_qr_svg(url).unwrap());
+        }
+    }
+}
+
+// FIN-008: the three parts always add up to the salary, to the cent.
+#[test]
+fn salary_split_adds_up_exactly() {
+    use finance_os_server::salary_plan::split_cents;
+    assert_eq!(split_cents(3000.0, [3.0, 5.0, 2.0]), [900.0, 1500.0, 600.0]);
+    for total in [2847.33, 0.01, 1999.99, 3210.07] {
+        for parts in [[3.0, 5.0, 2.0], [1.0, 1.0, 1.0], [50.0, 30.0, 20.0], [0.0, 1.0, 0.0]] {
+            let out = split_cents(total, parts);
+            let cents: i64 = out.iter().map(|v| (v * 100.0).round() as i64).sum();
+            assert_eq!(cents, (total * 100.0_f64).round() as i64, "{total} {parts:?} {out:?}");
+            assert!(out.iter().zip(parts).all(|(v, p)| *v >= 0.0 && (p > 0.0 || *v == 0.0)));
+        }
+    }
+}
+
+// FIN-008: finds the salary, splits it over the chosen accounts and tracks the emergency fund.
+#[tokio::test]
+async fn salary_plan_detects_salary_and_saves_choices() {
+    use axum::{body::Body, http::Request};
+    use finance_os_server::routes::{build_router, AppState};
+    use finance_os_server::salary_plan::overview;
+    use finance_os_server::vault::VaultKeyCache;
+    use serde_json::{json, Value};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("salary.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+    for (id, name) in [("pay", "ING"), ("fun", "Revolut"), ("save", "Savings")] {
+        conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES (?1, 'manual', ?1, ?2, 'EUR')", [id, name]).unwrap();
+    }
+    let tx = |ext: &str, date: &str, who: &str, amount: f64, cat: &str, transfer: i64| {
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id, is_transfer) VALUES ('pay', ?1, ?2, ?3, ?4, 'EUR', ?5, ?6)",
+            params![ext, date, who, amount, cat, transfer],
+        )
+        .unwrap();
+    };
+
+    // Default ratio is 3:5:2 and nothing is invented without a salary.
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["plan"]["need"], 3.0);
+    assert_eq!(v["plan"]["want"], 5.0);
+    assert_eq!(v["plan"]["saving"], 2.0);
+    assert!(v["salary"].is_null());
+    assert!(v["emergency"]["monthly_cost"].is_null());
+
+    for (m, spend) in [("2026-09", 900.0), ("2026-10", 1000.0), ("2026-11", 1100.0)] {
+        tx(&format!("rent{m}"), &format!("{m}-03"), "Rent", -spend, "other", 0);
+    }
+    tx("moved", "2026-11-05", "Own savings", -5000.0, "other", 1);
+    tx("nov", "2026-11-25", "ACME Payroll", 2900.0, "income", 0);
+    tx("own", "2026-12-24", "From savings", 9000.0, "income", 1);
+    tx("tikkie", "2026-12-26", "Friend", 40.0, "income", 0);
+
+    // December salary is not in yet: show November's and say so.
+    let v = overview(&conn, day("2026-12-24")).unwrap();
+    assert_eq!(v["salary"]["merchant_name"], "ACME Payroll");
+    assert_eq!(v["salary"]["arrived"], false);
+
+    // Small income in the current month must not pass for the salary.
+    let v = overview(&conn, day("2026-12-26")).unwrap();
+    assert_eq!(v["salary"]["merchant_name"], "ACME Payroll");
+    assert_eq!(v["salary"]["arrived"], false);
+    tx("dec", "2026-12-28", "ACME Payroll", 3000.0, "income", 0);
+
+    // Living costs: average of the last three full months, own transfers left out.
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["salary"]["amount"], 3000.0);
+    assert_eq!(v["salary"]["arrived"], true);
+    assert_eq!(v["emergency"]["monthly_cost"], 1000.0);
+
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.clone();
+    cfg.master_key_file = dir.path().join(".master.key");
+    cfg.bind_host = "127.0.0.1".into();
+    let app = build_router(Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: VaultKeyCache::default(),
+        lan_manager: Arc::new(finance_os_server::lan::LanSyncManager::new(&db_path, 17420)),
+        mcp_manager: Arc::new(finance_os_server::mcp::McpServerManager::new(&db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }));
+    let put = |body: Value| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::put("/api/salary-plan")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+            .status()
+        }
+    };
+    let good = json!({
+        "need": 50, "want": 30, "saving": 20,
+        "need_account_id": "pay", "want_account_id": "fun", "saving_account_id": "save",
+        "salary_payer": "ACME Payroll", "emergency_target": 6000, "emergency_account_id": "save"
+    });
+    assert!(put(good.clone()).await.is_success());
+    for (field, bad) in [("need", json!(-1)), ("saving_account_id", json!("nope")), ("emergency_target", json!(-5))] {
+        let mut body = good.clone();
+        body[field] = bad;
+        assert_eq!(put(body).await.as_u16(), 400, "{field}");
+    }
+    assert_eq!(put(json!({ "need": 0, "want": 0, "saving": 0 })).await.as_u16(), 400);
+
+    conn.execute("INSERT INTO cash_balance_snapshots(account_id, account_name, snapshot_date, balance, currency) VALUES ('save', 'Savings', '2026-12-01', 2500.0, 'EUR')", []).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    let parts: Vec<(f64, &str, bool)> = v["allocation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["amount"].as_f64().unwrap(), a["account_id"].as_str().unwrap(), a["stays"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(parts, vec![(1500.0, "pay", true), (900.0, "fun", false), (600.0, "save", false)]);
+    assert_eq!(v["emergency"]["target"], 6000.0);
+    assert_eq!(v["emergency"]["saved"], 2500.0);
+    assert_eq!(v["emergency"]["gap"], 3500.0);
+
+    // Choosing another payer overrides the guess.
+    let mut other = good.clone();
+    other["salary_payer"] = json!("Friend");
+    assert!(put(other).await.is_success());
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["salary"]["amount"], 40.0);
+}
+
+// FIN-008: encrypted vaults made by an older version have no salary table; it is added on first use.
+#[test]
+fn salary_plan_works_on_vaults_from_older_versions() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("old.sqlite");
+    let key = "ab".repeat(32);
+    db::initialize_encrypted(&path, &key).unwrap();
+    let conn = db::open_vault_connection(&path, Some(&key)).unwrap();
+    conn.execute_batch("DROP TABLE salary_plan").unwrap();
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    let v = finance_os_server::salary_plan::overview(&conn, today).unwrap();
+    assert_eq!(v["plan"]["want"], 5.0);
+
+    let mut plan = finance_os_server::salary_plan::load(&conn).unwrap();
+    plan.want = 4.0;
+    finance_os_server::salary_plan::save(&conn, &plan).unwrap();
+    assert_eq!(finance_os_server::salary_plan::load(&conn).unwrap().want, 4.0);
+}
+
+/// Router over a fresh database, plus a helper that sends one JSON request.
+fn test_app(db_path: &std::path::Path) -> axum::Router {
+    use finance_os_server::routes::{build_router, AppState};
+    let mut cfg = AppConfig::from_env();
+    cfg.database_path = db_path.to_path_buf();
+    cfg.master_key_file = db_path.with_extension("key");
+    cfg.bind_host = "127.0.0.1".into();
+    build_router(std::sync::Arc::new(AppState {
+        keyring: Keyring::load_or_init(None, None, &cfg.master_key_file).unwrap(),
+        config: cfg,
+        vault_cache: Default::default(),
+        lan_manager: std::sync::Arc::new(finance_os_server::lan::LanSyncManager::new(db_path, 17420)),
+        mcp_manager: std::sync::Arc::new(finance_os_server::mcp::McpServerManager::new(db_path, 17420)),
+        is_lan_listener: false,
+        is_tls_listener: false,
+    }))
+}
+
+async fn send(app: &axum::Router, method: &str, uri: &str, body: serde_json::Value) -> (u16, serde_json::Value) {
+    use tower::ServiceExt;
+    let req = axum::http::Request::builder()
+        .method(method)
+        .uri(uri)
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status().as_u16();
+    let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null))
+}
+
+// FIN-017: moving money between bank and wallet is neither income nor spending; counting finds the rest.
+#[tokio::test]
+async fn cash_wallet_tracks_balance_and_unrecorded_spending() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("cash.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    let app = test_app(&db_path);
+    let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank', 'enablebanking', 'bank', 'ING', 'EUR')", []).unwrap();
+    conn.execute(
+        "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id) VALUES ('bank', 'atm', ?1, 'Geldmaat', -100.0, 'EUR', 'other')",
+        [&today],
+    )
+    .unwrap();
+    let entry = |kind: &str, amount: f64| json!({ "kind": kind, "amount": amount, "booked_at": today, "label": kind });
+
+    let (_, v) = send(&app, "GET", "/api/cash", json!(null)).await;
+    assert_eq!(v["opened"], false);
+
+    // Opening balance is not income.
+    let (s, v) = send(&app, "POST", "/api/cash/entries", entry("count", 50.0)).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(v["opened"], true);
+    assert_eq!(v["balance"], 50.0);
+    assert_eq!(v["month"]["income"], 0.0);
+
+    send(&app, "POST", "/api/cash/entries", entry("income", 200.0)).await;
+    let (_, v) = send(&app, "POST", "/api/cash/entries", entry("withdraw", 100.0)).await;
+    assert_eq!(v["balance"], 350.0);
+    assert_eq!(v["month"]["income"], 200.0);
+    assert_eq!(v["month"]["withdrawn"], 100.0);
+    assert_eq!(v["month"]["spent"], 0.0);
+
+    // The bank side is only offered; it changes after the user confirms it, and nothing is counted twice.
+    let pending = v["entries"].as_array().unwrap().iter().find(|e| e["kind"] == "withdraw").unwrap().clone();
+    assert_eq!(pending["matches"][0]["merchant_name"], "Geldmaat");
+    let is_transfer = || -> i64 { conn.query_row("SELECT is_transfer FROM transactions WHERE external_id = 'atm'", [], |r| r.get(0)).unwrap() };
+    assert_eq!(is_transfer(), 0);
+    let uri = format!("/api/cash/entries/{}/match", pending["id"]);
+    let (s, v) = send(&app, "POST", &uri, json!({ "transaction_id": pending["matches"][0]["id"] })).await;
+    assert_eq!(s, 200, "{v}");
+    assert_eq!(is_transfer(), 1);
+    assert_eq!(v["balance"], 350.0);
+    assert_eq!(v["month"]["withdrawn"], 100.0);
+
+    send(&app, "POST", "/api/cash/entries", entry("deposit", 60.0)).await;
+    let mut lunch = entry("expense", 20.0);
+    lunch["category_id"] = json!("dining");
+    send(&app, "POST", "/api/cash/entries", lunch).await;
+    // 270 should be left; counting 80 shows 190 of spending that was not written down.
+    let (_, v) = send(&app, "POST", "/api/cash/entries", entry("count", 80.0)).await;
+    assert_eq!(v["balance"], 80.0);
+    assert_eq!(v["month"]["spent"], 210.0);
+    assert_eq!(v["month"]["income"], 200.0);
+    assert_eq!(v["month"]["deposited"], 60.0);
+
+    // Net worth holds the wallet once, with the counted amount.
+    let wd = wealth_dashboard(&conn).unwrap();
+    assert_eq!(wd.cash_accounts.len(), 1);
+    assert!((wd.cash_accounts[0].balance - 80.0).abs() < 0.001);
+
+    for bad in [entry("income", -5.0), entry("income", 0.0), entry("steal", 5.0), entry("count", -1.0)] {
+        assert_eq!(send(&app, "POST", "/api/cash/entries", bad).await.0, 400);
+    }
+    let mut undated = entry("income", 5.0);
+    undated["booked_at"] = json!("soon");
+    assert_eq!(send(&app, "POST", "/api/cash/entries", undated).await.0, 400);
+}
+
+// FIN-017: the ratio applies to salary plus cash, cash is spent first, savings always come from the bank.
+#[tokio::test]
+async fn salary_split_includes_cash_only_when_enabled() {
+    use finance_os_server::salary_plan::{load, overview, save};
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("mix.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    let app = test_app(&db_path);
+    let day = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank', 'manual', 'bank', 'ING', 'EUR')", []).unwrap();
+    for (ext, date) in [("nov", "2026-11-25"), ("dec", "2026-12-24")] {
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id) VALUES ('bank', ?1, ?2, 'ACME', 3000.0, 'EUR', 'income')",
+            [ext, date],
+        )
+        .unwrap();
+    }
+    // Before the last salary, in the window, and after this salary: only the middle one counts.
+    for (date, amount) in [("2026-11-20", 70.0), ("2026-12-10", 200.0), ("2026-12-28", 40.0)] {
+        let body = json!({ "kind": "income", "amount": amount, "booked_at": date, "label": "Tutoring" });
+        assert_eq!(send(&app, "POST", "/api/cash/entries", body).await.0, 200);
+    }
+    let amounts = |v: &serde_json::Value, key: &str| -> Vec<f64> { v["allocation"].as_array().unwrap().iter().map(|a| a[key].as_f64().unwrap()).collect() };
+
+    // Off by default: exactly the salary-only result.
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["plan"]["has_cash"], false);
+    assert!(v["cash"].is_null());
+    assert_eq!(amounts(&v, "amount"), [900.0, 1500.0, 600.0]);
+
+    let mut plan = load(&conn).unwrap();
+    plan.has_cash = true;
+    save(&conn, &plan).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["cash"]["received"], 200.0);
+    assert_eq!(amounts(&v, "total"), [960.0, 1600.0, 640.0]);
+    assert_eq!(amounts(&v, "cash"), [0.0, 200.0, 0.0]);
+    assert_eq!(amounts(&v, "amount"), [960.0, 1400.0, 640.0]);
+    assert_eq!(v["cash"]["withdraw"], 0.0);
+    assert_eq!(v["cash"]["deposit"], 0.0);
+
+    // 25% of the 2560 spending money in cash: 440 more has to be withdrawn.
+    plan.cash_share_pct = Some(25.0);
+    save(&conn, &plan).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["cash"]["withdraw"], 440.0);
+    assert_eq!(v["cash"]["share_pct"], 25.0);
+    assert_eq!(amounts(&v, "amount").iter().sum::<f64>() + 440.0, 3000.0);
+
+    // 5% is 128: the other 72 goes to the bank.
+    plan.cash_share_pct = Some(5.0);
+    save(&conn, &plan).unwrap();
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["cash"]["deposit"], 72.0);
+    assert_eq!(amounts(&v, "amount").iter().sum::<f64>() - 72.0, 3000.0);
+
+    plan.cash_share_pct = Some(120.0);
+    assert!(save(&conn, &plan).is_err());
+
+    // More cash than spending money: savings are still fully covered and the rest is deposited.
+    plan.cash_share_pct = None;
+    save(&conn, &plan).unwrap();
+    let body = json!({ "kind": "income", "amount": 14800.0, "booked_at": "2026-12-11", "label": "Car" });
+    send(&app, "POST", "/api/cash/entries", body).await;
+    let v = overview(&conn, day("2026-12-30")).unwrap();
+    assert_eq!(v["salary"]["merchant_name"], "ACME", "cash is never taken for the salary");
+    assert_eq!(amounts(&v, "amount"), [0.0, 0.0, 3600.0]);
+    assert_eq!(v["cash"]["deposit"], 600.0);
+}
+
+// FIN-017: the salary table of the previous release gets the cash columns on first use.
+#[test]
+fn salary_plan_adds_cash_columns_to_existing_table() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("prev.sqlite");
+    db::initialize(&path).unwrap();
+    let conn = db::open_connection(&path).unwrap();
+    conn.execute_batch(
+        "DROP TABLE salary_plan;
+         CREATE TABLE salary_plan (id INTEGER PRIMARY KEY CHECK (id = 1), need REAL NOT NULL DEFAULT 3, want REAL NOT NULL DEFAULT 5, saving REAL NOT NULL DEFAULT 2,
+            need_account_id TEXT, want_account_id TEXT, saving_account_id TEXT, salary_payer TEXT NOT NULL DEFAULT '', emergency_target REAL NOT NULL DEFAULT 0,
+            emergency_account_id TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+         INSERT INTO salary_plan(id, want, emergency_target) VALUES (1, 4, 6000);",
+    )
+    .unwrap();
+    let plan = finance_os_server::salary_plan::load(&conn).unwrap();
+    assert_eq!((plan.want, plan.emergency_target, plan.has_cash), (4.0, 6000.0, false));
+}
+
+// FIN-018: repeated payments are suggested, and only count once the user accepts them.
+#[tokio::test]
+async fn fixed_costs_are_suggested_and_managed_by_the_user() {
+    use finance_os_server::fixed_costs::overview;
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("fixed.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    conn.execute_batch("DROP TABLE IF EXISTS fixed_costs").unwrap(); // vaults from older versions
+    let app = test_app(&db_path);
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
+    conn.execute("INSERT INTO accounts(id, provider, external_id, name, currency) VALUES ('bank', 'manual', 'bank', 'ING', 'EUR')", []).unwrap();
+    let tx = |date: &str, who: &str, amount: f64, transfer: i64| {
+        conn.execute(
+            "INSERT INTO transactions(account_id, external_id, booked_at, merchant_name, amount, currency, category_id, is_transfer) VALUES ('bank', ?1, ?2, ?3, ?4, 'EUR', 'other', ?5)",
+            params![format!("{who}{date}"), date, who, amount, transfer],
+        )
+        .unwrap();
+    };
+    for m in ["10", "11", "12"] {
+        tx(&format!("2026-{m}-01"), "Landlord", -600.0, 0);
+        tx(&format!("2026-{m}-05"), "Own savings", -300.0, 1);
+        // Weekly shopping at a similar price is not a fixed cost.
+        for d in ["02", "09", "16", "23"] {
+            tx(&format!("2026-{m}-{d}"), "Supermarket", -50.0, 0);
+        }
+    }
+    tx("2025-03-10", "Insurer", -230.0, 0);
+    tx("2026-03-10", "Insurer", -240.0, 0);
+    for m in ["05", "06", "07"] {
+        tx(&format!("2026-{m}-15"), "Old gym", -30.0, 0); // cancelled long ago
+    }
+
+    let v = overview(&conn, today).unwrap();
+    let mut found: Vec<(String, f64, String)> = v["suggestions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap().into(), s["amount"].as_f64().unwrap(), s["period"].as_str().unwrap().into()))
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(found, vec![("Insurer".to_string(), 240.0, "year".to_string()), ("Landlord".to_string(), 600.0, "month".to_string())]);
+    assert_eq!(v["monthly_total"], 0.0, "suggestions do not count yet");
+
+    for s in v["suggestions"].as_array().unwrap() {
+        assert_eq!(send(&app, "POST", "/api/fixed-costs", s.clone()).await.0, 200);
+    }
+    let (_, v) = send(&app, "POST", "/api/fixed-costs", json!({ "name": "Phone", "amount": 20, "period": "month" })).await;
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+    assert_eq!(v["monthly_total"], 640.0); // 600 + 240 / 12 + 20
+    let insurer = v["items"].as_array().unwrap().iter().find(|i| i["name"] == "Insurer").unwrap();
+    assert_eq!((insurer["monthly"].as_f64(), insurer["due_month"].as_i64()), (Some(20.0), Some(3)));
+    assert!(overview(&conn, today).unwrap()["suggestions"].as_array().unwrap().is_empty(), "nothing is listed twice");
+
+    // Adding the same payment again updates it instead of doubling it.
+    send(&app, "POST", "/api/fixed-costs", json!({ "name": "landlord", "amount": 620, "period": "month" })).await;
+    let v = overview(&conn, today).unwrap();
+    assert_eq!(v["items"].as_array().unwrap().len(), 3);
+    assert_eq!(v["monthly_total"], 660.0);
+
+    let id = |v: &serde_json::Value, name: &str| v["items"].as_array().unwrap().iter().find(|i| i["name"].as_str().unwrap().eq_ignore_ascii_case(name)).unwrap()["id"].to_string();
+    let (s, v2) = send(&app, "PUT", &format!("/api/fixed-costs/{}", id(&v, "Phone")), json!({ "name": "Phone", "amount": 25, "period": "month" })).await;
+    assert_eq!((s, v2["monthly_total"].as_f64()), (200, Some(665.0)));
+
+    // A removed item stays away and is not suggested again.
+    send(&app, "DELETE", &format!("/api/fixed-costs/{}", id(&v, "Landlord")), json!(null)).await;
+    let v = overview(&conn, today).unwrap();
+    assert_eq!(v["monthly_total"], 45.0);
+    assert!(v["suggestions"].as_array().unwrap().is_empty());
+
+    for bad in [
+        json!({ "name": " ", "amount": 5, "period": "month" }),
+        json!({ "name": "x", "amount": 0, "period": "month" }),
+        json!({ "name": "x", "amount": 5, "period": "week" }),
+        json!({ "name": "x", "amount": 5, "period": "year", "due_month": 13 }),
+    ] {
+        assert_eq!(send(&app, "POST", "/api/fixed-costs", bad).await.0, 400);
+    }
+}
+
+// FIN-019: Trading 212 works like eToro: verified keys import the holdings right away.
+#[tokio::test]
+async fn trading212_keys_import_holdings_in_account_currency() {
+    use axum::{extract::Path, http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Json, Router};
+    use serde_json::json;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static METADATA_DOWN: AtomicBool = AtomicBool::new(false);
+    static POSITIONS_DOWN: AtomicBool = AtomicBool::new(false);
+    static SUMMARY_DENIED: AtomicBool = AtomicBool::new(false);
+
+    let fake = Router::new().route(
+        "/api/v0/equity/*path",
+        get(|Path(path): Path<String>, headers: HeaderMap| async move {
+            // Basic base64("key:secret")
+            if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some("Basic a2V5OnNlY3JldA==") {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            if path == "metadata/instruments" {
+                if METADATA_DOWN.load(Ordering::SeqCst) {
+                    return StatusCode::TOO_MANY_REQUESTS.into_response();
+                }
+                return Json(json!([
+                    { "ticker": "AAPL_US_EQ", "type": "STOCK" }, { "ticker": "VWCEd_EQ", "type": "ETF" }, { "ticker": "VODl_EQ", "type": "STOCK" }
+                ])).into_response();
+            }
+            if path == "account/summary" {
+                if SUMMARY_DENIED.load(Ordering::SeqCst) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                return Json(json!({ "currency": "EUR", "totalValue": 1060.0, "cash": { "availableToTrade": 50.0, "inPies": 10.0, "reservedForOrders": 5.0 } })).into_response();
+            }
+            if POSITIONS_DOWN.load(Ordering::SeqCst) {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            let pos = |ticker: &str, name: &str, cur: &str, qty: f64, price: f64, cost: f64, value: f64| json!({
+                "instrument": { "ticker": ticker, "name": name, "currency": cur }, "quantity": qty, "currentPrice": price, "averagePricePaid": price,
+                "walletImpact": { "currency": "EUR", "totalCost": cost, "currentValue": value }
+            });
+            Json(json!([
+                pos("AAPL_US_EQ", "Apple", "USD", 2.0, 250.0, 300.0, 400.0),
+                pos("VWCEd_EQ", "Vanguard FTSE All-World", "EUR", 4.0, 125.0, 440.0, 500.0),
+                pos("VODl_EQ", "Vodafone", "GBX", 100.0, 80.0, 90.0, 95.0), // quoted in pence
+            ])).into_response()
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::env::set_var("TRADING212_API_URL", format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("t212.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    conn.execute("INSERT INTO portfolio_positions(symbol, name, account_name, quantity) VALUES ('TSLA', 'Tesla', 'eToro', 1)", []).unwrap();
+    conn.execute("INSERT INTO asset_classes(name) VALUES ('ETF')", []).unwrap(); // only classes the user has are used
+    let app = test_app(&db_path);
+
+    // Wrong keys are never saved.
+    let (s, v) = send(&app, "PUT", "/api/credentials/trading212", json!({ "public_key": "key", "secret_key": "wrong", "environment": "real" })).await;
+    assert_eq!(s, 400);
+    assert!(v.to_string().contains("rejected the keys"), "{v}");
+    let (_, v) = send(&app, "GET", "/api/integrations/status", json!(null)).await;
+    assert_eq!(v["trading212"]["configured"], false);
+
+    let keys = json!({ "public_key": "key", "secret_key": "secret", "environment": "real", "auto_sync": true });
+    let (s, v) = send(&app, "PUT", "/api/credentials/trading212", keys).await;
+    assert_eq!((s, v["sync"]["position_count"].as_i64(), v["sync"]["fx_missing"].as_bool()), (200, Some(3), Some(false)), "{v}");
+    assert_eq!(v["sync"]["cash"], json!([{ "currency": "EUR", "amount": 65.0 }]), "{v}");
+    let (_, v) = send(&app, "GET", "/api/integrations/status", json!(null)).await;
+    assert_eq!(v["trading212"]["configured"], true);
+    assert_eq!(v["settings"]["trading212"]["auto_sync_enabled"], true);
+    assert_eq!(v["etoro"]["configured"], false);
+
+    let rows = || -> Vec<(String, String, f64, f64, String)> {
+        conn.prepare("SELECT symbol, asset_class, ROUND(quantity * avg_cost, 2), ROUND(quantity * current_price, 2), currency FROM portfolio_positions WHERE account_name = 'Trading 212' ORDER BY symbol")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let row = |s: &str, c: &str, cost: f64, value: f64| (s.to_string(), c.to_string(), cost, value, "EUR".to_string());
+    let expected = vec![row("AAPL", "Stock", 300.0, 400.0), row("VOD", "Stock", 90.0, 95.0), row("VWCE", "ETF", 440.0, 500.0)];
+    assert_eq!(rows(), expected);
+
+    // FIN-025: broker cash counts once in the net worth, and apart from money at the bank.
+    let (s, _) = send(&app, "POST", "/api/wealth/cash-snapshots", json!({ "account_name": "ING", "snapshot_date": "2026-12-31", "balance": 1000.0 })).await;
+    assert!(s < 300, "{s}");
+    let wealth = || finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+    let check_cash = || {
+        let w = wealth();
+        assert_eq!((w.cash_total, w.broker_cash_total, w.net_worth), (1065.0, 65.0, 1065.0 + 995.0));
+        let kinds: Vec<_> = w.cash_accounts.iter().map(|c| (c.account_name.clone(), c.is_broker)).collect();
+        assert_eq!(kinds, [("ING".to_string(), false), ("Trading 212 · EUR".to_string(), true)]);
+    };
+    check_cash();
+    // It has no transactions, so it is not offered as an account to book on or to link a bank to.
+    let (_, v) = send(&app, "GET", "/api/accounts", json!(null)).await;
+    assert!(!v.to_string().contains("Trading 212"), "{v}");
+    let (s, v) = send(&app, "GET", "/api/integrations/enable-banking/pending-accounts", json!(null)).await;
+    assert!(s == 200 && !v.to_string().contains("Trading 212"), "{s} {v}");
+
+    // Without instrument details an ETF stays an ETF, and syncing again adds nothing twice.
+    METADATA_DOWN.store(true, Ordering::SeqCst);
+    assert_eq!(send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await.0, 200);
+    assert_eq!(rows(), expected);
+    check_cash();
+
+    // A key without account access still updates the holdings and keeps the last known cash.
+    SUMMARY_DENIED.store(true, Ordering::SeqCst);
+    let (s, v) = send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await;
+    assert_eq!((s, v["position_count"].as_i64(), v["cash"].is_null()), (200, Some(3), true), "{v}");
+    check_cash();
+
+    // A failed refresh keeps the holdings, and eToro is never touched.
+    POSITIONS_DOWN.store(true, Ordering::SeqCst);
+    assert_eq!(send(&app, "POST", "/api/integrations/trading212/sync", json!(null)).await.0, 400);
+    assert_eq!(rows(), expected);
+    let etoro: i64 = conn.query_row("SELECT COUNT(*) FROM portfolio_positions WHERE account_name = 'eToro'", [], |r| r.get(0)).unwrap();
+    assert_eq!(etoro, 1);
+}
+
+// FIN-020: OKX holdings are the sum of the trading, funding and earn accounts, valued in euros where possible.
+#[tokio::test]
+async fn okx_adds_up_all_accounts() {
+    use axum::{extract::{OriginalUri, State}, http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Json, Router};
+    use base64::Engine;
+    use hmac::{Hmac, Mac};
+    use serde_json::json;
+    use std::sync::{Arc, Mutex};
+
+    // Which path currently fails, and how.
+    let broken: Arc<Mutex<Option<(&'static str, u16, &'static str)>>> = Arc::default();
+    let fake = Router::new()
+        .route(
+            "/api/v5/*path",
+            get(|State(broken): State<Arc<Mutex<Option<(&'static str, u16, &'static str)>>>>, OriginalUri(uri): OriginalUri, headers: HeaderMap| async move {
+                let path = uri.path_and_query().unwrap().as_str().to_string();
+                let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                if !path.contains("/market/") {
+                    let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"secret").unwrap();
+                    mac.update(format!("{}GET{path}", h("OK-ACCESS-TIMESTAMP")).as_bytes());
+                    let sign = base64::engine::general_purpose::STANDARD.encode(mac.finalize().into_bytes());
+                    if h("OK-ACCESS-KEY") != "key" || h("OK-ACCESS-SIGN") != sign {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "50113", "msg": "Invalid signature" }))).into_response();
+                    }
+                    if h("OK-ACCESS-PASSPHRASE") != "pass" {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": "50105", "msg": "incorrect" }))).into_response();
+                    }
+                }
+                if let Some((p, status, code)) = *broken.lock().unwrap() {
+                    if path.contains(p) {
+                        return (StatusCode::from_u16(status).unwrap(), Json(json!({ "code": code, "msg": "", "data": [] }))).into_response();
+                    }
+                }
+                let data = match path.as_str() {
+                    "/api/v5/account/balance" => json!([{ "details": [{ "ccy": "BTC", "eq": "0.1" }, { "ccy": "EUR", "eq": "50" }, { "ccy": "SHIB", "eq": "1" }] }]),
+                    "/api/v5/asset/balances" => json!([{ "ccy": "BTC", "bal": "0.2" }, { "ccy": "NEW", "bal": "10" }]),
+                    "/api/v5/finance/savings/balance" => json!([{ "ccy": "BTC", "amt": "0.3" }]),
+                    "/api/v5/finance/staking-defi/orders-active" => json!([{ "investData": [{ "ccy": "DOT", "amt": "2" }] }]),
+                    "/api/v5/market/index-tickers?quoteCcy=EUR" => json!([{ "instId": "BTC-EUR", "idxPx": "50000" }, { "instId": "DOT-EUR", "idxPx": "4" }, { "instId": "SHIB-EUR", "idxPx": "0.00001" }]),
+                    "/api/v5/market/index-tickers?quoteCcy=USD" => json!([{ "instId": "BTC-USD", "idxPx": "60000" }, { "instId": "NEW-USD", "idxPx": "2" }]),
+                    _ => return StatusCode::NOT_FOUND.into_response(),
+                };
+                Json(json!({ "code": "0", "msg": "", "data": data })).into_response()
+            }),
+        )
+        .with_state(broken.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::env::set_var("OKX_API_URL", format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("okx.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    conn.execute("INSERT INTO fx_rates(rate_date, from_currency, to_currency, rate, source) VALUES ('2026-12-30', 'USD', 'EUR', 0.5, 'test')", []).unwrap();
+    let app = test_app(&db_path);
+
+    let keys = |pass: &str| json!({ "public_key": "key", "secret_key": "secret", "passphrase": pass, "auto_sync": true });
+    let (s, v) = send(&app, "PUT", "/api/credentials/okx", keys("wrong")).await;
+    assert!(s == 400 && v.to_string().contains("passphrase"), "{v}");
+    let (s, v) = send(&app, "PUT", "/api/credentials/okx", json!({ "public_key": "key", "secret_key": "secret" })).await;
+    assert!(s == 400 && v.to_string().contains("passphrase is required"), "{v}");
+    let (s, v) = send(&app, "PUT", "/api/credentials/okx", keys("pass")).await;
+    assert_eq!((s, v["sync"]["position_count"].as_i64()), (200, Some(3)), "{v}");
+    assert_eq!(v["sync"]["cash"], json!([{ "currency": "EUR", "amount": 50.0 }]), "{v}");
+    let stored: String = conn.query_row("SELECT private_key_pem FROM integration_credentials WHERE provider = 'okx'", [], |r| r.get(0)).unwrap();
+    assert!(stored.starts_with("enc:"), "the passphrase is stored encrypted");
+
+    let rows = || -> Vec<(String, String, f64, f64, String)> {
+        conn.prepare("SELECT symbol, asset_class, ROUND(quantity, 6), current_price, currency FROM portfolio_positions WHERE account_name = 'OKX' ORDER BY symbol")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let row = |s: &str, q: f64, p: f64, c: &str| (s.to_string(), "Crypto".to_string(), q, p, c.to_string());
+    // Euros are cash (FIN-025), not a holding, and dust under one cent is left out.
+    let expected = vec![row("BTC", 0.6, 50000.0, "EUR"), row("DOT", 2.0, 4.0, "EUR"), row("NEW", 10.0, 2.0, "USD")];
+    assert_eq!(rows(), expected);
+
+    // The cost is unknown, so there is no made-up profit.
+    let w = finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+    assert_eq!((w.investment_total.round(), w.unrealized_pnl.round()), (30018.0, 0.0));
+
+    // Any temporary failure keeps the holdings, also in the earn accounts.
+    for path in ["/account/balance", "/asset/balances", "/savings/", "/staking-defi/"] {
+        *broken.lock().unwrap() = Some((path, 429, "50011"));
+        assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 400, "{path}");
+        assert_eq!(rows(), expected);
+    }
+    // An account without the earn product still works.
+    *broken.lock().unwrap() = Some(("/staking-defi/", 200, "50120"));
+    assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 200);
+    assert_eq!(rows().len(), 2);
+
+    // The Crypto class is only added on the first sync, so deleting it is respected.
+    conn.execute("DELETE FROM asset_classes WHERE name = 'Crypto'", []).unwrap();
+    *broken.lock().unwrap() = None;
+    assert_eq!(send(&app, "POST", "/api/integrations/okx/sync", json!(null)).await.0, 200);
+    let n: i64 = conn.query_row("SELECT COUNT(*) FROM asset_classes WHERE name = 'Crypto'", [], |r| r.get(0)).unwrap();
+    assert_eq!(n, 0);
+}
+
+// FIN-021
+#[tokio::test]
+async fn bitvavo_balances_become_euro_holdings() {
+    use axum::{http::{HeaderMap, StatusCode}, response::IntoResponse, routing::get, Json, Router};
+    use hmac::{Hmac, Mac};
+    use serde_json::json;
+
+    let fake = Router::new()
+        .route(
+            "/v2/balance",
+            get(|headers: HeaderMap| async move {
+                let h = |k: &str| headers.get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+                let mut mac = Hmac::<sha2::Sha256>::new_from_slice(b"secret").unwrap();
+                mac.update(format!("{}GET/v2/balance", h("Bitvavo-Access-Timestamp")).as_bytes());
+                if h("Bitvavo-Access-Key") == "noview" {
+                    return (StatusCode::FORBIDDEN, Json(json!({ "errorCode": 311, "error": "" }))).into_response();
+                }
+                if h("Bitvavo-Access-Key") == "busy" {
+                    return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "errorCode": 105, "error": "" }))).into_response();
+                }
+                if h("Bitvavo-Access-Signature") != hex::encode(mac.finalize().into_bytes()) {
+                    return (StatusCode::FORBIDDEN, Json(json!({ "errorCode": 309, "error": "" }))).into_response();
+                }
+                Json(json!([
+                    { "symbol": "EUR", "available": "100", "inOrder": "0" },
+                    { "symbol": "BTC", "available": "0.1", "inOrder": "0.2" },
+                    { "symbol": "ODD", "available": "3", "inOrder": "0" }
+                ]))
+                .into_response()
+            }),
+        )
+        .route("/v2/ticker/price", get(|| async { Json(json!([{ "market": "BTC-EUR", "price": "50000" }, { "market": "BTC-USDC", "price": "1" }, { "market": "NOPRICE-EUR" }])) }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    std::env::set_var("BITVAVO_API_URL", format!("http://{}", listener.local_addr().unwrap()));
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("bitvavo.sqlite");
+    db::initialize(&db_path).unwrap();
+    let app = test_app(&db_path);
+    let keys = |key: &str, secret: &str| json!({ "public_key": key, "secret_key": secret });
+    for (key, secret, msg) in [("key", "wrong", "rejected the keys"), ("noview", "secret", "View access"), ("busy", "secret", "too many requests")] {
+        let (s, v) = send(&app, "PUT", "/api/credentials/bitvavo", keys(key, secret)).await;
+        assert!(s == 400 && v.to_string().contains(msg), "{v}");
+    }
+    let (s, v) = send(&app, "PUT", "/api/credentials/bitvavo", keys("key", "secret")).await;
+    assert_eq!((s, v["sync"]["position_count"].as_i64()), (200, Some(2)), "{v}");
+    assert_eq!(v["sync"]["cash"], json!([{ "currency": "EUR", "amount": 100.0 }]), "{v}");
+    let conn = db::open_connection(&db_path).unwrap();
+    let rows: Vec<(String, String, f64, f64)> = conn
+        .prepare("SELECT symbol, asset_class, ROUND(quantity, 6), current_price FROM portfolio_positions WHERE account_name = 'Bitvavo' AND currency = 'EUR' ORDER BY symbol")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    // A coin without a euro market stays visible with price 0.
+    assert_eq!(rows, [("BTC".into(), "Crypto".into(), 0.3, 50000.0), ("ODD".into(), "Crypto".into(), 3.0, 0.0)]);
+}
+
+// FIN-022: holdings files of brokers without an API.
+#[tokio::test]
+async fn degiro_and_bux_files_replace_holdings() {
+    use serde_json::json;
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("holdings.sqlite");
+    db::initialize(&db_path).unwrap();
+    let conn = db::open_connection(&db_path).unwrap();
+    for (cur, rate) in [("USD", 0.5), ("GBP", 1.2)] {
+        conn.execute("INSERT INTO fx_rates(rate_date, from_currency, to_currency, rate, source) VALUES ('2026-12-30', ?1, 'EUR', ?2, 'test')", rusqlite::params![cur, rate]).unwrap();
+    }
+    let app = test_app(&db_path);
+    let rows = |account: &str| -> Vec<(String, f64, f64, f64, String)> {
+        conn.prepare("SELECT symbol, ROUND(quantity, 6), ROUND(avg_cost, 4), ROUND(current_price, 4), currency FROM portfolio_positions WHERE account_name = ?1 ORDER BY symbol")
+            .unwrap()
+            .query_map([account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+
+    // Decimal commas, a cash row, a share in pence and a bond priced in percent.
+    let degiro = "Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\n\
+        CASH & CASH FUND & FTX CASH (EUR),,,,EUR,\"500,00\",\"500,00\"\n\
+        APPLE INC,US0378331005,10,\"195,00\",USD,\"1950,00\",\"975,00\"\n\
+        UK SHARE,GB0000000001,100,\"250,00\",GBX,\"25.000,00\",\"300,00\"\n\
+        BOND,NL0000000002,1000,\"98,50\",EUR,\"985,00\",\"985,00\"\n";
+    let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": degiro })).await;
+    assert_eq!((s, v["broker"].as_str(), v["positions"].as_array().map(Vec::len), v["committed"].as_bool()), (200, Some("DEGIRO"), Some(3), Some(false)), "{v}");
+    assert!(rows("DEGIRO").is_empty(), "a preview writes nothing");
+    // FIN-025
+    assert_eq!(v["cash"], json!([{ "currency": "EUR", "amount": 500.0 }]), "{v}");
+    let cash = || -> Vec<(String, f64)> {
+        let w = finance_os_server::wealth::wealth_dashboard(&conn).unwrap();
+        w.cash_accounts.into_iter().filter(|c| c.is_broker).map(|c| (c.account_name, c.balance)).collect()
+    };
+    assert!(cash().is_empty(), "a preview writes nothing");
+    let expected = vec![
+        ("GB0000000001".to_string(), 100.0, 0.0, 2.5, "GBP".to_string()),
+        ("NL0000000002".to_string(), 1000.0, 0.0, 0.985, "EUR".to_string()),
+        ("US0378331005".to_string(), 10.0, 0.0, 195.0, "USD".to_string()),
+    ];
+    for _ in 0..2 {
+        let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": degiro, "commit": true })).await;
+        assert_eq!((s, v["committed"].as_bool()), (200, Some(true)), "{v}");
+        assert_eq!(rows("DEGIRO"), expected, "importing again replaces");
+        assert_eq!(cash(), [("DEGIRO · EUR".to_string(), 500.0)]);
+    }
+
+    let head = "Transaction Time (CET),Transaction Category,Transaction Type,Transfer Type,Transaction Amount,Transaction Currency,Cash Balance Amount,Asset Id,Asset Name,Asset Quantity,Asset Price,Asset Currency\n";
+    let bux = |lines: &str| format!("{head}{lines}");
+    // Newest first, with a sale, a 4-for-1 split, a closed position and rows without shares.
+    let good = bux("\
+        2026-03-02 10:00:00,corporate_actions,General Corporate Action,ASSET_DEPOSIT,1000,USD,,US0378331005,Apple,8,125,USD\n\
+        2026-03-02 09:59:00,corporate_actions,General Corporate Action,ASSET_REDEEM,-1000,USD,,US0378331005,Apple,2,500,USD\n\
+        2026-02-01 10:00:00,dividends,Cash Dividend,,3,EUR,12.5,NL0011821202,ING,,,\n\
+        2026-01-05 10:00:00,trades,Sell Trade,,40,EUR,10,NL0011821202,ING,2,20,EUR\n\
+        2026-01-04 10:00:00,trades,Buy Trade,CASH_DEBIT,-5,EUR,10,IE0000000001,Gone,1,5,EUR\n\
+        2026-01-04 11:00:00,trades,Sell Trade,CASH_CREDIT,5,EUR,10,IE0000000001,Gone,1,5,EUR\n\
+        2026-01-03 10:00:00,trades,Buy Trade,,-800,EUR,10,US0378331005,Apple,2,400,USD\n\
+        2026-01-02 10:00:00,trades,Buy Trade,,-20,EUR,10,NL0011821202,ING,2,14,EUR\n\
+        2026-01-01 10:00:00,trades,Buy Trade,,-20,EUR,10,NL0011821202,ING,2,10,EUR\n");
+    let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": good, "commit": true })).await;
+    assert_eq!((s, v["broker"].as_str()), (200, Some("BUX")), "{v}");
+    let held = vec![("NL0011821202".to_string(), 2.0, 12.0, 20.0, "EUR".to_string()), ("US0378331005".to_string(), 8.0, 100.0, 125.0, "USD".to_string())];
+    assert_eq!(rows("BUX"), held);
+    assert_eq!(rows("DEGIRO"), expected, "other brokers are left alone");
+    // The balance after the last transaction that shows one.
+    let both = [("BUX · EUR".to_string(), 12.5), ("DEGIRO · EUR".to_string(), 500.0)];
+    assert_eq!(cash(), both);
+
+    // Anything that cannot be read with certainty is refused and changes nothing.
+    let t = "2026-01-01 10:00:00";
+    for (content, msg) in [
+        (bux(&format!("{t},trades,Sell Trade,,5,EUR,1,NL1,ING,1,5,EUR\n")), "complete"),
+        (bux(&format!("{t},trades,Swap Trade,,5,EUR,1,NL1,ING,1,5,EUR\n")), "Swap Trade"),
+        (bux(&format!("{t},trades,Buy Trade,,5,EUR,1,NL1,ING,abc,5,EUR\n")), "row 1"),
+        ("Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nX,US1,10,\"1,234\",EUR,\"12,340.00\",1\n".into(), "row 1"),
+        ("Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nCASH,,,,EUR,abc,1\n".into(), "row 1"),
+        ("Date,Time,Product,ISIN,Reference exchange,Venue,Quantity,Price\n".into(), "Portfolio.csv"),
+        ("date,amount\n2026-01-01,5\n".into(), "not a DEGIRO or BUX"),
+        (bux(""), "no holdings"),
+    ] {
+        let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": content, "commit": true })).await;
+        assert!(s == 400 && v.to_string().contains(msg), "{msg}: {v}");
+    }
+    assert_eq!((rows("BUX"), rows("DEGIRO")), (held, expected));
+    assert_eq!(cash(), both);
+
+    // Everything sold: only cash is left, and the holdings go.
+    let sold = "Product,Symbol/ISIN,Amount,Closing,Local value,,Value in EUR\nCASH,,,,EUR,\"700,00\",\"700,00\"\n";
+    let (s, v) = send(&app, "POST", "/api/imports/holdings", json!({ "content": sold, "commit": true })).await;
+    assert_eq!(s, 200, "{v}");
+    assert!(rows("DEGIRO").is_empty());
+    assert_eq!(cash()[1].1, 700.0);
+}

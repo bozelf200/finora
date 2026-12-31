@@ -81,6 +81,8 @@ pub struct CashAccountRow {
     pub balance_base: f64,
     pub currency: String,
     pub provider: String,
+    /// Uninvested money at a broker, as opposed to money at a bank or in a wallet.
+    pub is_broker: bool,
     pub source: String,
     pub source_label: String,
 }
@@ -98,7 +100,9 @@ pub struct FxRateRow {
 pub struct WealthDashboard {
     pub base_currency: String,
     pub gross_assets: f64,
+    /// Includes `broker_cash_total`.
     pub cash_total: f64,
+    pub broker_cash_total: f64,
     pub investment_total: f64,
     pub etf_total: f64,
     pub stock_total: f64,
@@ -217,7 +221,8 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
 
     // Cash accounts (latest snapshot per stable account_id — prevents duplicates after account rename)
     let mut stmt = conn.prepare(
-        "SELECT c.id, COALESCE(NULLIF(trim(a.name), ''), c.account_name), c.snapshot_date, c.balance, c.currency, c.provider
+        "SELECT c.id, COALESCE(NULLIF(trim(a.name), ''), c.account_name), c.snapshot_date, c.balance, c.currency, c.provider,
+                COALESCE(a.account_type = 'broker_cash', 0)
          FROM cash_balance_snapshots c
          LEFT JOIN accounts a ON a.id = c.account_id
          WHERE c.id IN (SELECT MAX(id) FROM cash_balance_snapshots GROUP BY account_id)
@@ -239,6 +244,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                 balance_base: bal * fx,
                 currency: cur,
                 provider: r.get(5)?,
+                is_broker: r.get(6)?,
                 source: "local".into(),
                 source_label: String::new(),
             })
@@ -262,7 +268,8 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
             }
             let mkt = qty * price;
             let value_base = mkt * fx;
-            let cost_base = qty * avg * fx;
+            // Unknown cost (0) means no profit or loss, as for external positions below.
+            let cost_base = if avg > 0.0 { qty * avg * fx } else { value_base };
             let pnl = value_base - cost_base;
             let pnl_pct = if cost_base > 0.0 { (pnl / cost_base) * 100.0 } else { 0.0 };
             Ok(Position {
@@ -358,6 +365,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
                         balance_base: bal * fx,
                         currency: cur,
                         provider: "external".into(),
+                        is_broker: false,
                         source: "external".into(),
                         source_label: label,
                     });
@@ -411,6 +419,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
 
     // Recompute totals including external_assets rows
     let cash_total: f64 = cash_accounts.iter().map(|c| c.balance_base).sum();
+    let broker_cash_total: f64 = cash_accounts.iter().filter(|c| c.is_broker).map(|c| c.balance_base).sum();
     let etf_total: f64 = positions.iter().filter(|p| p.asset_class == "ETF").map(|p| p.value_base).sum();
     let stock_total: f64 = positions.iter().filter(|p| p.asset_class == "Stock").map(|p| p.value_base).sum();
     let crypto_total: f64 = positions.iter().filter(|p| p.asset_class == "Crypto").map(|p| p.value_base).sum();
@@ -568,6 +577,7 @@ pub fn wealth_dashboard(conn: &Connection) -> AppResult<WealthDashboard> {
         base_currency: base,
         gross_assets,
         cash_total,
+        broker_cash_total,
         investment_total,
         etf_total,
         stock_total,
