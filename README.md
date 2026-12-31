@@ -131,6 +131,10 @@ pages/            Static GitHub Pages (Enable Banking callback, privacy, terms, 
 docs/             Local MCP server guide and prompt templates
 ```
 
+## Contributing
+
+Pull requests are welcome! See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the repo change map, PR merge rules, invariants, and local test commands (and **[AGENTS.md](AGENTS.md)** for AI coding agents).
+
 ## License
 
 Released under the [MIT License](LICENSE).
