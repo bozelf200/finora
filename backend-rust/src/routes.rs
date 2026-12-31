@@ -3705,7 +3705,18 @@ async fn sync_single_account(
         .and_then(|p| p.date_from.clone())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| (chrono::Utc::now() - chrono::Duration::days(90)).format("%Y-%m-%d").to_string());
-    let (txs, stats) = eb_fetch_transactions_with_stats(&creds, &uid, Some(&date_from)).await?;
+    let (txs, stats) = match eb_fetch_transactions_with_stats(&creds, &uid, Some(&date_from)).await {
+        Ok(res) => res,
+        Err(e) => {
+            if let Ok(conn) = state.conn() {
+                let _ = conn.execute(
+                    "INSERT INTO sync_runs(provider, status, imported_count, detail) VALUES (?1, 'error', 0, ?2)",
+                    params![provider, format!("{name}: {}", e.message)],
+                );
+            }
+            return Err(e);
+        }
+    };
     let bals = eb_fetch_balances(&creds, &uid).await.unwrap_or_default();
     let (inserted, skipped) = {
         let conn = state.conn()?;
