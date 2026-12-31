@@ -1463,7 +1463,8 @@ html.is-mac-app ::-webkit-scrollbar-track { background: transparent; }
 }
 
 /* ================= Animated Screen Lock Overlay ================= */
-#app-shell.is-locked {
+#app-shell.is-locked,
+#auth-root.is-locked {
   filter: blur(18px) saturate(1.15);
   transform: scale(0.985);
   pointer-events: none;

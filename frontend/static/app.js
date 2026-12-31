@@ -1,6 +1,6 @@
 /* 财序 · Finora — Cobalt Studio Production Client (Rust API v0.2) */
-import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.63";
-import { bootMobileStandalone } from "./mobile.js?v=2.26.63";
+import { LANG_OPTIONS, getLang, setLang, getBrandName, getDateLocale, t, applyStaticI18n, translateUiText } from "./i18n.js?v=2.26.64";
+import { bootMobileStandalone } from "./mobile.js?v=2.26.64";
 
 const getThemePref = () => localStorage.getItem("finora_theme") || "system";
 function resolveEffectiveTheme(pref = getThemePref()) {
@@ -7988,9 +7988,12 @@ function formatLockClock() {
 function showLockScreen(reason = "Locked") {
   const root = document.getElementById("lock-screen");
   const shell = document.getElementById("app-shell");
+  const authRoot = document.getElementById("auth-root");
   if (!root) return;
+  document.getElementById("onb-lightbox")?.remove();
   isScreenLockedUi = true;
   if (shell) shell.classList.add("is-locked");
+  if (authRoot && !authRoot.hidden) authRoot.classList.add("is-locked");
   const user = state.authStatus?.username || "Finora";
   const { time, date } = formatLockClock();
 
@@ -8090,8 +8093,9 @@ function showLockScreen(reason = "Locked") {
           state.authStatus.screen_locked = false;
           state.authStatus.vault_locked = false;
           lastActivityMs = Date.now();
+          const stayInAuth = !document.getElementById("auth-root")?.hidden;
           hideLockScreen();
-          await loadAll();
+          if (!stayInAuth) await loadAll();
         } catch (err) {
           const msg = String(err || "");
           if (!msg.toLowerCase().includes("cancel")) errEl.textContent = msg;
@@ -8160,8 +8164,9 @@ function showLockScreen(reason = "Locked") {
       state.authStatus.screen_locked = false;
       state.authStatus.vault_locked = false;
       lastActivityMs = Date.now();
+      const stayInAuth = !document.getElementById("auth-root")?.hidden;
       hideLockScreen();
-      await loadAll();
+      if (!stayInAuth) await loadAll();
     } catch {
       errEl.textContent = "Unable to reach backend";
     }
@@ -8189,9 +8194,11 @@ function showLockScreen(reason = "Locked") {
 function hideLockScreen(instant = false) {
   const root = document.getElementById("lock-screen");
   const shell = document.getElementById("app-shell");
+  const authRoot = document.getElementById("auth-root");
   if (lockClockTimer) { clearInterval(lockClockTimer); lockClockTimer = null; }
   isScreenLockedUi = false;
   if (shell) shell.classList.remove("is-locked");
+  if (authRoot) authRoot.classList.remove("is-locked");
   if (!root) return;
   if (instant) {
     root.hidden = true;
